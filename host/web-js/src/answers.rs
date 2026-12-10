@@ -30,9 +30,66 @@ pub(super) struct SizeStyles {
     pub by_row: [Vec<(String, String)>; 2],
 }
 
+/// Transitive root-input read mask for a lazy adoption boundary (`when`/`match` arm or `sl` node).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ReadMask {
+    /// Reads no mutable root input, clock, or opaque state (pure constant subtree).
+    Zero,
+    /// Cannot be statically partitioned to root bits; overlaps any non-zero commit.
+    Opaque,
+    /// Dense 31-bit SMI words over root slots, root resources, root mutations, and clock.
+    Bits(Vec<u32>),
+}
+
+impl ReadMask {
+    /// Encode as compact JS operand (`0`, `-1`, single 31-bit SMI, or `[w0,w1,...]`).
+    #[allow(dead_code)]
+    pub(super) fn to_js(&self) -> String {
+        match self {
+            ReadMask::Zero => "0".to_string(),
+            ReadMask::Opaque => "-1".to_string(),
+            ReadMask::Bits(words) if words.is_empty() => "0".to_string(),
+            ReadMask::Bits(words) if words.len() == 1 => words[0].to_string(),
+            ReadMask::Bits(words) => format!(
+                "[{}]",
+                words
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        }
+    }
+
+    fn from_words(words: Option<Vec<u32>>) -> Self {
+        match words {
+            None => ReadMask::Opaque,
+            Some(v) if v.is_empty() => ReadMask::Zero,
+            Some(v) => ReadMask::Bits(v),
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub(super) const PART_READS_DYNAMIC: u8 = SiteIndex::PART_READS_DYNAMIC;
+#[allow(dead_code)]
+pub(super) const PART_HAS_HANDLERS: u8 = SiteIndex::PART_HAS_HANDLERS;
+#[allow(dead_code)]
+pub(super) const PART_HAS_RUNTIME_HOOK: u8 = SiteIndex::PART_HAS_RUNTIME_HOOK;
+#[allow(dead_code)]
+pub(super) const PART_STATIC_SUBTREE: u8 = SiteIndex::PART_STATIC_SUBTREE;
+
+/// Bottom-up per-node partition flags (`PART_*`) shared with codegen passes.
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub(super) struct NodePartition {
+    pub flags: Vec<u8>,
+}
+
 pub(super) struct Answers<'a> {
     plan: &'a Plan,
     dependencies: Option<SiteIndex>,
+    node_partition: Option<NodePartition>,
     /// Three-column split root and middle sites (`exact_runner::instance::tabs::split_middle_sites`).
     split_middles: Option<exact_runner::instance::tabs::SplitMiddleSites>,
     /// Whether a type or family token varies by an app axis (`rows.rs`).
@@ -70,6 +127,7 @@ impl<'a> Answers<'a> {
         Answers {
             plan,
             dependencies: None,
+            node_partition: None,
             split_middles: None,
             varying: plan.theme.iter().any(|r| {
                 r.slices.len > 0
@@ -96,6 +154,42 @@ impl<'a> Answers<'a> {
         self.dependencies
             .get_or_insert_with(|| SiteIndex::new(self.plan))
             .row_dependencies(RegionsId(region))
+    }
+
+    /// Transitive root-input read mask for `arm` (`when`/`match` lazy adoption overlap check).
+    #[allow(dead_code)]
+    pub fn arm_read_mask(&mut self, arm: u32) -> ReadMask {
+        let plan = self.plan;
+        let words = self
+            .dependencies
+            .get_or_insert_with(|| SiteIndex::new(plan))
+            .arm_transitive_mask(plan, exact_plan::ArmsId(arm));
+        ReadMask::from_words(words)
+    }
+
+    /// Transitive root-input read mask for `node` (`sl` lazy adoption overlap check).
+    #[allow(dead_code)]
+    pub fn node_read_mask(&mut self, node: u32) -> ReadMask {
+        let plan = self.plan;
+        let words = self
+            .dependencies
+            .get_or_insert_with(|| SiteIndex::new(plan))
+            .node_transitive_mask(plan, exact_plan::NodesId(node));
+        ReadMask::from_words(words)
+    }
+
+    /// Bottom-up per-node partition flags (`PART_*`), cached once per emission.
+    #[allow(dead_code)]
+    pub fn node_partition(&mut self) -> &NodePartition {
+        let plan = self.plan;
+        if self.node_partition.is_none() {
+            let flags = self
+                .dependencies
+                .get_or_insert_with(|| SiteIndex::new(plan))
+                .node_partition_flags(plan);
+            self.node_partition = Some(NodePartition { flags });
+        }
+        self.node_partition.as_ref().unwrap()
     }
 
     /// Paired three-column split sites, computed once per emission (LLP 1127 D1).
