@@ -24,6 +24,8 @@ mod best;
 mod cli;
 mod compare;
 pub mod csp;
+#[cfg(test)]
+mod csp_contract_tests;
 mod delivery;
 mod direct;
 mod encode;
