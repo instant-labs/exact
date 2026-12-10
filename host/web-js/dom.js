@@ -86,7 +86,45 @@ class Text extends Node { constructor(t) { super(3); this.data = String(t); } ge
 class Comment extends Node { constructor(d = '') { super(8); this.data = d; } get textContent() { return ''; } html() { return `<!--${this.data}-->`; } }
 class Fragment extends Node {
   constructor() { super(11); }
+  get firstElementChild() { return this.childNodes.find(c => c.nodeType === 1) ?? null; }
   querySelectorAll(selector) { return elementsByTag(this, '*').filter(el => el.matches(selector)); }
+}
+const unesc = s => s.replace(/&(?:amp|lt|gt|quot|#13);/g, m =>
+  ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#13;': '\r' })[m]);
+function parseStaticHTML(html, fonts) {
+  const frag = new Fragment();
+  const stack = [frag];
+  let i = 0;
+  const n = html.length;
+  while (i < n) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) {
+      if (i < n) stack.at(-1).append(new Text(unesc(html.slice(i))));
+      break;
+    }
+    if (lt > i) stack.at(-1).append(new Text(unesc(html.slice(i, lt))));
+    const gt = html.indexOf('>', lt + 1);
+    if (gt < 0) break;
+    const body = html.slice(lt + 1, gt);
+    i = gt + 1;
+    if (body.startsWith('/')) {
+      if (stack.length > 1) stack.pop();
+      continue;
+    }
+    if (body.startsWith('!')) continue;
+    const sp = body.search(/[\s/]/);
+    const tag = (sp < 0 ? body : body.slice(0, sp)).toLowerCase();
+    const el = new Element(tag, fonts);
+    if (sp >= 0) {
+      const rest = body.slice(sp);
+      for (const m of rest.matchAll(/\s+([a-z_:][a-z0-9_.:-]*)(?:="([^"]*)")?/gi)) {
+        el.setAttribute(m[1], m[2] === undefined ? '' : unesc(m[2]));
+      }
+    }
+    stack.at(-1).append(el);
+    if (!VOID.has(tag) && !body.endsWith('/')) stack.push(el);
+  }
+  return frag;
 }
 // CSS Animations 1 §4.2: extract the `animation-name` list from an `animation` shorthand.
 const ANIM_TIMING = new Set(['ease', 'linear', 'ease-in', 'ease-out', 'ease-in-out', 'step-start', 'step-end']);
@@ -262,6 +300,12 @@ class Element extends Node {
   set rel(v) { this.setAttribute('rel', v); }
   get alt() { return this.getAttribute('alt') ?? ''; }
   set alt(v) { this.setAttribute('alt', v); }
+  get content() { return this.localName === 'template' ? (this._content ??= new Fragment()) : undefined; }
+  set innerHTML(html) {
+    const parsed = parseStaticHTML(String(html), this.fonts);
+    if (this.localName === 'template') this.content.replaceChildren(...parsed.childNodes);
+    else this.replaceChildren(...parsed.childNodes);
+  }
   html(from = START) {
     // What the element's class and its own style say of its font and direction, which its symbols are sized and drawn
     // by, given its parent's (`from`): the size, as document.rs carries it; the weight, with a text style's fill unless

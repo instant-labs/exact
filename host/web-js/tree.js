@@ -79,6 +79,69 @@ export function headingText(p, cls, attrs, text, role, level) {
 }
 /** An SVG element (the compiler knows the node's type; element.rs's tag). */
 export const hs = (p, tag, cls, attrs, text) => h(p, tag, cls, attrs, text, SVG);
+const StaticTemplates = new Map(),
+  StaticHtml = new Map();
+/** HTML-only static subtree: skips all descendants in O(1) during adoption, optionally detaches
+ * and caches the root element on unmount inside toggling arms (`cacheable`), and materializes
+ * once via a cached `<template>` on fresh client render. */
+export function st(p, id, html, cacheable) {
+  if (DOCUMENTS && Adopt) {
+    let e = at(p);
+    while (e && (e.nodeType !== 1 || (Served && e.$served))) {
+      if (isBoundary(e)) throw new Mismatch(`adoption: expected static subtree, found <!--${e.data}-->`);
+      e = e.nextSibling;
+    }
+    const shell = e;
+    if (LISTS && e?.hasAttribute('data-exact-list-item')) e = listRow(e);
+    const wantTag = /^<([a-z][a-z0-9-]*)/i.exec(html)?.[1]?.toLowerCase();
+    if (!e || (wantTag && e.localName.toLowerCase() !== wantTag))
+      throw new Mismatch(`adoption: expected <${wantTag ?? 'element'}>, found ${e ? '<' + e.localName + '>' : 'nothing'}`);
+    p.$n = shell.nextSibling;
+    e.$exactTree = true;
+    Paint?.wait(e);
+    if (cacheable) {
+      onEnd(() => {
+        if (e.parentNode && !StaticTemplates.has(id)) {
+          e.remove();
+          StaticTemplates.set(id, e);
+        }
+      });
+    }
+    return e;
+  }
+  let e;
+  if (cacheable && StaticTemplates.has(id)) {
+    const cached = StaticTemplates.get(id);
+    if (cached.parentNode) {
+      e = cached.cloneNode(true);
+    } else {
+      StaticTemplates.delete(id);
+      e = cached;
+    }
+  } else {
+    let tpl = StaticHtml.get(id);
+    if (!tpl) {
+      tpl = document.createElement('template');
+      tpl.innerHTML = html;
+      StaticHtml.set(id, tpl);
+    }
+    e = tpl.content.firstElementChild.cloneNode(true);
+  }
+  e.$exactTree = true;
+  e.$paintWaiting = false;
+  if (cacheable) {
+    onEnd(() => {
+      if (e.parentNode && !StaticTemplates.has(id)) {
+        e.remove();
+        StaticTemplates.set(id, e);
+      }
+    });
+  }
+  const owner = LISTS ? listOwner(p) : null;
+  p.append(LISTS && owner ? Hooks.listItem(e, owner) : e);
+  Paint?.list(p);
+  return e;
+}
 /** A canvas: the host's surface element under its children (`glue.js`). Adopted, its inline alignment goes, as a
  * spinner's: its class follows the live parent. */
 export function cv(e) {

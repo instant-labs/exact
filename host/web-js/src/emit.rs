@@ -66,6 +66,8 @@ pub(crate) mod said;
 mod sides;
 #[path = "sites.rs"]
 mod sites;
+#[path = "static_subtree.rs"]
+mod static_subtree;
 #[path = "surfaces.rs"]
 mod surfaces;
 #[path = "timers.rs"]
@@ -129,6 +131,10 @@ struct Em<'a> {
     next_local_element: Option<u32>,
     repeated_nodes: Vec<sites::MountShape>,
     slice_nodes: Vec<bool>,
+    /// Maximal HTML-only static subtrees emitted via `st()` (`static_subtree.rs`).
+    static_subtrees: Vec<bool>,
+    /// Content-addressed `s_<hash>` ids allocated for `st()` payloads (`id -> html`).
+    static_ids: HashMap<String, String>,
     classes: Vec<String>,
     /// Each distinct set of state looks (LLP 1121 D8), `data-exact-looks` index plus one.
     looks: Vec<Vec<(u8, String)>>,
@@ -263,6 +269,8 @@ pub fn emit_with_answers(
         next_local_element: None,
         repeated_nodes: sites::repeated_nodes(plan, &sites),
         slice_nodes: Vec::new(),
+        static_subtrees: Vec::new(),
+        static_ids: HashMap::new(),
         classes: Vec::new(),
         looks: Vec::new(),
         media_rules: Default::default(),
@@ -307,6 +315,7 @@ pub fn emit_with_answers(
     em.heights = em.drag_targets(PropId::HeightDragFor);
     em.transforms = em.drag_targets(PropId::TransformDragFor);
     em.init_slice_nodes();
+    em.init_static_subtrees();
     let top = Scope::default();
     let mut body = String::new();
     let viewport_ahead = viewport::fit(&mut em, sites.root as usize, &mut body);
@@ -884,6 +893,10 @@ impl Em<'_> {
     }
 
     fn node(&mut self, i: u32, parent: &str, scope: &Scope) -> Result<Option<String>, String> {
+        if self.static_subtrees.get(i as usize).copied().unwrap_or(false) {
+            self.emit_static_subtree(i, parent)?;
+            return Ok(None);
+        }
         let plan = self.plan;
         let row = &plan.node(NodesId(i));
         let node_type = NodeType::from_wire(row.node_type).ok_or("unknown node type")?;

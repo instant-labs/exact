@@ -11,7 +11,7 @@ import { walkRuntime } from '../../js/bake/src/__exact_portable.mjs';
 // writes their attributes through them, `P` / `Pr` (a bound one), `ds` (a bound `dataset`'s words) and `cb` (a
 // canvas's computed setting). What their parameters carry is the plan's, which `planTokens` reads at each call.
 const PLAN_HELPERS = {
-  'tree.js': new Set(['h', 'hs', 'P', 'Pr']),
+  'tree.js': new Set(['h', 'hs', 'st', 'P', 'Pr']),
   'dataset.js': new Set(['ds']),
   'pieces.js': new Set(['cb']),
 };
@@ -292,7 +292,7 @@ export function analyzeWriterFile(file, code) {
       const o = target.object;
       const shadow = (o.type === 'MemberExpression' && !o.computed && o.property.name === 'shadowRoot')
         || (o.type === 'CallExpression' && o.callee.type === 'MemberExpression' && o.callee.property.name === 'attachShadow');
-      if (!shadow) open.tags = open.attributes = true;
+      if (!shadow && !inHelper(node)) open.tags = open.attributes = true;
     },
     Literal(node) { if (typeof node.value === 'string' && !read.has(node.start)) strings.push(node.value); },
     TemplateLiteral(node) { if (!read.has(node.start)) for (const q of node.quasis) strings.push(q.value.cooked ?? q.value.raw); },
@@ -349,6 +349,18 @@ function planTokens(code, data = null, givenParsed = null) {
         const tag = literal(node.arguments[1]);
         if (tag === null) open.tags = true;
         else tokens.add(`t:${tag.toLowerCase()}`);
+      }
+      if (name === 'st') {
+        const html = literal(node.arguments[2]);
+        if (html === null) { open.tags = true; open.data = true; }
+        else {
+          for (const [, tag, attrs] of html.matchAll(/<([a-z][a-z0-9-]*)([^>]*)>/gi)) {
+            tokens.add(`t:${tag.toLowerCase()}`);
+            for (const [, attr] of attrs.matchAll(/\s+([a-z_:][a-z0-9_.:-]*)(?:=(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi)) {
+              tokens.add(`a:${attr.toLowerCase()}`);
+            }
+          }
+        }
       }
       if (name === 'ds') {
         if (Array.isArray(data)) for (const w of data) { if (typeof w === 'string') tokens.add(`a:data-${w.toLowerCase()}`); }
