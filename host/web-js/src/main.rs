@@ -18,6 +18,7 @@ mod base_scale_tests;
 mod budget_tests;
 mod calls;
 mod canvas;
+mod class_hash;
 mod code;
 mod compile_serve;
 mod emit;

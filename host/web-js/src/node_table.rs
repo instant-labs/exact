@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 
 #[derive(Default)]
 struct NodeEntry {
-    class: u32,
+    class: Option<String>,
     attrs: Vec<(String, String)>,
     refs: Vec<(u16, String, u32)>,
 }
@@ -125,11 +125,11 @@ impl Table {
         self.4.insert(node);
     }
 
-    /// Node `node`'s static class (`"0"` for none), `data-` attributes, and literal SVG references.
+    /// Node `node`'s static class name (`None` for none), `data-` attributes, and literal SVG references.
     pub(crate) fn record(
         &mut self,
         node: u32,
-        class: &str,
+        class: Option<&str>,
         attrs: &[(String, String)],
         svg_refs: &[(u16, String, u32)],
     ) {
@@ -138,8 +138,10 @@ impl Table {
             .filter(|(name, _)| name.starts_with("data-"))
             .cloned()
             .collect();
-        let class: u32 = class.parse().unwrap_or(0);
-        if class != 0 || !marks.is_empty() || !svg_refs.is_empty() {
+        let class = class
+            .filter(|c| !c.is_empty() && *c != "0")
+            .map(str::to_string);
+        if class.is_some() || !marks.is_empty() || !svg_refs.is_empty() {
             self.0.insert(
                 node,
                 NodeEntry {
@@ -201,8 +203,12 @@ impl Table {
                 }
                 out.push(']');
             }
-            let class = entry.map_or(0, |e| e.class);
-            let _ = write!(out, ",\"class\":{class}");
+            if let Some(class) = entry.and_then(|e| e.class.as_deref()) {
+                out.push_str(",\"class\":");
+                push_json_str(&mut out, class);
+            } else {
+                out.push_str(",\"class\":0");
+            }
             if self.2.contains(&node) {
                 out.push_str(",\"id\":true");
             }

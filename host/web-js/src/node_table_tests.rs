@@ -14,8 +14,9 @@ fn the_table_holds_each_nodes_class_and_marks() {
     assert_eq!(table["plan"], exact_web::document::plan_digest(&plan));
     assert_eq!(table["sites"], false);
     let column = &table["nodes"]["0"];
-    let class = column["class"].as_u64().unwrap();
-    assert!(out.css.contains(&format!(".c{class}{{")), "{}", out.css);
+    let class = column["class"].as_str().unwrap();
+    assert!(class.starts_with("c_"), "{class}");
+    assert!(out.css.contains(&format!(".{class}{{")), "{}", out.css);
     let attrs = column["attrs"].as_array().unwrap();
     let attr = |name: &str| {
         attrs
@@ -770,10 +771,10 @@ fn a_served_fill_is_the_templates_and_an_unheld_row_names_it() {
     );
 }
 
-/// A table is its plan's alone. An edit that only styles a node keeps every node where it was and numbers the
-/// classes anew, so the table from before it would put another element's class on each: it is not the edited
-/// plan's, nor is a table that marks nothing. A plan read back from its bytes, as a render host has it, is the
-/// same plan.
+/// A table is its plan's alone. An edit that only styles a node keeps every node where it was and preserves
+/// unchanged nodes' content-addressed classes while changing the edited node's class and plan digest: the table
+/// from before the edit is not the edited plan's, nor is a table that marks nothing. A plan read back from its
+/// bytes, as a render host has it, is the same plan.
 #[test]
 fn a_table_from_before_a_style_edit_is_not_the_edited_plans() {
     let source =
@@ -781,10 +782,11 @@ fn a_table_from_before_a_style_edit_is_not_the_edited_plans() {
     let plan = contract::compile(source).unwrap();
     let edited = contract::compile(&source.replace("\"a\"", "\"a\" color=\"#0000aa\"")).unwrap();
     let table = |plan: &exact_plan::Plan| crate::emit::emit(plan, false, false).unwrap().nodes;
-    let class = |nodes: &str| {
-        serde_json::from_str::<serde_json::Value>(nodes).unwrap()["nodes"]["2"]["class"].clone()
+    let class = |nodes: &str, id: &str| {
+        serde_json::from_str::<serde_json::Value>(nodes).unwrap()["nodes"][id]["class"].clone()
     };
-    assert_ne!(class(&table(&plan)), class(&table(&edited)));
+    assert_eq!(class(&table(&plan), "2"), class(&table(&edited), "2"));
+    assert_ne!(class(&table(&plan), "1"), class(&table(&edited), "1"));
     let before = exact_web::document::NodeTables::parse(table(&plan).as_bytes()).unwrap();
     assert!(before.of(&plan));
     assert!(before.of(&exact_plan::Plan::decode(&plan.encode()).unwrap()));

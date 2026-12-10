@@ -1000,18 +1000,25 @@ fn classes(shell: &str) -> Classes {
         return Classes(found);
     };
     let mut rest = &shell[start + "#exact-root#exact-root{".len()..];
-    while let Some(tail) = rest.strip_prefix(".c") {
+    while let Some(tail) = rest.strip_prefix('.') {
         let Some(open) = tail.find('{') else { break };
         let Some(close) = tail[open..].find('}') else {
             break;
         };
         let (name, css) = (&tail[..open], &tail[open + 1..open + close]);
-        if !name.bytes().all(|b| b.is_ascii_digit()) {
+        let valid = if let Some(hex) = name.strip_prefix("c_").or_else(|| name.strip_prefix("ci_"))
+        {
+            !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit() || b == b'_')
+        } else if let Some(digits) = name.strip_prefix('c') {
+            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+        } else {
+            false
+        };
+        if !valid {
             break;
         }
-        // `c<n>`, from the `.c<n>{` at the head of `rest`.
         found.insert(
-            rest[1..2 + open].to_string(),
+            name.to_string(),
             declarations(css).map(str::to_string).collect(),
         );
         rest = &tail[open + close + 1..];

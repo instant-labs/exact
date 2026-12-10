@@ -120,8 +120,8 @@ impl Source for DocTree {
 /// One plan node's element as the runtime builds it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NodeMarks {
-    /// Its static class `c<n>`; 0 for none.
-    pub class: u32,
+    /// Its static class name (`c_<hash>`, `ci_<hash>`, or legacy `c<n>`); `None` for none.
+    pub class: Option<String>,
     /// Its static `data-` attributes.
     pub attrs: Vec<(String, String)>,
     /// What the runtime writes beside a bound style row, by the row and in the runtime's order: a mark
@@ -292,7 +292,15 @@ impl NodeTables {
                         Some((pair.get(0)?.as_str()?.into(), pair.get(1)?.as_str()?.into()))
                     })
                     .collect::<Option<Vec<(String, String)>>>()?;
-                let class = u32::try_from(marks.get("class")?.as_u64()?).ok()?;
+                let class = match marks.get("class")? {
+                    serde_json::Value::String(s) if !s.is_empty() => Some(s.clone()),
+                    serde_json::Value::String(_) | serde_json::Value::Null => None,
+                    serde_json::Value::Number(n) => match u32::try_from(n.as_u64()?).ok()? {
+                        0 => None,
+                        id => Some(format!("c{id}")),
+                    },
+                    _ => return None,
+                };
                 let bound = match marks.get("bound") {
                     Some(bound) => bound
                         .as_array()?
@@ -379,8 +387,10 @@ impl NodeTables {
         let Some(marks) = self.nodes.get(&site) else {
             return;
         };
-        if marks.class != 0 && !has(attrs, "class") {
-            attrs.push(("class".into(), Some(format!("c{}", marks.class))));
+        if let Some(class) = &marks.class {
+            if !has(attrs, "class") {
+                attrs.push(("class".into(), Some(class.clone())));
+            }
         }
         for (name, value) in &marks.attrs {
             if !has(attrs, name) {
@@ -628,6 +638,16 @@ mod tests {
         let mut other = Vec::new();
         table.mark(5, &mut other);
         assert_eq!(text(&other), "data-site=5");
+        let hashed = NodeTables::parse(
+            br#"{"plan":"00","sites":false,"media":{},"nodes":{"2":{"class":"c_1a2b3c4d","attrs":[]},"3":{"class":0,"attrs":[]}}}"#,
+        )
+        .unwrap();
+        let mut h_attrs = Vec::new();
+        hashed.mark(2, &mut h_attrs);
+        assert_eq!(text(&h_attrs), "class=c_1a2b3c4d");
+        let mut none_attrs = Vec::new();
+        hashed.mark(3, &mut none_attrs);
+        assert_eq!(text(&none_attrs), "");
         assert!(NodeTables::parse(br#"{"media":{}}"#).is_none());
     }
 

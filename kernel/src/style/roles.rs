@@ -402,14 +402,13 @@ fn brand_states() -> String {
 /// and an authored colour on the card.
 pub const SCHEME_COLOR: &str = "color:var(--exact-scheme-color,currentcolor)";
 
-/// The JS target's rule for its classes `.c1`… (`classes[0]`…) that set a
+/// The JS target's rule for its static classes `(name, css)` that set a
 /// scheme: [`SCHEME_COLOR`] on them. None without a theme.
-pub fn scheme_classes(classes: &[String]) -> String {
+pub fn scheme_classes(classes: &[(String, String)]) -> String {
     let schemed: Vec<String> = classes
         .iter()
-        .enumerate()
         .filter(|(_, c)| c.contains("color-scheme:light") || c.contains("color-scheme:dark"))
-        .map(|(i, _)| format!(".c{}", i + 1))
+        .map(|(name, _)| format!(".{name}"))
         .collect();
     match overridden_canvas_text() && !schemed.is_empty() {
         true => format!("#exact-root :is({}){{{SCHEME_COLOR}}}", schemed.join(",")),
