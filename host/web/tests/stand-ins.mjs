@@ -13,6 +13,8 @@ const WEB = resolve(WEB_JS, '../web');
 const SIBLING = /^\.\/([\w-]+\.js)$/;
 // These pure helpers keep their promise and cache contracts even beside inert modules.
 export const ALWAYS_REAL = ['load-once.js'];
+// Pure zero-dependency JS runtime helpers that staged runtime modules require to run for real.
+const RUNTIME_ALWAYS_REAL = new Set(['yield.js']);
 // URL helpers bundled into navigation.js in builds (glue.mjs `localImports`).
 const NAVIGATION_URL_HELPERS = new Set([
   'authoredHref', 'canonical', 'cleanURL', 'dec', 'enc', 'fragmentOf', 'htmlAnchor', 'leavesApp', 'linkDestination',
@@ -152,6 +154,7 @@ export function standIns(real, given = {}) {
   }
   let needsUrls = false;
   const sources = new Map([...taken].map(([file, names]) => {
+    if (RUNTIME_ALWAYS_REAL.has(file) && !(file in given)) return [file, runtimeSource(file)];
     const stated = { ...VALUES[file], ...given[file] };
     const lines = Object.entries(stated).map(([n, value]) => n === 'default' ? `export default ${value};` : `export const ${n} = ${value};`);
     const urls = file === 'navigation.js' ? [...names].filter(n => !(n in stated) && NAVIGATION_URL_HELPERS.has(n)) : [];
