@@ -242,7 +242,9 @@ export function watch(refresh) {
   // A frame the pass before this one waits for (the rasters', where symbols.js arrives after a press) is not this
   // one's to keep: its first run is scheduled as its own writes need (`framed`).
   if (Framed) { cancelAnimationFrame(Framed); Framed = 0; schedule(); }
-  if (!rt.After.includes(schedule)) rt.After.push(schedule);
+  // Run in the commit's post-measure phase so state-only commits with no DOM writes skip the image pass.
+  if (rt.commitPhase) rt.commitPhase.registerPhase(rt.commitPhase.PHASE_POST_MEASURE, schedule);
+  else if (!rt.After.includes(schedule)) rt.After.push(schedule);
   if (typeof window !== "undefined" && !globalThis.__exactRender) {
     (globalThis.exact ??= {}).refreshSymbols = scheduleAll;
     // A bare plan need not commit on resize, nor when the colour scheme or the

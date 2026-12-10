@@ -2,7 +2,7 @@ import { viewParent as parent, listRow, hasAttr, childrenOf } from './navigation
 // Mirrors kernel/src/paint_order.rs (LLP 1083.000): own facts, potentials,
 // left-to-right decisions, then contributions. Templates supply facts only;
 // every region arm and each copy is decided on its actual instance tree.
-export function paintUse() { return { list: paintList, facts: paintFacts, flush: paintFlush, wait: paintWait }; }
+export function paintUse() { return { list: paintList, facts: paintFacts, flush: paintFlush, wait: paintWait, dirty: () => dirty.size > 0 }; }
 // The compiler replaces these constants; unused branches leave the bundle.
 const Z = true, FLOW = true, LAYOUT = true, BUTTON = true;
 const dirty = new Set();
