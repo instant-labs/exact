@@ -681,7 +681,7 @@ function runRefitPass(force) {
   if (!fitSeen || typeof document === "undefined") return;
   const doc = document, win = doc.defaultView || globalThis;
   if (typeof win.getComputedStyle !== "function") return;
-  const fittedList = doc.querySelectorAll("[style*=\"--exact-fit\"]");
+  const fittedList = doc.querySelectorAll("[data-exact-fit]");
   const fitted = new Set(fittedList);
   for (const el of zoomed) {
     if (!fitted.has(el)) fitClearZoom(el);

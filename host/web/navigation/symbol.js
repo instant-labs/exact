@@ -41,7 +41,7 @@ export function playSymbolEffects() {
   if (!seen || typeof document === "undefined" || globalThis.__exactRender) {
     return;
   }
-  const now = new Set(document.querySelectorAll("[data-symbol-source][style*=\"--exact-symbol-effect\"]"));
+  const now = new Set(document.querySelectorAll("[data-symbol-source][data-exact-symbol-effect]"));
   for (const [el, s] of shown) {
     if (!now.has(el)) {
       s.playing?.cancel();
@@ -49,7 +49,9 @@ export function playSymbolEffects() {
     }
   }
   for (const el of now) {
-    const effect = el.style.getPropertyValue("--exact-symbol-effect").trim(), value = el.getAttribute("data-symboleffectvalue");
+    const effect = el.style.getPropertyValue("--exact-symbol-effect").trim()
+      || (el.isConnected && typeof getComputedStyle === "function" ? getComputedStyle(el).getPropertyValue("--exact-symbol-effect").trim() : ""),
+      value = el.getAttribute("data-symboleffectvalue");
     const key = value != null && ONCE[effect] ? "" : effect, still = MOVES.has(effect) && !!motion?.matches;
     let s = shown.get(el);
     if (!s || s.effect !== effect || s.key !== key || s.still !== still) {

@@ -20,7 +20,7 @@ export const LEFT_OUT = {
   BARS: ['a route\'s header', '[navigationKey] > header, [navigationKey] > [data-exact-list-item] > header'],
   CLEAR_BARS: ['a clear bar', '[data-navigationbar="transparent"] > header'],
   SCROLL_LOCK: ['a document scroll lock', 'dialog, [popover], [role="alertdialog"], [data-exact-page-scroller][inert], [inert] [data-exact-page-scroller], [data-scrolldocument="true"][inert], [inert] [data-scrolldocument="true"]'],
-  PRESS_PAINT: ['a pressed paint', '[style*="--exact-press-opacity"], [style*="--exact-press-background-color"], [style*="--exact-press-color"]'],
+  PRESS_PAINT: ['a pressed paint', '[data-exact-press~="opacity"], [data-exact-press~="opacity-to"], [data-exact-press~="bg"], [data-exact-press~="color"]'],
   STATE_LOOKS: ['a state look', '[data-exact-looks]'],
   PANS: ['a pan', '[data-exact-on~="pan"]'],
   ROVING: ['a tablist, a menu or a chooser', '[role="tablist"], [role="menu"], [role="alertdialog"]'],

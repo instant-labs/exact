@@ -257,7 +257,7 @@ export function createInputHandlers(opts) {
   // A cleared or refused custom property can carry a CSS-wide keyword (e.g. `unset`);
   // treat it as absent rather than an authored press row or JSON timing map.
   const ownPress = (el, name) => {
-    const value = el.style.getPropertyValue(name).trim();
+    const value = el.style.getPropertyValue(name).trim() || (el.isConnected && typeof getComputedStyle === "function" ? getComputedStyle(el).getPropertyValue(name).trim() : "");
     return value && !CSS_WIDE.test(value) ? value : "";
   };
   // Validate easing via Web Animations (`KeyframeEffect`) so lists, CSS-wide keywords,
@@ -561,7 +561,7 @@ export function createInputHandlers(opts) {
     if (ms + wait <= 0) animation.finish();
   };
   // `data-exact-press-own`: the pressed node writes its own press, which the look's row wash yields to (neutral.css). The sheet reads this mark, since a selector on `style` text is matched again at every inline style change.
-  const markPressed = (el, down) => { el.toggleAttribute("data-pressed", down); el.toggleAttribute("data-exact-press-own", down && el.matches('[style*="--exact-press:"], [style*="--exact-press-translate:"], [style*="--exact-press-opacity:"], [style*="--exact-press-background-color:"], [style*="--exact-press-color:"]')); };
+  const markPressed = (el, down) => { el.toggleAttribute("data-pressed", down); el.toggleAttribute("data-exact-press-own", down && el.matches('[data-exact-press~="scale"], [data-exact-press~="translate"], [data-exact-press~="opacity"], [data-exact-press~="bg"], [data-exact-press~="color"]')); };
   const endPress = (el, state) => {
     presses.delete(el);
     if (!presses.size) { sheets.disconnect(); gone.disconnect(); }
@@ -727,7 +727,7 @@ export function createInputHandlers(opts) {
         return { held: { state: held.state, node: view, site: node.site ?? null, instance: node.instance ?? [], rows } };
       }
       const rows = [];
-      if (held.state === "active") for (const [prop, name] of Object.entries(WIRE)) { const value = el.style.getPropertyValue(prop).trim(); if (value) rows.push({ name, value, prop }); }
+      if (held.state === "active") for (const [prop, name] of Object.entries(WIRE)) { const value = ownPress(el, prop); if (value) rows.push({ name, value, prop }); }
       else for (const sheet of document.styleSheets) {
         let list; try { list = [...sheet.cssRules]; } catch { continue; }
         for (const rule of list.flatMap(r => r instanceof CSSMediaRule ? [...r.cssRules] : [r])) {
@@ -1018,7 +1018,7 @@ export function createInputHandlers(opts) {
     const touch = e.pointerType === "touch" || e.pointerType === "pen";
     const scroll = touch && !agentMode ? touchScroll(el) : {};
     if (scroll.moving) return;
-    const haptic = el.style.getPropertyValue("--exact-press-haptic").trim();
+    const haptic = ownPress(el, "--exact-press-haptic");
     const p = press = {
       el, id: e.pointerId, box: boxOf(el), at: [e.clientX, e.clientY], touch,
       haptic: haptic && haptic !== "none" ? (haptic === "selection" ? 5 : 12) : 0,

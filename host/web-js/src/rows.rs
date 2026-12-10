@@ -7,6 +7,9 @@ use exact_plan::{BindingKind, BindingsRow, NodesId};
 use exact_web::host::template::Parts;
 use std::fmt::Write as _;
 
+#[path = "rows_marks.rs"]
+mod marks;
+pub(crate) use marks::{presence_decls, press_keyframes};
 #[path = "text_style.rs"]
 pub(super) mod text_style;
 
@@ -369,90 +372,7 @@ impl Em<'_> {
         // button's floor yields to authored size and padding, a touch
         // screen's tab keeps its padding even under an authored cap, and a
         // select of an authored height keeps the normal leading (index.html).
-        let button = kind == NodeType::Control && parts.props.contains_key("data-button-style");
-        let image = kind == NodeType::Image;
-        let select = parts.tag == "select";
-        // The rows that size an image beside its width and height (host/web `element_symbol.rs`).
-        let sizes = |b: &BindingsRow| {
-            use StyleId::{
-                AlignSelf, AspectRatio, Bottom, BoxSizing, FlexBasis, FlexGrow, Left, Right, Top,
-            };
-            let sizing = matches!(
-                StyleId::from_bit(b.id as u32),
-                Some(
-                    AspectRatio
-                        | BoxSizing
-                        | Top
-                        | Right
-                        | Bottom
-                        | Left
-                        | FlexGrow
-                        | FlexBasis
-                        | AlignSelf
-                )
-            );
-            b.kind == BindingKind::Style && b.written && sizing
-        };
-        let mark = match id {
-            StyleId::BorderWidthTop if b.written => Some("data-exact-top-width"),
-            StyleId::BorderStyleTop if b.written => Some("data-exact-top-style"),
-            StyleId::BorderWidthBottom if b.written => Some("data-exact-bottom-width"),
-            StyleId::BorderStyleBottom if b.written => Some("data-exact-bottom-style"),
-            StyleId::BackgroundImage if b.written => Some("data-exact-background-image"),
-            StyleId::Display if parts.tag != "option" => Some("data-exact-hidden"),
-            StyleId::Width if b.written && (button || image) => Some("data-exact-width"),
-            StyleId::Height if b.written && (button || image || select) => {
-                Some("data-exact-height")
-            }
-            StyleId::MaxHeight if b.written && button => Some("data-exact-max-height"),
-            StyleId::PaddingTop if b.written && button => Some("data-exact-padding-top"),
-            StyleId::PaddingRight if b.written && button => Some("data-exact-padding-right"),
-            StyleId::PaddingBottom if b.written && button => Some("data-exact-padding-bottom"),
-            StyleId::PaddingLeft if b.written && button => Some("data-exact-padding-left"),
-            // A literal sizing row holds a value always, and its mark is the template's.
-            _ if sizes(b) && image && !parts.props.contains_key("data-symbol-sized") => {
-                Some("data-symbol-sized")
-            }
-            _ => None,
-        };
-        if let Some(name) = mark {
-            self.nodes.bind(i, b.id, name, false);
-            let p = self.uses.rt("P");
-            if name == "data-symbol-sized" {
-                // An image's sizing rows share this mark, which is there while any of them holds a value: the
-                // first one's binding asks them all, and the others write nothing.
-                let rows: Vec<_> = (row.bindings.iter().map(|b| plan.binding(b)))
-                    .filter(|b| sizes(b) && style::literal(plan, plan.code(b.expr)).is_none())
-                    .collect();
-                if rows.first().is_some_and(|first| first.id == b.id) {
-                    let mut unheld = Vec::new();
-                    for other in &rows {
-                        let f = if other.id == b.id {
-                            f.to_string()
-                        } else {
-                            self.bound(i, e, other, scope)?
-                        };
-                        unheld.push(format!("({f})()==null"));
-                    }
-                    let unheld = unheld.join("&&");
-                    let _ = write!(self.out, "{p}({e},\"{name}\",()=>{unheld}?null:\"\");");
-                }
-            } else {
-                let when = if id == StyleId::Display {
-                    if parts.css.split(';').any(|d| d.trim() == "display:none") {
-                        "v==null||/^\\s*none\\s*$/i.test(v)?\"\":null"
-                    } else {
-                        "/^\\s*none\\s*$/i.test(v)?\"\":null"
-                    }
-                } else {
-                    "v==null?null:\"\""
-                };
-                let _ = write!(
-                    self.out,
-                    "{p}({e},\"{name}\",()=>{{const v=({f})();return {when}}});"
-                );
-            }
-        }
+        self.emit_style_marks(i, row, kind, id, b, e, f, parts, shift, scope)?;
         let refuse = |why: &str| Err(format!("node {i}: {why} is not in the JS target"));
         // @ref LLP 1077 D13 — a bound colour may name a system colour, which
         // the literal path resolved in the kernel. And a CSS-text row that
@@ -779,7 +699,14 @@ impl Em<'_> {
                 .into_iter()
                 .map(|w| {
                     // Composed with the row's own map (`accent-color` has one).
-                    let map = match (w.map, &cm) {
+                    // For bound `accent-color`, `--exact-accent-said` mirrors css.rs directly so
+                    // neutral.css needs no `[style*="--exact-accent:"]` selector.
+                    let w_map = if id == StyleId::AccentColor && w.name == "--exact-accent-said" {
+                        Some("v=>{if(v==null)return null;const t=typeof v===\"string\"?v.trim():String(v);if(!t||/^(?:inherit|unset)$/i.test(t)||t===\"var(--exact-accent, AccentColor)\")return null;if(/^auto$/i.test(t))return\"var(--exact-accent-design)\";if(t===\"var(--exact-accent-text, AccentColorText)\")return\"AccentColorText\";return v}")
+                    } else {
+                        w.map
+                    };
+                    let map = match (w_map, &cm) {
                         (Some(m), Some(cm)) => Some(format!("v=>({m})({cm}(v))")),
                         (Some(m), None) => Some(m.to_string()),
                         (None, cm) => cm.clone(),
@@ -819,6 +746,7 @@ impl Em<'_> {
         };
         // A native button's face reads these rows' copies from the button itself, where the sheet resets each
         // (button_css.rs `face`, index.html): no other element writes them, a bare `<button>` included.
+        let button = kind == NodeType::Control && parts.props.contains_key("data-button-style");
         if !button
             && matches!(
                 id,
@@ -983,6 +911,11 @@ impl Em<'_> {
                     "()=>{{const v=({value})();if(!{e}.hasAttribute(\"data-x-b\"))return v;{e}.removeAttribute(\"data-x-accent\");if(v==null||/^\\s*(unset|inherit)?\\s*$/i.test(v))return null;const s=v.replace(/var\\(/gi,\"var(\"),n={}.find(p=>s.includes(`var(${{p}})`));if(n){{{e}.setAttribute(\"data-x-accent\",n);return null}}return v}}",
                     self.answers.accent()
                 )
+            } else if modes && name == "--exact-accent-said" {
+                format!(
+                    "()=>{{const v=({value})();if(!{e}.hasAttribute(\"data-x-b\"))return v;if(v==null)return null;const s=v.replace(/var\\(/gi,\"var(\"),n={}.find(p=>s.includes(`var(${{p}})`));return n?null:v}}",
+                    self.answers.accent()
+                )
             } else {
                 value
             };
@@ -1092,13 +1025,32 @@ impl Em<'_> {
         media_id: Option<usize>,
         attrs: &mut Vec<(String, String)>,
     ) -> String {
+        // When `timelines::css_timelines` promotes a named timeline to CSS (`--exact-css-timeline:1;`),
+        // reflect it in `data-exact-timeline="css"` so index.html's `@supports` fallback matches.
+        if css.contains("--exact-css-timeline:1;") {
+            if let Some((_, val)) = attrs.iter_mut().find(|(k, _)| k == "data-exact-timeline") {
+                *val = "css".into();
+            } else {
+                attrs.push(("data-exact-timeline".into(), "css".into()));
+            }
+        }
+        // Only the 4 presence/view-transition custom properties still read via `el.style.getPropertyValue`
+        // by unowned runtime modules stay inline via CSSOM; all other `--exact-*` properties remain in `.cN`.
+        let inline_presence: String = presence
+            .split_inclusive(';')
+            .filter(|decl| {
+                super::motion::PRESENCE_ROWS
+                    .iter()
+                    .any(|p| decl.starts_with(p))
+            })
+            .collect();
         let scope = self.use_scope(i);
         let inline_symbol =
             !css.is_empty() && scope == crate::svg_use::Scope::Symbol && media_id.is_none();
         if inline_symbol {
-            attrs.push(("style".into(), format!("{css}{presence}")));
-        } else if !presence.is_empty() {
-            attrs.push(("style".into(), presence.to_string()));
+            attrs.push(("style".into(), format!("{css}{inline_presence}")));
+        } else if !inline_presence.is_empty() {
+            attrs.push(("style".into(), inline_presence));
         }
         let class_at = (!css.is_empty()).then(|| {
             if inline_symbol {
@@ -1158,78 +1110,6 @@ impl Em<'_> {
                 .and_then(|v| v.as_str().map(str::to_string))
         })
     }
-}
-
-/// The `@keyframes` that animate `scale`: a pressed node plays their
-/// `-exact-press` copies.
-pub(super) fn press_keyframes(plan: &exact_plan::Plan) -> Vec<String> {
-    plan.keyframes
-        .iter()
-        .filter(|k| {
-            exact_motion::Keyframes::parse(plan.str(k.css))
-                .is_ok_and(|f| f.css().contains("scale:") || f.css().contains("translate:"))
-        })
-        .map(|k| plan.str(k.name).to_string())
-        .collect()
-}
-
-/// Take the presence rows' declarations (LLP 1063) out of a node's static
-/// CSS, returned in the order they were written.
-pub(super) fn presence_decls(css: &mut String, media: &[(String, String)]) -> String {
-    let keep_press_timing = media
-        .iter()
-        .any(|(_, d)| d.contains("--exact-press-timing:"));
-    let mut kept = String::new();
-    let mut taken = String::new();
-    for decl in css.split_inclusive(';') {
-        // The drag timelines' too (LLP 1057.003 D2, D4): motion-glue.js
-        // reads each from the element's own declaration.
-        if !(keep_press_timing && decl.starts_with("--exact-press-timing:"))
-            && super::motion::PRESENCE_ROWS
-                .iter()
-                .chain(&[
-                    "--exact-drag-timeline:",
-                    "--exact-animation-timeline:",
-                    "--exact-animation-play-state:",
-                    // A synced animation's clock (LLP 1055.002), read the same way.
-                    "--exact-animation-clock:",
-                    "--exact-animation-range:",
-                    "--exact-timeline-scope:",
-                    "--exact-scroll-timeline:",
-                    // A browser timeline's consumer, which index.html's `[style*=…]` finds.
-                    "--exact-css-timeline:",
-                    "--exact-view-timeline:",
-                    // The press feedback's factor (LLP 1061) and haptic (LLP 1077
-                    // D14), which input-glue.js reads from the element's own style.
-                    "--exact-press:",
-                    "--exact-press-haptic:",
-                    // The pressed paint (LLP 1061 D7), read the same way.
-                    "--exact-press-translate:",
-                    "--exact-press-x:",
-                    "--exact-press-y:",
-                    "--exact-base-translated:",
-                    "--exact-press-timing:",
-                    "--exact-press-timing-in:",
-                    "--exact-press-opacity:",
-                    "--exact-press-opacity-to:",
-                    "--exact-press-background-color:",
-                    "--exact-press-color:",
-                    // A fitted text's (LLP 1116.001 D1.4) and a symbol effect's (LLP 1077
-                    // D12), which navigation.js finds by them.
-                    "--exact-fit:",
-                    "--exact-symbol-effect:",
-                    // A hit slop's sides, which index.html's `[style*=…]` finds.
-                    "--exact-hit-slop-",
-                ])
-                .any(|p| decl.starts_with(p))
-        {
-            taken.push_str(decl);
-        } else {
-            kept.push_str(decl);
-        }
-    }
-    *css = kept;
-    taken
 }
 
 impl Em<'_> {

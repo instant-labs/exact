@@ -8,7 +8,7 @@
 // the author's (`#exact-root#exact-root` or inline), so an author's own
 // `filter` or `position` wins: the web's known difference.
 export const PLACEMENT_OPACITY = "--exact-placement-opacity";
-export const placementStyle = `#exact-root#exact-root :where([style*="${PLACEMENT_OPACITY}"]){filter:opacity(var(${PLACEMENT_OPACITY}))}#exact-root#exact-root :where([data-gpu-placed]){position:relative}`;
+export const placementStyle = `#exact-root#exact-root :where([data-exact-placement-opacity]){filter:opacity(var(${PLACEMENT_OPACITY}))}#exact-root#exact-root :where([data-gpu-placed]){position:relative}`;
 
 // A homography maps child-local points to canvas points. CSS adds the child's
 // kernel offset after its transform, so subtract that offset in homogeneous space.
@@ -20,6 +20,7 @@ function childFrames(entry) {
 function placementOpacity(el, factor) {
   const value = factor === 1 ? "" : String(factor);
   if (el.style.getPropertyValue(PLACEMENT_OPACITY) !== value) el.style.setProperty(PLACEMENT_OPACITY, value);
+  el.toggleAttribute("data-exact-placement-opacity", Boolean(value));
 }
 
 export function restoreChild(row) {

@@ -309,9 +309,11 @@ const shift = (was, at) => {
 // stamp (`at`).
 const changesNoTree = batch => batch.still ?? !batch.ops?.some(op => op.op !== 'at');
 
+const ownProp = (el, name) => el?.style?.getPropertyValue(name).trim() || (el?.isConnected && typeof getComputedStyle === 'function' ? getComputedStyle(el).getPropertyValue(name).trim() : '');
+
 function createPresence(root) {
   // Every view that declared the row before this module arrived.
-  const tracked = new Set([...root.querySelectorAll('[style*="--exact-layout-transition"]')]);
+  const tracked = new Set([...root.querySelectorAll('[data-exact-layout-transition]')]);
   // element -> { base, moves, surface }: each moving element's zero `translate`, its moves under way (each its
   // animation and the parts that show it on the surface), and the surface's stand-in.
   const flips = new Map();
@@ -504,7 +506,7 @@ function createPresence(root) {
   // A row's timing and whether it is a spring's (`spring`), or null for no row or one the browser refuses (such as a
   // curve whose numbers overflow its floats), which ends the moves under way as no row does
   function row(el) {
-    const text = el.style.getPropertyValue(LAYOUT).trim();
+    const text = ownProp(el, LAYOUT);
     if (!text) return null;
     const known = rows.get(el);
     if (known?.text === text) return known.row;
@@ -637,8 +639,8 @@ function createPresence(root) {
     // box. A stand-in, which is marked leaving to be inert, is no view. The ordinary layout box still describes the
     // content's final geometry.
     observation(idOf = el => el.hasAttribute('data-view') ? Number(el.dataset.view) : null) {
-      return [...root.querySelectorAll(`[style*="${LAYOUT}"], [style*="--exact-exit-animation"], [data-exiting]`)].filter(el =>
-        !stands.has(el) && (el.style.getPropertyValue(LAYOUT) || el.style.getPropertyValue('--exact-exit-animation') || el.hasAttribute('data-exiting'))
+      return [...root.querySelectorAll('[data-exact-layout-transition], [data-exact-exit-animation], [data-exiting]')].filter(el =>
+        !stands.has(el) && (ownProp(el, LAYOUT) || ownProp(el, '--exact-exit-animation') || el.hasAttribute('data-exiting'))
       ).flatMap(el => {
         const id = idOf(el);
         if (id == null) return [];
@@ -705,7 +707,7 @@ function createPresence(root) {
       // takes its box at once (and a transition still running ends there).
       s.transition = 'none';
       s.scrollTimelineName = 'none'; s.viewTimelineName = 'none';
-      for (const n of el.querySelectorAll('[style*="--exact-scroll-timeline"],[style*="--exact-view-timeline"]')) { n.style.scrollTimelineName = 'none'; n.style.viewTimelineName = 'none'; }
+      for (const n of el.querySelectorAll('[data-exact-scroll-timeline],[data-exact-view-timeline]')) { n.style.scrollTimelineName = 'none'; n.style.viewTimelineName = 'none'; }
       s.position = 'absolute'; s.left = `${box[0]}px`; s.top = `${box[1]}px`;
       s.width = `${box[2]}px`; s.height = `${box[3]}px`; s.boxSizing = 'border-box'; s.pointerEvents = 'none';
       // It keeps its paint order among its siblings (LLP 1083.000 D4): its own `z-index`, or level 0 in tree
@@ -770,7 +772,7 @@ function createPresence(root) {
         const el = views.get(op.id);
         if (!el) continue;
         // (One the browser refuses is still measured, so that it moves once its row turns valid)
-        if (el.style.getPropertyValue(LAYOUT)) tracked.add(el);
+        if (ownProp(el, LAYOUT)) tracked.add(el);
         else tracked.delete(el);
         if (!row(el)) stop(el);
       }
