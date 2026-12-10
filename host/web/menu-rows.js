@@ -249,7 +249,7 @@ function menuRows() {
   // context menu, which the Mac opens on a button without highlighting it. A popover hidden and shown again from
   // another button in one task fires a single `toggle`, open to open, which moves the mark; a button two open popovers
   // marked keeps it until both close.
-  const marks = (pop, source) => matches(source, "button") && !matches(pop, '[style*="--exact-context-x"]');
+  const marks = (pop, source) => matches(source, "button") && !hasAttr(pop, "data-exact-context-point");
   const forget = pop => {
     const source = opened.get(pop);
     opened.delete(pop);

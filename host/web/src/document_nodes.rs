@@ -447,9 +447,27 @@ impl NodeTables {
         row_themed: &dyn Fn(exact_kernel::StyleId) -> bool,
     ) {
         use exact_kernel::StyleId;
-        // On the JS target, `data-exact-hidden` comes from the static template (`marks.attrs`)
-        // or a bound `display` row (`marks.bound`), never from an SSR-evaluated `@media` rule.
-        attrs.retain(|(n, _)| n != "data-exact-hidden");
+        // On the JS target, style-derived marks come from the static template (`marks.attrs`)
+        // or a bound style row (`marks.bound`), never from an SSR-evaluated `@media` rule.
+        attrs.retain(|(n, _)| {
+            !matches!(
+                n.as_str(),
+                "data-exact-hidden"
+                    | "data-exact-fixed"
+                    | "data-exact-hit-slop"
+                    | "data-exact-press"
+                    | "data-exact-timeline"
+                    | "data-exact-anim-state"
+                    | "data-exact-clock"
+                    | "data-exact-drag-timeline"
+                    | "data-exact-scroll-timeline"
+                    | "data-exact-view-timeline"
+                    | "data-exact-layout-transition"
+                    | "data-exact-exit-animation"
+                    | "data-exact-fit"
+                    | "data-exact-symbol-effect"
+            )
+        });
         self.mark(site, attrs);
         // A word the kernel says of a bound row that the runtime marks instead (`bound`) is the mark's to say,
         // as in the runtime's element: the sheets read either. The other words stay, a bound value's among
@@ -496,6 +514,27 @@ impl NodeTables {
                 node.style.display == exact_kernel::Display::None
                     && !exact_kernel::control::is_option_node(node.node_type, node.props)
             }
+            Some(StyleId::PositionType) => {
+                node.style.position_type == exact_kernel::PositionType::Fixed
+            }
+            Some(
+                id @ (StyleId::HitSlopTop
+                | StyleId::HitSlopRight
+                | StyleId::HitSlopBottom
+                | StyleId::HitSlopLeft),
+            ) => node.style.mask.has(id),
+            Some(StyleId::AnimationTimeline) => crate::host::element::has_clock(node.style),
+            Some(StyleId::DragTimeline) => crate::host::element::has_drag_timeline(node.style),
+            Some(StyleId::ScrollTimelineName) => {
+                crate::host::element::has_scroll_timeline(node.style)
+            }
+            Some(StyleId::ViewTimelineName) => crate::host::element::has_view_timeline(node.style),
+            Some(StyleId::LayoutTransition) => {
+                crate::host::element::has_layout_transition(node.style)
+            }
+            Some(StyleId::ExitAnimation) => crate::host::element::has_exit_animation(node.style),
+            Some(StyleId::Fit) => crate::host::element::has_fit(node.style),
+            Some(StyleId::SymbolEffect) => crate::host::element::has_symbol_effect(node.style),
             Some(id) => node.style.written.has(id),
             None => false,
         };
@@ -517,6 +556,34 @@ impl NodeTables {
                 attrs.retain(|(n, _)| n != name);
                 if let Some(z) = z_index(node.style) {
                     attrs.push((name.clone(), Some(z.to_string())));
+                }
+            } else if name == "data-exact-press" {
+                if !bound[..at].iter().any(|(_, earlier, _)| earlier == name) {
+                    attrs.retain(|(n, _)| n != name);
+                    let bound_press_translate = bound
+                        .iter()
+                        .any(|(row, _, _)| *row == StyleId::PressTranslate as u16);
+                    let tokens =
+                        crate::host::element::press_tokens(node.style, bound_press_translate);
+                    if !tokens.is_empty() {
+                        attrs.push((name.clone(), Some(tokens.join(" "))));
+                    }
+                }
+            } else if name == "data-exact-timeline" {
+                if !bound[..at].iter().any(|(_, earlier, _)| earlier == name) {
+                    attrs.retain(|(n, _)| n != name);
+                    if let Some(timeline) =
+                        crate::host::element::timeline_mark(node.style, *shell)
+                    {
+                        attrs.push((name.clone(), Some(timeline.to_string())));
+                    }
+                }
+            } else if name == "data-exact-anim-state" {
+                if !bound[..at].iter().any(|(_, earlier, _)| earlier == name) {
+                    attrs.retain(|(n, _)| n != name);
+                    if let Some(state) = crate::host::element::anim_state_mark(node.style) {
+                        attrs.push((name.clone(), Some(state.to_string())));
+                    }
                 }
             } else if !bound[..at].iter().any(|(_, earlier, _)| earlier == name) {
                 attrs.retain(|(n, _)| n != name);

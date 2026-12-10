@@ -12,6 +12,17 @@ const SVG = 'http://www.w3.org/2000/svg', HTML = 'http://www.w3.org/1999/xhtml';
 const LINK_HREFS = true, DOCUMENTS = true, LISTS = true, STATIC_STYLE = true, SCROLL_DOCUMENT = true, MENU_ROLES = true, DYNAMIC_ROLE = true;
 const propURL = LINK_HREFS ? (key, value) => key === 'href' ? linkHref(value) : rel(key, value) : rel;
 /** An element under `p`: its static class, attributes and text. */
+// Apply static `style` entries via CSSOM (`setProperty`) instead of `setAttribute('style', ...)`,
+// keeping strict CSP `style-src-attr 'none'` intact while unowned presence readers still check inline style.
+function applyStaticStyle(e, v, adopting = false) {
+  const s = (Scratch ??= document.createElement('i').style);
+  s.cssText = v;
+  for (let i = 0; i < s.length; i++) {
+    const p = s[i], val = s.getPropertyValue(p);
+    if (!adopting || same(e.style.getPropertyValue(p)) !== same(val)) e.style.setProperty(p, val);
+  }
+  s.cssText = '';
+}
 export function h(p, tag, cls, attrs, text, ns) {
   if (DOCUMENTS && Adopt) {
     const e = adopt(p, tag, cls, attrs, ns);
@@ -45,6 +56,7 @@ export function h(p, tag, cls, attrs, text, ns) {
       else if (k === 'autofocus') autofocusProp(e, attrs[k] !== 'false');
       else if (LINK_HREFS && k === 'href' && htmlAnchor(e)) writeLinkHref(e, attrs[k], linkHref(attrs[k]));
       else if ((k === 'draggable' || k === 'data-dropaccept' || k === 'data-dropreject' || k === 'data-springload') && PropHooks[k]) PropHooks[k](e, attrs[k]);
+      else if (STATIC_STYLE && k === 'style') applyStaticStyle(e, attrs[k]);
       else {
         e.setAttribute(k, assetUrl(tag, k, propURL(k, attrs[k]), e));
         if (k === 'data-exact-f' || k.startsWith('data-exact-f-')) {
@@ -247,15 +259,8 @@ function adopt(p, tag, cls, attrs, ns) {
       if (NOT_DOM.test(k)) e['$' + k] = v;
       else if (k === 'autofocus') autofocusProp(e, v !== 'false');
       else if (LINK_HREFS && k === 'href' && htmlAnchor(e)) writeLinkHref(e, attrs[k], v);
-      else if (STATIC_STYLE && k === 'style') {
-        const s = (Scratch ??= document.createElement('i').style);
-        s.cssText = v;
-        for (let i = 0; i < s.length; i++) {
-          const p = s[i], val = s.getPropertyValue(p);
-          if (same(e.style.getPropertyValue(p)) !== same(val)) e.style.setProperty(p, val);
-        }
-        s.cssText = '';
-      } else if (e.getAttribute(k) !== String(v) && !(link && (k === 'rel' || k === 'target')) && !(symbol && k === 'src') && !(k === 'data-exact-said' && Hooks.said?.(e, v))) e.setAttribute(k, v);
+      else if (STATIC_STYLE && k === 'style') applyStaticStyle(e, v, true);
+      else if (e.getAttribute(k) !== String(v) && !(link && (k === 'rel' || k === 'target')) && !(symbol && k === 'src') && !(k === 'data-exact-said' && Hooks.said?.(e, v))) e.setAttribute(k, v);
     }
     if (link) Links.made(e, attrs, queueMicrotask);
     if (SCROLL_DOCUMENT && 'data-scrolldocument' in attrs) Hooks.documentScroll.track(e);
