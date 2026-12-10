@@ -132,3 +132,26 @@ fn a_shown_deferred_body_is_written_and_named() {
         assert_eq!(document.shown_views, [node], "{html}");
     }
 }
+
+#[test]
+fn static_subtree_inside_deferred_shown_view_emits_st() {
+    let plan = contract::compile(concat!(
+        "component App\n  view\n    column\n",
+        "      column testId=\"lazy\" defer=\"shown\"\n",
+        "        section testId=\"card\" padding=12\n",
+        "          h2 \"Heading\"\n",
+        "          p \"Paragraph\"\n",
+        "          text \"Caption\"\n",
+    ))
+    .unwrap();
+    let out = crate::emit::emit(&plan, false, false).unwrap();
+    let at = out
+        .js
+        .find(",\"shown\",()=>{")
+        .unwrap_or_else(|| panic!("{}", out.js));
+    let body = &out.js[at..];
+    assert!(
+        body.contains("st(") && body.contains("data-testid=\\\"card\\\""),
+        "expected st() inside defer=\"shown\" body:\n{body}"
+    );
+}
