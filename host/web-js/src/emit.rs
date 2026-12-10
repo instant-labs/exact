@@ -455,6 +455,34 @@ pub fn emit_with_answers(
     for i in late_mutations {
         body.push_str(&mutations::declaration(plan, i, &mut em.uses));
     }
+    // Dense root input bit indices matching `exact_runner::instance::Deps` so overlap-guarded
+    // lazy adoption can check commit write masks in O(1) without adopting disjoint subtrees.
+    let has_lazy_boundaries = !plan.regions.is_empty() || em.slice_nodes.iter().any(|&s| s);
+    if has_lazy_boundaries {
+        let mut next_bit = 0usize;
+        for (i, s) in plan.slots.iter().enumerate() {
+            if s.owner.is_none() {
+                if plan.format != Some(exact_plan::SlotsId(i as u32)) || plan.locale.is_some() {
+                    let _ = write!(body, "s_{i}.n.bit={next_bit};");
+                }
+                next_bit += 1;
+            }
+        }
+        for (i, r) in plan.resources.iter().enumerate() {
+            if r.owner.is_none() {
+                let _ = write!(body, "r_{i}.r.bit={next_bit};");
+                next_bit += 1;
+            }
+        }
+        for (i, m) in plan.mutations.iter().enumerate() {
+            if m.owner.is_none() {
+                let _ = write!(body, "m_{i}.bit={next_bit};");
+                next_bit += 1;
+            }
+        }
+        let now = em.uses.rt("Now");
+        let _ = write!(body, "{now}.bit={next_bit};");
+    }
     em.declare_actions(&mut body)?;
     for i in 0..plan.mutations.len() {
         body.push_str(&mutations::root_then(plan, i, &top, &mut em.uses)?);

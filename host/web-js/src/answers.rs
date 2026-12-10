@@ -43,7 +43,6 @@ pub(super) enum ReadMask {
 
 impl ReadMask {
     /// Encode as compact JS operand (`0`, `-1`, single 31-bit SMI, or `[w0,w1,...]`).
-    #[allow(dead_code)]
     pub(super) fn to_js(&self) -> String {
         match self {
             ReadMask::Zero => "0".to_string(),
@@ -157,7 +156,6 @@ impl<'a> Answers<'a> {
     }
 
     /// Transitive root-input read mask for `arm` (`when`/`match` lazy adoption overlap check).
-    #[allow(dead_code)]
     pub fn arm_read_mask(&mut self, arm: u32) -> ReadMask {
         let plan = self.plan;
         let words = self
@@ -168,7 +166,6 @@ impl<'a> Answers<'a> {
     }
 
     /// Transitive root-input read mask for `node` (`sl` lazy adoption overlap check).
-    #[allow(dead_code)]
     pub fn node_read_mask(&mut self, node: u32) -> ReadMask {
         let plan = self.plan;
         let words = self
