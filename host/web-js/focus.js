@@ -16,7 +16,7 @@ const offered = AUTOFOCUS ? new WeakSet() : null;
 const postBoot = BOOT_AUTOFOCUS ? new WeakSet() : null;
 // `take`: while the boot's offer waits (`bootMode` 'focus'), what delivers the browser's own autofocus that the page
 // module heard, where the offer lands on its field (page-checkpoint.js `early`); null otherwise.
-let restarting = false, looking = true, waiting = null, inBoot = null, bootMode = null, take = null;
+let restarting = false, looking = false, waiting = null, inBoot = null, bootMode = null, take = null;
 const candidates = '[autofocus], [data-autofocus="true"]';
 
 /** `mount.js` reports rows still waiting for their adoption slice (`wait`) and whether boot or lazy adoption is

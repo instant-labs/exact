@@ -2,6 +2,7 @@
 // globals. Host modules keep the browser's functions at every load time.
 import { socketProtocols, FetchError, fetchTarget, fetchWith, inOverlay, overlaying, ownWithout, redirectOf, signalDeadline } from './admission.js';
 import { tsGrantSet } from './admission-data.js';
+import { yieldToMain } from './yield.js';
 // A stream or an upload takes the redirect mode as `fetch` is called, as Hermes
 // does: a bad one rejects before a file is read or a stream registered.
 // A mutation does one kind of effect (LLP 1016.000 D7): socket operations
@@ -663,12 +664,10 @@ DateTimeFormat.prototype = Object.create(NativeFormat.prototype, {
   formatToParts: { configurable: true, writable: true, value(...args) { return args[0] === undefined ? nativeParts.call(this, readWallClock('Intl.DateTimeFormat.formatToParts()')) : nativeParts.apply(this, args); } },
 });
 Object.setPrototypeOf(DateTimeFormat, NativeFormat);
-// `scheduler.yield()` (LLP 1141.001 D10): the browser's where it has one, else
-// a task posted on a MessageChannel, which no timer clamp delays. The page has
-// no turn budget; a yield here lets it paint and answer input mid-walk.
-const pageYield = globalThis.scheduler?.yield?.bind(globalThis.scheduler) ?? (typeof MessageChannel === 'function'
-  ? () => new Promise(resolve => { const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { port1.close(); resolve(); }; port2.postMessage(null); })
-  : () => Promise.resolve());
+// `scheduler.yield()` (LLP 1141.001 D10): shared via yield.js (browser scheduler.yield,
+// reusable MessageChannel fallback, or setTimeout). The page has no turn budget; a yield
+// here lets it paint and answer input mid-walk.
+const pageYield = yieldToMain;
 // Code from a string runs on no host a data module runs on: Hermes compiles none, and throws `SyntaxError: Parsing
 // source code unsupported` at the call. `Function` and `eval` throw that here too, so a package's guarded probe (zod's
 // `allowsEval`) takes its fallback as it does on Hermes; `x instanceof Function`, `Function.prototype` and its `call`,

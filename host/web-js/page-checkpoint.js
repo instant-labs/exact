@@ -253,7 +253,11 @@ function quietly(f) {
   try { f(); } finally { globalThis.exact.quiet = false; }
 }
 
-let ServedControls, EarlyControls, UnprovenFocus;
+let ServedControls, ServedControlsRoot, EarlyControls, UnprovenFocus;
+function servedControls() {
+  if (!ServedControls && ServedControlsRoot) ServedControls = readControlSites(ServedControlsRoot);
+  return ServedControls;
+}
 function readControlSites(root) {
   const byElement = new WeakMap();
   if (!root?.querySelectorAll) return byElement;
@@ -273,9 +277,13 @@ function readControlSites(root) {
  * before the boot's commit writes the state's values over them; the returned replay runs once the boot stands, with
  * the boot's autofocus `offer`. `rows` is the mount's waiting rows (mount.js `Waiting`). */
 function early(rows, root) {
-  const served = ServedControls = readControlSites(root);
+  ServedControls = null;
+  ServedControlsRoot = root;
   const taps = globalThis.exact?.taps?.(EARLY_FOCUS) ?? [];
-  let arrival, heard, stay, resting, moved = false, move, offerFn, wasAdopted;
+  // Only scan the served document for replay sites when pre-activation acts exist;
+  // clean loads avoid walking the entire DOM tree synchronously at boot.
+  const served = taps.length ? servedControls() : null;
+  let arrival, heard, stay, resting, moved = false, move, offerFn, wasAdopted, parserAuto = false;
   if (EARLY_FOCUS) {
     arrival = taps.find(t => t.type === 'focus');
     const active = document.activeElement;
@@ -285,7 +293,7 @@ function early(rows, root) {
     // the autofocus is the document's: undo it unheard before handlers bind, and the boot's offer makes it again at the
     // reader's viewport once earlier rows apply their bindings (focus.js). Where the offer lands on the same field and
     // a page module heard the browser's focus there, the module hears the offer's as its copy (`replayed(event)` true).
-    const parserAuto = BOOT_AUTOFOCUS && taps.length === 1 && arrival?.auto && !arrival.moved && arrival.target === active;
+    parserAuto = BOOT_AUTOFOCUS && taps.length === 1 && arrival?.auto && !arrival.moved && arrival.target === active;
     if (parserAuto) quietly(() => active.blur());
     heard = BOOT_AUTOFOCUS && PAGE_MODULE && parserAuto && heardByModule(arrival);
     // The reader left the focus on the page, which the capture script keeps as an arrival at the body: when the
@@ -322,15 +330,19 @@ function early(rows, root) {
   // An unmatched control stays dropped even if a replay listener reconnects its old element.
   const targetFor = t => {
     const to = targets.get(t.target);
-    return to === t.target || (typeof t.site === 'string' && t.site === served.get(t.target)) ? to : null;
+    return to === t.target || (typeof t.site === 'string' && t.site === servedControls()?.get(t.target)) ? to : null;
   };
   const run = () => {
-    const waiting = new Set();
-    for (const { target } of taps) {
-      const x = rows.at(target);
-      if (x) waiting.add(x);
+    for (const t of taps) {
+      // Parser autofocus is already handled incrementally by bootAutofocus/resumeAutofocus
+      // across slices; do not eagerly force-adopt its enclosing arm here.
+      if (parserAuto && t === arrival) continue;
+      let prev, x;
+      while ((x = rows.at(t.target)) && x !== prev) {
+        prev = x;
+        rows.adopt(x, false, t.target);
+      }
     }
-    for (const x of waiting) rows.adopt(x);
     EarlyControls = null;
     if (PAGE_MODULE) deferredCopies = [];
     // `moved` becomes true before `offer` when a mount hook or a rebuilt waiting row (`keep`) focused a control,
@@ -402,11 +414,28 @@ function early(rows, root) {
         };
       }
     }
-    // The focus and the pointer may rest on a waiting row, with no sign of either to come.
-    const over = document.querySelectorAll(':hover');
-    for (const e of [document.activeElement, over[over.length - 1]]) {
-      const x = e && rows.at(e);
-      if (x) rows.adopt(x);
+    // The focus may rest on a waiting row, with no sign to come.
+    const active = document.activeElement;
+    if (active && active !== document.body) {
+      let prev, x;
+      while ((x = rows.at(active)) && x !== prev) {
+        prev = x;
+        rows.adopt(x, false, active);
+      }
+    }
+    // Defer the full-document `:hover` selector scan to the first adoption slice so
+    // clean loads avoid a synchronous DOM walk inside finishMount().
+    if (rows.onFirstSlice && globalThis.matchMedia?.('(hover: hover)')?.matches !== false) {
+      rows.onFirstSlice(() => {
+        const over = document.querySelectorAll(':hover');
+        const hit = over[over.length - 1];
+        if (!hit) return;
+        let prev, x;
+        while ((x = rows.at(hit)) && x !== prev) {
+          prev = x;
+          rows.adopt(x, false, hit);
+        }
+      });
     }
     rows.done();
   };
@@ -459,7 +488,7 @@ function keep(old) {
     }
   }
   if (!focused && !targets) return;
-  const focusId = focused ? ServedControls?.get(active) : undefined;
+  const focusId = focused && active?.hasAttribute?.(REPLAY_SITE) ? servedControls()?.get(active) : undefined;
   const fallback = focused && focusId === undefined
     ? focusAt(focusEl, active, Array.isArray(old) ? els.indexOf(focusEl) : -1) : null;
   const selection = focused ? [,, active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
@@ -468,7 +497,7 @@ function keep(old) {
       const to = sites.get(id);
       return to && frag.contains(to) ? to : null;
     };
-    if (targets) for (const target of targets) queued.targets.set(target, replacement(ServedControls.get(target)));
+    if (targets) for (const target of targets) queued.targets.set(target, replacement(servedControls()?.get(target)));
     const to = focusId !== undefined ? replacement(focusId) : fallback?.(frag);
     return () => {
       if (!to?.focus || doc.activeElement !== doc.body) return false;
@@ -523,7 +552,16 @@ function reach(ev) {
   const rows = Rows, x = rows.at(ev.target);
   if (!BOOT_AUTOFOCUS && !x) return;
   const focus = EARLY_FOCUS ? ev.type === 'focus' || ev.type === 'focusin' : ev.type === 'focusin';
-  const rebuilt = BOOT_AUTOFOCUS ? x && rows.adopt(x, true) : rows.adopt(x, true);
+  let rebuilt = false;
+  if (x) {
+    let cur = x, prev;
+    while (cur && cur !== prev) {
+      prev = cur;
+      const r = rows.adopt(cur, true, ev.target);
+      if (r) { rebuilt = r; break; }
+      cur = rows.at(ev.target);
+    }
+  }
   if (!BOOT_AUTOFOCUS || x) rows.done();
   if (EARLY_FOCUS && focus && x && !rebuilt && (document.activeElement !== ev.target || !focusable(ev.target))) {
     // Adopting the row took the focus from the field, or left it where it cannot be (its binding disables, hides or
