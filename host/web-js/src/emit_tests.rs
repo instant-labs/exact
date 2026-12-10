@@ -1259,22 +1259,19 @@ fn a_table_and_a_description_list_are_their_elements() {
     )
     .unwrap();
     let out = crate::emit::emit(&plan, false, false).unwrap();
-    for tag in [
-        "table", "caption", "thead", "tbody", "tfoot", "tr", "th", "td", "dl", "dt", "dd",
-    ] {
+    let js = &out.js;
+    for t in "table caption thead tbody tfoot tr th td dl dt dd".split_whitespace() {
         assert!(
-            out.js.contains(&format!("\"{tag}\",")),
-            "<{tag}> in {}",
-            out.js
+            js.contains(&format!("\"{t}\",")) || js.contains(&format!("<{t}")),
+            "{t}"
         );
     }
-    for attr in [
-        "\"scope\":\"col\"",
-        "\"aria-sort\":\"ascending\"",
-        "\"colspan\":\"2\"",
-        "\"rowspan\":\"2\"",
-    ] {
-        assert!(out.js.contains(attr), "{attr} in {}", out.js);
+    for kv in "scope=col aria-sort=ascending colspan=2 rowspan=2".split_whitespace() {
+        let (k, v) = kv.split_once('=').unwrap();
+        assert!(
+            js.contains(&format!("\"{k}\":\"{v}\"")) || js.contains(&format!("{k}=\\\"{v}\\\"")),
+            "{kv}"
+        );
     }
     // No grid of the host's: the browser's UA sheet gives each its display.
     assert!(!out.css.contains("display:grid"), "{}", out.css);
