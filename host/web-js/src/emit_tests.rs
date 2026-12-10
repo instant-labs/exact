@@ -355,14 +355,14 @@ fn outline_none_is_any_focusable_elements_own_declaration() {
         .css
         .split(".c")
         .filter(|c| c.contains("outline-style:none"))
-        .map(|c| c.split('{').next().unwrap().to_string())
+        .map(|c| c.split('{').next().unwrap())
         .collect();
     assert!(!classes.is_empty(), "{}", out.css);
     for tag in ["button", "a"] {
         assert!(
             classes
                 .iter()
-                .any(|c| out.js.contains(&format!("\"{tag}\",{c},"))),
+                .any(|c| out.js.contains(&format!("\"{tag}\",\"c{c}\","))),
             "the {tag}'s class: {}",
             out.js
         );
@@ -398,7 +398,7 @@ fn outline_none_is_a_fields_own_declaration() {
         .unwrap();
     let class = class.split('{').next().unwrap();
     assert!(
-        out.js.contains(&format!("\"textarea\",{class},")),
+        out.js.contains(&format!("\"textarea\",\"c{class}\",")),
         "the textarea's class: {}",
         out.js
     );
@@ -1422,19 +1422,20 @@ fn press_transforms_compose_and_bound_transitions_write_press_timing() {
 "#,
     )
     .unwrap();
-    let output = crate::emit::emit(&plan, false, false).unwrap();
-    assert!(output.css.contains("scale 0s,--exact-scale 0.3s linear 0s"));
-    for needle in [
-        ",\"--exact-scale\",\"\",()=>",
-        ",\"scale\",\"\",()=>",
-        r#"--exact-press-timing:{\"scale\":[300.0,0.0,\"linear\"]}"#,
-        ",\"--exact-press-timing\",\"\",()=>",
-        ",\"{}\")",
-        "unset|initial|inherit|revert|revert-layer",
+    let o = crate::emit::emit(&plan, false, false).unwrap();
+    let timing = r#"--exact-press-timing:{"scale":[300.0,0.0,"linear"]}"#;
+    for (hay, needle) in [
+        (&o.css, "scale 0s,--exact-scale 0.3s linear 0s"),
+        (&o.css, timing),
+        (&o.js, ",\"--exact-scale\",\"\",()=>"),
+        (&o.js, ",\"scale\",\"\",()=>"),
+        (&o.js, ",\"--exact-press-timing\",\"\",()=>"),
+        (&o.js, ",\"{}\")"),
+        (&o.js, "unset|initial|inherit|revert|revert-layer"),
     ] {
-        assert!(output.js.contains(needle), "{needle}:\n{}", output.js);
+        assert!(hay.contains(needle), "{needle}:\n{hay}");
     }
-    assert!(!output.js.contains(",\"0.9\")"), "{}", output.js);
+    assert!(!o.js.contains(",\"0.9\")"), "{}", o.js);
 }
 
 /// LLP 1094.000 D2, D14: a bound drag's files and names and its `url` reach

@@ -216,7 +216,7 @@ impl Em<'_> {
         &mut self,
         i: u32,
         e: &str,
-        class: &str,
+        class: Option<&str>,
         parts: &exact_web::host::template::Parts,
         scope: &Scope,
         seen: Vec<Seen>,
@@ -252,10 +252,9 @@ impl Em<'_> {
             .collect();
         let values = format!("[{}]", values.join(","));
         let props = serde_json::to_string(&props).unwrap();
-        let statics = if class == "0" {
-            String::new()
-        } else {
-            format!("c{class} ")
+        let statics = match class {
+            Some(c) => format!("{c} "),
+            None => String::new(),
         };
         let statics = scope.operand(serde_json::to_string(&statics).unwrap());
         // The name is the arm set's content: its recipe, literals and every

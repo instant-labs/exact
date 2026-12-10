@@ -294,15 +294,15 @@ mod tests {
 
     #[test]
     fn for_runtime_pair_strips_class_covered_xd_declarations_and_reinterns_residuals() {
-        let shell = "<style>#exact-root#exact-root{.c1{position:sticky;top:0rem;}.c2{display:flex;}}</style>";
+        let shell = "<style>#exact-root#exact-root{.c_71cccf52{position:sticky;top:0rem;}.c_1234abcd{display:flex;}}</style>";
         let classes = classes(shell);
-        let raw_root = "<header id=\"site-header\" class=\"c1 xd1\" data-view=\"1\"></header><div class=\"c2 xd2\" data-view=\"2\"></div><span class=\"xd3\" data-view=\"3\"></span>";
+        let raw_root = "<header id=\"site-header\" class=\"c_71cccf52 xd1\" data-view=\"1\"></header><div class=\"c_1234abcd xd2\" data-view=\"2\"></div><span class=\"xd3\" data-view=\"3\"></span>";
         let raw_held = "<div hidden></div><style data-exact-dyn>#exact-root#exact-root .xd1{position:sticky;top:0rem;}#exact-root#exact-root .xd2{display:flex;opacity:0.5;}#exact-root#exact-root .xd3{opacity:0.5;}</style>";
         let (mut root, mut held) = (String::new(), String::new());
         for_runtime_pair(&mut root, &mut held, raw_root, raw_held, &classes);
         assert_eq!(
             root,
-            "<header id=\"site-header\" class=\"c1\"></header><div class=\"c2 xd1\"></div><span class=\"xd1\"></span>"
+            "<header id=\"site-header\" class=\"c_71cccf52\"></header><div class=\"c_1234abcd xd1\"></div><span class=\"xd1\"></span>"
         );
         assert_eq!(
             held,

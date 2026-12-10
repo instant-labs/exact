@@ -68,7 +68,7 @@ fn a_varying_token_is_a_property_declared_by_each_tuples_rule() {
     );
     // What a page rendered ahead wrote inline that the class names a token in.
     assert!(
-        out.js.contains("c1:[\"background-color\",\"color\"]"),
+        out.js.contains(":[\"background-color\",\"color\"]"),
         "{}",
         out.js
     );
@@ -414,7 +414,7 @@ fn a_development_build_makes_every_role_override_a_property() {
         dev.css
     );
     // A page rendered ahead drops its baked colour for the class's property.
-    assert!(dev.js.contains(r#"c2:["color"]"#), "{}", dev.js);
+    assert!(dev.js.contains(r#":["color"]"#), "{}", dev.js);
     let design = {
         let _every = crate::modes::every(true);
         crate::modes::design(&plan)
@@ -522,17 +522,17 @@ fn state_looks_are_sheet_rules_for_the_nodes_set() {
         "one set for both: {}",
         out.js
     );
-    assert!(out.js.contains("--exact-press:0.95"), "{}", out.js);
+    assert!(out.css.contains("--exact-press:0.95"), "{}", out.css);
     assert!(
-        out.js.contains("--exact-press-opacity-to:0.6"),
+        out.css.contains("--exact-press-opacity-to:0.6"),
         "the press's absolute opacity: {}",
-        out.js
+        out.css
     );
     assert!(
-        out.js
+        out.css
             .contains("--exact-press-background-color:var(--x-surface-card"),
         "a varying token stays its property: {}",
-        out.js
+        out.css
     );
     let hover = out
         .css

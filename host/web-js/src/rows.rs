@@ -1016,7 +1016,7 @@ impl Em<'_> {
     }
 
     /// Attach static `style`, class, and `<use>` shadow-tree marks for node `i`,
-    /// returning the JS class operand (`"0"` for none, or 1-based class index).
+    /// returning the content-addressed class name (`c_<hash>` or `ci_<hash>`), or `None`.
     pub(super) fn static_style(
         &mut self,
         i: u32,
@@ -1024,7 +1024,7 @@ impl Em<'_> {
         presence: &str,
         media_id: Option<usize>,
         attrs: &mut Vec<(String, String)>,
-    ) -> String {
+    ) -> Option<String> {
         // When `timelines::css_timelines` promotes a named timeline to CSS (`--exact-css-timeline:1;`),
         // reflect it in `data-exact-timeline="css"` so index.html's `@supports` fallback matches.
         if css.contains("--exact-css-timeline:1;") {
@@ -1035,7 +1035,7 @@ impl Em<'_> {
             }
         }
         // Only the 4 presence/view-transition custom properties still read via `el.style.getPropertyValue`
-        // by unowned runtime modules stay inline via CSSOM; all other `--exact-*` properties remain in `.cN`.
+        // by unowned runtime modules stay inline via CSSOM; all other `--exact-*` properties remain in `.c_*`.
         let inline_presence: String = presence
             .split_inclusive(';')
             .filter(|decl| {
@@ -1052,20 +1052,22 @@ impl Em<'_> {
         } else if !inline_presence.is_empty() {
             attrs.push(("style".into(), inline_presence));
         }
-        let class_at = (!css.is_empty()).then(|| {
+        let class_name = (!css.is_empty()).then(|| {
             if inline_symbol {
-                self.use_targets.inline_class(css, &mut self.classes)
+                self.use_targets
+                    .inline_class(css, &mut self.classes, &mut self.used_names)
             } else {
                 self.class(css)
             }
         });
-        if let Some(at) = class_at.filter(|_| i == self.sites.root) {
-            self.root_class = Some(at);
+        if let Some(name) = class_name.as_ref().filter(|_| i == self.sites.root) {
+            self.root_class = Some(name.clone());
         }
         if scope != crate::svg_use::Scope::None {
-            self.use_targets.mark(class_at, media_id, attrs);
+            self.use_targets
+                .mark(class_name.as_deref(), media_id, attrs);
         }
-        class_at.map_or_else(|| "0".to_string(), |at| format!("{}", at + 1))
+        class_name
     }
 
     /// Whether node `i` is inside a `symbol` or an SVG element a `use` can
