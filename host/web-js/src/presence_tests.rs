@@ -417,7 +417,10 @@ fn shared_element_regions_emit_arrival_metadata_only_when_used() {
         false,
     );
     assert!(dyn_js.contains("sharedRegions();"), "{dyn_js}");
-    assert!(dyn_js.contains(",[1])"), "{dyn_js}");
+    assert!(
+        dyn_js.contains(",[1],") || dyn_js.contains(",[1])"),
+        "{dyn_js}"
+    );
 
     let uncurved_js = emit(
         "component App\n  state on = true\n  view\n    column\n      if on\n        text \"Badge\" sharedElement=\"badge\"\n",

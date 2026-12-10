@@ -11,6 +11,8 @@ import { resourceInspection, retainedAnswer } from './resource-inspection.js';
 export { canvasColor } from './said.js';
 export { syncThemeColor } from './theme-color.js';
 import { rt as Link, createAlerts } from './rt-link.js';
+import { addBit, bitMask, commitWriteMask } from './read-mask.js';
+export { addBit, bitMask };
 import { revealRow } from './served-keys.js';
 import { resolveShortcuts, formatShortcut as x_formatShortcut } from './navigation.js';
 export { resolveShortcuts, x_formatShortcut };
@@ -718,6 +720,23 @@ export function deferForReplacement(f) {
  * runs; a refusal anywhere up to here puts everything back and leaves the
  * tree untouched; then the tree updates, completion callbacks run, requests go out, commands run. With `presenceSnap`,
  * it plays no layout transition and ends those under way (presence-glue.js). */
+/** Flush any waiting lazy adoption units overlapping `mask` before state mutates.
+ * Runs with commit buffers temporarily isolated so adopting at pre-commit state survives refusal. */
+export function beforeCommitWrite(mask) {
+  if (!Hooks.beforeCommitWrite || mask === 0) return;
+  const sWrites = Writes, sOut = Out, sCommands = Commands, sLanded = Landed,
+    sSends = Sends, sRefresh = Refresh, sTouched = Touched, sFinishes = Finishes;
+  Writes = null; Out = []; Commands = []; Landed = []; Sends = []; Refresh = []; Touched = null; Finishes = null;
+  try {
+    untracked(() => Hooks.beforeCommitWrite(mask));
+    const flushedOut = Out;
+    Out = [];
+    for (const go of flushedOut) go();
+  } finally {
+    Writes = sWrites; Out = sOut; Commands = sCommands; Landed = sLanded;
+    Sends = sSends; Refresh = sRefresh; Touched = sTouched; Finishes = sFinishes;
+  }
+}
 const POISONED = 'the runner is poisoned; reload';
 export function commit(f, what = 'commit', finished, presenceSnap = false, record = null) {
   const fail = (e, alerted = false) => {
@@ -788,12 +807,15 @@ export function commit(f, what = 'commit', finished, presenceSnap = false, recor
         setEvents(null, null);
       }
       if (Writes.error) throw Writes.error;
+      if (Hooks.beforeCommitWrite) beforeCommitWrite(commitWriteMask(Now, clock, Writes, Sends, Refresh, 0, 0, 0, true));
       tick();
       // A synchronous event dispatched while preparing a branch (PrepareTasks, Tabs.prepare) joins this commit; land
       // what it appends before arming tasks and sequences, bounded so a cycle refuses cleanly.
       let wi = 0, si = 0, ri = 0;
       for (let pass = 0; ; pass++) {
         step = 'landing its writes and sends';
+        if (pass > 0 && Hooks.beforeCommitWrite && (wi < Writes.length || si < Sends.length || ri < Refresh.length))
+          beforeCommitWrite(commitWriteMask(Now, clock, Writes, Sends, Refresh, wi, si, ri, false));
         const wStart = wi, sStart = si;
         for (; wi < Writes.length; wi++) {
           const [n, v] = Writes[wi];
@@ -833,6 +855,11 @@ export function commit(f, what = 'commit', finished, presenceSnap = false, recor
             const changed = Store.changed;
             Store.changed = new Set();
             Store.dirty = false;
+            if (Hooks.beforeCommitWrite) {
+              let storeMask = 0;
+              for (const r of Resources) if (Store.isStale?.(r, changed)) storeMask = addBit(storeMask, r.bit);
+              if (storeMask !== 0) beforeCommitWrite(storeMask);
+            }
             for (const r of Resources) if (Store.isStale?.(r, changed)) r.revise(undo);
             settle();
             if (Writes.error) throw Writes.error;

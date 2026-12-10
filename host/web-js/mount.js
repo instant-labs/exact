@@ -54,6 +54,8 @@ import { Leave, exiting } from './pieces.js';
 import { Resources } from './resources.js';
 import { conforms } from './shape.js';
 import { scheduleSlice, postTask, yieldToMain, inputPending } from './yield.js';
+import { overlaps, mergeMask } from './read-mask.js';
+export { overlaps };
 export const TASK_REGIONS = true;
 const DOCUMENTS = true, LISTS = true;
 // `Booting`: while the boot builds the view (`mount`); `start`: the page's time when it mounted, from which its wall
@@ -172,7 +174,12 @@ function build(b, f, own) {
 function adoptArm(p, f, own, marked) {
   const build = () => scope(() => f(p), own);
   const s = f ? (marked ? build() : adoptUnmarked(build)) : null;
-  return [s, mark(p, marked ? '/a' : undefined)];
+  try {
+    return [s, mark(p, marked ? '/a' : undefined)];
+  } catch (e) {
+    if (s) end(s);
+    throw e;
+  }
 }
 // An owning task can refuse a new instance. Prepare its detached subtree during
 // settlement, before any existing scope or DOM range is replaced. Null until the
@@ -232,7 +239,43 @@ function scanArmEnd(a) {
   }
   throw new Mismatch('adoption: expected <!--/a-->, found nothing');
 }
-function armRegion(p, subject, a0, a1, matched, sh) {
+/** Scan a served marked list from `<!--e ...-->` to its matching `<!--/e-->` among direct siblings. */
+function scanListEnd(a) {
+  let depth = 1;
+  const els = [];
+  for (let n = a.nextSibling; n; n = n.nextSibling) {
+    if (n.nodeType === 8) {
+      const d = n.data;
+      if (d === 'e' || d.startsWith('e ') || d.startsWith('e!')) depth++;
+      else if (d === '/e' && --depth === 0) return [n, els];
+    } else if (n.nodeType === 1 && !passed(n)) els.push(n);
+  }
+  throw new Mismatch('adoption: expected <!--/e-->, found nothing');
+}
+/** Region-local recovery (#3068): rebuild only `[a, endMark]` with control-site and focus transfer,
+ * preserving untouched siblings and drafts outside the mismatched region. */
+function recoverArm(p, a, view, own, message) {
+  const [endMark, els] = scanArmEnd(a);
+  const keep = Documents?.keep(els);
+  say(`when: an arm built afresh: ${message}`);
+  p.$n = endMark.nextSibling;
+  clear(a, endMark);
+  let ns = null, restore;
+  if (view) {
+    const frag = fragment(endMark.parentNode);
+    const sites = keep && new Map();
+    const runBuild = () => scope(() => view(frag), own, false, true);
+    ns = unadopted(() => (keep ? recordControlSites(sites, runBuild) : runBuild()));
+    restore = keep?.(frag, sites);
+    endMark.before(frag);
+    ins(ns);
+    Paint?.list(endMark.parentNode);
+  }
+  restore?.();
+  Hooks.virtualRowChanged?.(endMark.parentNode);
+  return [ns, endMark];
+}
+function armRegion(p, subject, a0, a1, matched, sh, rd) {
   let [a, b, marked] = range(p, 'a'), own = Owner, arm = -1, s = null, waitingArm = null;
   if (!Adopt && globalThis.__exactRender) { a.data = 'a1'; b.data = '/a'; }
   const guard = globalThis.__exactRender ? memo(subject) : null;
@@ -279,25 +322,43 @@ function armRegion(p, subject, a0, a1, matched, sh) {
     if (b && want === arm) return;
     arm = want;
     if (DOCUMENTS && !b) return untracked(() => {
+      const view = viewFor(want);
+      const armRd = rd ? (rd[want] ?? -1) : -1;
       if (marked) {
         const expected = want === 0 ? 'a0' : 'a1';
-        if (a.data !== expected) throw new Mismatch(`adoption: expected region arm ${expected}, found ${a.data}`);
+        if (a.data !== expected) {
+          if (Portals) throw new Mismatch(`adoption: expected region arm ${expected}, found ${a.data}`);
+          [s, b] = recoverArm(p, a, view, own, `adoption: expected region arm ${expected}, found ${a.data}`);
+          currentScope();
+          return;
+        }
       }
-      const view = viewFor(want);
-      if (marked && view && !Portals && (AdoptTarget || ((AdoptArms > 0 || Lazy.length > LazyAt) && overBudget()))) {
+      const shouldDefer = FlushMask
+        ? !overlaps(armRd, FlushMask)
+        : AdoptTarget
+          ? true
+          : (AdoptArms > 0 || Lazy.length > LazyAt) && overBudget();
+      if (marked && view && !Portals && shouldDefer) {
         const [endMark, els] = scanArmEnd(a);
         if ((els.length > 1 || els[0]?.firstElementChild) && (!AdoptTarget || !containsTarget(els))) {
           b = endMark;
           p.$n = b.nextSibling;
           waitingArm = {
-            k: 1, p, a, b, view, own, els, done: false,
+            k: 1, p, a, b, view, own, els, rd: armRd, done: false,
             setScope(ns) { s = ns; waitingArm = null; currentScope(); },
           };
           lazyUnit(waitingArm);
           return;
         }
       }
-      [s, b] = adoptArm(p, view, own, marked);
+      const lazyMark = Lazy.length;
+      try {
+        [s, b] = adoptArm(p, view, own, marked);
+      } catch (e) {
+        if (!(e instanceof Mismatch) || !marked || Portals) throw e;
+        rollbackLazy(lazyMark);
+        [s, b] = recoverArm(p, a, view, own, e.message);
+      }
       if (Adopt && a.nextSibling !== b) AdoptArms++;
       currentScope();
     });
@@ -326,9 +387,9 @@ function armRegion(p, subject, a0, a1, matched, sh) {
   }).$r = () => ({ a, b, arm, s, matched, bound, a0, a1, subject, ready, sh });
 }
 /** `when`: arm 0 while the subject holds, else arm 1 (or nothing). */
-export function when(p, subject, a0, a1, sh) { armRegion(p, subject, a0, a1, false, sh); }
+export function when(p, subject, a0, a1, sh, rd) { armRegion(p, subject, a0, a1, false, sh, rd); }
 /** `match`: arm 0 with the bound value while the subject is `some`, else arm 1. */
-export function match(p, subject, a0, a1, sh) { armRegion(p, subject, a0, a1, true, sh); }
+export function match(p, subject, a0, a1, sh, rd) { armRegion(p, subject, a0, a1, true, sh, rd); }
 function markRow(r) {
   r.start.$rowKey = r.k;
   if (r.start !== r.end) r.start.$rowEnd = r.end;
@@ -349,7 +410,7 @@ export function replaceRowNode(from, to) {
 }
 /** `each`: rows by key in item order; a kept row keeps its elements, its
  * item and position are signals its bindings read. */
-export function each(p, list, key, row, pure, _region, sh, sync) {
+export function each(p, list, key, row, pure, _region, sh, sync, rd = -1) {
   row = presentRows(row, list, key);
   const guard = globalThis.__exactRender ? memo(list) : null;
   if (guard) list = guard;
@@ -409,7 +470,17 @@ export function each(p, list, key, row, pure, _region, sh, sync) {
       const next = new Map(),
         gone = new Map(rows),
         seen = new Map();
-      let adoptedKeys = null;
+      let adoptedKeys = null,
+        localRecovery = null;
+      const startListRecovery = message => {
+        const [endMark, els] = scanListEnd(a);
+        const keep = Documents?.keep(els);
+        say(`each: a list built afresh: ${message}`);
+        b = endMark;
+        p.$n = b.nextSibling;
+        clear(a, b);
+        localRecovery = { keep, sites: keep ? new Map() : null };
+      };
       if (DOCUMENTS && !b) {
         if (marked) {
           adoptedKeys = items.map((_, i) => {
@@ -420,11 +491,12 @@ export function each(p, list, key, row, pure, _region, sh, sync) {
           next.clear();
           const expected = eachOpen(adoptedKeys);
           if (a.data !== expected || expected.startsWith('e!')) {
-            throw new Mismatch("adoption: a list's document does not match its items");
+            if (Portals) throw new Mismatch("adoption: a list's document does not match its items");
+            startListRecovery("adoption: a list's document does not match its items");
           }
         } else if (Booting) AdoptedLists.add(p);
       }
-      items.forEach((item, i) => {
+      const buildItems = () => items.forEach((item, i) => {
         const k = adoptedKeys ? adoptedKeys[i] : rowKey(keyAt(i), next, seen);
         const inputs = guard ? [guard.n, ...(keyInputs?.[i] ?? [])] : null;
         if (k.startsWith('d')) journal.push(`each: repeated key ${k}`);
@@ -440,7 +512,7 @@ export function each(p, list, key, row, pure, _region, sh, sync) {
           // Adopting: the row's elements are in place, in item order.
           r = { k, item: sig(item), index: sig(i) };
           let lazyRow = null;
-          if (single && i && !sync && (AdoptTarget || overBudget())) {
+          if (single && i && !sync && (FlushMask ? !overlaps(rd, FlushMask) : (AdoptTarget || overBudget()))) {
             // Past the adoption's budget (or during targeted adoption for a sibling row),
             // a row of one element waits for a slice (`lazy`); a press on it or a change
             // to its list adopts it first.
@@ -455,7 +527,7 @@ export function each(p, list, key, row, pure, _region, sh, sync) {
           if (lazyRow) {
             p.$n = lazyRow.nextSibling;
             r.start = r.end = lazyRow;
-            lazy([p, r, row, own, (waiting ??= new Set())]);
+            lazy([p, r, row, own, (waiting ??= new Set()), rd]);
           } else {
             let next = at(p);
             while (next && passed(next)) next = next.nextSibling;
@@ -508,7 +580,26 @@ export function each(p, list, key, row, pure, _region, sh, sync) {
         if (TASK_REGIONS && PrepareTasks && r.s) r.s.taskCurrent = () => (prepared()?.next ?? rows).get(k) === r;
         next.set(k, r);
       });
-      return { next, gone, parent };
+      if (localRecovery) {
+        unadopted(() => (localRecovery.keep ? recordControlSites(localRecovery.sites, buildItems) : buildItems()));
+      } else if (DOCUMENTS && !b && marked && !Portals) {
+        const lazyMark = Lazy.length;
+        try {
+          buildItems();
+        } catch (e) {
+          if (!(e instanceof Mismatch)) throw e;
+          rollbackLazy(lazyMark);
+          endAll(next);
+          next.clear();
+          seen.clear();
+          waiting?.clear();
+          startListRecovery(e.message);
+          unadopted(() => (localRecovery.keep ? recordControlSites(localRecovery.sites, buildItems) : buildItems()));
+        }
+      } else {
+        buildItems();
+      }
+      return { next, gone, parent, keep: localRecovery?.keep ?? null, sites: localRecovery?.sites ?? null };
     });
   };
   const prepared = TASK_REGIONS && PrepareTasks ? memo(prepare) : prepare;
@@ -558,61 +649,78 @@ export function each(p, list, key, row, pure, _region, sh, sync) {
       // order stay; any other moves before the row after it; new rows go in
       // one fragment per run.
       if (b) {
-        const stay = inOrder(list);
-        let anchor = b,
-          batchRows = null,
-          first = null,
-          batchScopes = null;
-        const flush = () => {
-          if (batchRows) {
-            let batch;
-            if (batchRows.length === 1) {
-              batch = batchRows[0].frag;
-              batchRows[0].frag = null;
-            } else {
-              batch = document.createDocumentFragment();
-              for (let j = batchRows.length - 1; j >= 0; j--) {
-                const row = batchRows[j];
-                batch.append(row.start === row.end ? row.start : row.frag);
-                row.frag = null;
-              }
+        if (result.keep) {
+          const frag = document.createDocumentFragment();
+          const inserted = [];
+          for (let i = 0; i < list.length; i++) {
+            const r = list[i];
+            if (r.frag) {
+              frag.append(r.start === r.end ? r.start : r.frag);
+              r.frag = null;
+              if (r.s) inserted.push(r.s);
             }
-            const resync = TASK_REGIONS && batchScopes ? Hooks.virtualListsIn?.(batch) : null;
-            if (TASK_REGIONS && batchScopes) refreshPreparedLinkHrefs(batch);
-            parent.insertBefore(batch, anchor);
-            for (let j = batchRows.length - 1; j >= 0; j--) ins(batchRows[j].s);
-            resync?.();
-            if (TASK_REGIONS && batchScopes) for (let j = batchScopes.length - 1; j >= 0; j--) mounted(batchScopes[j]);
-            anchor = first;
-            batchRows = null;
-            batchScopes = null;
           }
-        };
-        for (let i = list.length - 1; i >= 0; i--) {
-          const r = list[i];
-          if (r.frag) {
-            (batchRows ??= []).push(r);
-            if (TASK_REGIONS && r.s?.deferMount) (batchScopes ??= []).push(r.s);
-            first = r.start;
-            if (TASK_REGIONS) pending.delete(r.k);
-            continue;
+          const restore = result.keep(frag, result.sites);
+          parent.insertBefore(frag, b);
+          for (let i = 0; i < inserted.length; i++) ins(inserted[i]);
+          restore?.();
+        } else {
+          const stay = inOrder(list);
+          let anchor = b,
+            batchRows = null,
+            first = null,
+            batchScopes = null;
+          const flush = () => {
+            if (batchRows) {
+              let batch;
+              if (batchRows.length === 1) {
+                batch = batchRows[0].frag;
+                batchRows[0].frag = null;
+              } else {
+                batch = document.createDocumentFragment();
+                for (let j = batchRows.length - 1; j >= 0; j--) {
+                  const row = batchRows[j];
+                  batch.append(row.start === row.end ? row.start : row.frag);
+                  row.frag = null;
+                }
+              }
+              const resync = TASK_REGIONS && batchScopes ? Hooks.virtualListsIn?.(batch) : null;
+              if (TASK_REGIONS && batchScopes) refreshPreparedLinkHrefs(batch);
+              parent.insertBefore(batch, anchor);
+              for (let j = batchRows.length - 1; j >= 0; j--) ins(batchRows[j].s);
+              resync?.();
+              if (TASK_REGIONS && batchScopes) for (let j = batchScopes.length - 1; j >= 0; j--) mounted(batchScopes[j]);
+              anchor = first;
+              batchRows = null;
+              batchScopes = null;
+            }
+          };
+          for (let i = list.length - 1; i >= 0; i--) {
+            const r = list[i];
+            if (r.frag) {
+              (batchRows ??= []).push(r);
+              if (TASK_REGIONS && r.s?.deferMount) (batchScopes ??= []).push(r.s);
+              first = r.start;
+              if (TASK_REGIONS) pending.delete(r.k);
+              continue;
+            }
+            flush();
+            if (!stay.has(i) && Portals) Portals.moveRange(parent, r.start, r.end, anchor);
+            else if (!stay.has(i)) {
+              const f = document.createDocumentFragment();
+              let n = r.start;
+              while (n) {
+                const m = n.nextSibling;
+                f.append(n);
+                if (n === r.end) break;
+                n = m;
+              }
+              parent.insertBefore(f, anchor);
+            }
+            anchor = r.start;
           }
           flush();
-          if (!stay.has(i) && Portals) Portals.moveRange(parent, r.start, r.end, anchor);
-          else if (!stay.has(i)) {
-            const f = document.createDocumentFragment();
-            let n = r.start;
-            while (n) {
-              const m = n.nextSibling;
-              f.append(n);
-              if (n === r.end) break;
-              n = m;
-            }
-            parent.insertBefore(f, anchor);
-          }
-          anchor = r.start;
         }
-        flush();
       }
       rows = next;
       Paint?.list(parent);
@@ -633,7 +741,8 @@ const ADOPT_MS = 8,
 let AdoptStart = Infinity,
   AdoptBy = Infinity,
   AdoptArms = 0,
-  AdoptTarget = null;
+  AdoptTarget = null,
+  FlushMask = 0;
 function containsTarget(node) {
   if (!AdoptTarget || !node) return false;
   if (Array.isArray(node)) {
@@ -660,8 +769,10 @@ let LazyAt = 0,
   LazyTask = null,
   AdoptingLazy = 0;
 /** Adopt a single-element subtree in a later slice once the adoption budget is spent (LLP 1048.001 D5). */
-export function sl(p, f) {
-  if (!DOCUMENTS || !Adopt || Portals || (!AdoptTarget && !overBudget())) return f(p);
+export function sl(p, f, rd = -1) {
+  if (!DOCUMENTS || !Adopt || Portals) return f(p);
+  const shouldDefer = FlushMask ? !overlaps(rd, FlushMask) : AdoptTarget ? true : overBudget();
+  if (!shouldDefer) return f(p);
   let e = at(p);
   while (e && (e.nodeType !== 1 || passed(e))) {
     if (isBoundary(e)) throw new Mismatch(`adoption: expected an element, found <!--${e.data}-->`);
@@ -670,7 +781,7 @@ export function sl(p, f) {
   if (!e) throw new Mismatch('adoption: expected an element, found nothing');
   if (AdoptTarget && containsTarget(e)) return f(p);
   p.$n = e.nextSibling;
-  lazyUnit({ k: 2, p, e, f, own: Owner, done: false });
+  lazyUnit({ k: 2, p, e, f, own: Owner, rd, done: false });
 }
 let RecordingControls = null;
 export const REPLAY_SITE = 'data-exact-replay';
@@ -904,6 +1015,42 @@ function adoptLazy(x, defer = false) {
   }
   return { focus: restore?.() ?? false };
 }
+/** Adopt every live waiting unit whose transitive read mask overlaps `mask` before state mutates.
+ * Propagates `FlushMask` so disjoint nested subtrees re-queue and stay lazy. */
+export function flushOverlapping(mask) {
+  if (!DOCUMENTS || !LazyRows.size || mask === 0 || Poisoned) return;
+  const prevFlush = FlushMask,
+    prevTarget = AdoptTarget,
+    prevStart = AdoptStart,
+    prevBy = AdoptBy,
+    prevArms = AdoptArms;
+  FlushMask = mergeMask(prevFlush, mask);
+  AdoptTarget = null;
+  AdoptStart = performance.now();
+  AdoptBy = AdoptStart + SLICE_MS;
+  AdoptArms = 0;
+  let adoptedAny = false;
+  try {
+    for (let i = LazyAt; i < Lazy.length && !Poisoned; i++) {
+      const x = Lazy[i];
+      const rd = Array.isArray(x) ? (x[5] ?? -1) : (x.rd ?? -1);
+      if (!overlaps(rd, FlushMask)) continue;
+      if (Array.isArray(x)) {
+        if (x[1].s || x[3]?.gone || !x[1].start.isConnected) continue;
+      } else if (x.done || x.own?.gone) continue;
+      adoptLazy(x);
+      adoptedAny = true;
+    }
+  } finally {
+    FlushMask = prevFlush;
+    AdoptTarget = prevTarget;
+    AdoptStart = prevStart;
+    AdoptBy = prevBy;
+    AdoptArms = prevArms;
+  }
+  if (adoptedAny && !Poisoned) settleSlice();
+  if (!LazyRows.size) Hooks.beforeCommitWrite = null;
+}
 // A language change adopts every waiting row, whose text is the render's (language-assets.js; a build with languages
 // exports this).
 function adoptAll() {
@@ -919,8 +1066,10 @@ function lazyDone() {
   FirstSliceHooks.length = 0;
   if (BOOT_AUTOFOCUS) LazyUnits.clear();
   Hooks.adoptCommand = null;
+  Hooks.beforeCommitWrite = null;
   inflight.n--;
   Documents?.hear(document.getElementById('exact-root'));
+  if (DOCUMENTS && !HeadsMounted) Documents?.resetHead?.();
   if (BOOT_AUTOFOCUS && !Poisoned) resumeAutofocus();
 }
 // What page-checkpoint.js adopts waiting rows with as the reader reaches them: the row a node is in, its adoption
@@ -1180,7 +1329,8 @@ export function mount(f, after, defer, opts) {
             }
           }
           if (DOCUMENTS && adopting) Portals?.claimed();
-          else if (DOCUMENTS && checkpoint().afresh && !HeadsMounted) Documents?.resetHead?.();
+          if (DOCUMENTS && !HeadsMounted && ((adopting && LazyAt >= Lazy.length) || (!adopting && checkpoint().afresh)))
+            Documents?.resetHead?.();
           built = true;
         },
         adopting ? 'adopt' : 'boot',
@@ -1196,6 +1346,7 @@ export function mount(f, after, defer, opts) {
         Lazy.length = LazyAt = 0;
         LazyRows.clear();
         FirstSliceHooks.length = 0;
+        Hooks.beforeCommitWrite = null;
         if (BOOT_AUTOFOCUS) {
           LazyLists.clear();
           LazyUnits.clear();
@@ -1233,6 +1384,7 @@ export function mount(f, after, defer, opts) {
     if (DOCUMENTS && Lazy.length) {
       inflight.n++;
       Hooks.adoptCommand = adoptCommand;
+      Hooks.beforeCommitWrite = flushOverlapping;
       Documents?.hear(root, Waiting);
       LazyTask = scheduleSlice(slice);
     }
