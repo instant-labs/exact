@@ -13,7 +13,7 @@
 // wasm-vs-JS differences under a marker in report.json (`marked`) and report.md,
 // counted, not failed; their other failures fail.
 //
-// usage: bun host/web-js/conform.mjs [app …] [--synthetic] [--only <synthetic>] [--build] [--strict] [--linux] [--browser firefox|webkit|firefox,webkit] [--wasm-root /tmp/e3-wasm] [--out /tmp/exact-web-js-conform] [--steps 10] [--jobs 4] [--js-from <an earlier run's --out> | --build-js]
+// usage: bun host/web-js/conform.mjs [app …] [--synthetic] [--only <synthetic>] [--build] [--strict] [--check-properties] [--linux] [--browser firefox|webkit|firefox,webkit] [--wasm-root /tmp/e3-wasm] [--out /tmp/exact-web-js-conform] [--steps 10] [--jobs 4] [--js-from <an earlier run's --out> | --build-js]
 //   (the JS builds go to <out>/dist/<target>)
 //   --jobs drives that many targets at once (default 4), each with its own
 //   browsers, servers and Linux host; the report is in target order.
@@ -113,6 +113,7 @@ import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, 
 import { basename, dirname, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { conformArgs } from './conform-args.mjs';
+import { parseContractProperties, evaluateProperties } from './browser-difftest.mjs';
 import { withoutSlots } from './conform-linux.mjs';
 import { WASM_UNBOUND, markUnbound } from './conform-marked.mjs';
 import { clockOnAll, failedTests, parseStep } from './conform-steps.mjs';
@@ -145,6 +146,7 @@ const { options, named } = conformArgs(argv);
 const wasmRoot = resolve(options['--wasm-root']);
 const out = resolve(options['--out']);
 const maxSteps = Number(options['--steps']);
+const checkProperties = argv.includes('--check-properties');
 const crossBrowser = options['--browser'];
 const crossBrowsers = crossBrowser == null ? [] : crossBrowser.split(',');
 // `--js-from <out>`: an earlier step's JS build of a target (the lane's Chrome step), driven instead of building it
@@ -590,6 +592,18 @@ async function drive(t, report, targetFail, dir, ws, js) {
         const o = []; for (const k of [...stateKeys, 'session']) diffJSONFields(sw[k], sj[k], k, o, other, reference);
         o.forEach(x => fail(step, x.what, x.field)); st += o.length;
       } else { const o = []; for (const k of [...stateKeys, 'session']) diffJSON(sw[k], sj[k], k, o, other, reference); o.forEach(x => differ(step, 'state ' + x)); st += o.length; }
+      if (checkProperties && !sj.error && t.contract && existsSync(t.contract)) {
+        const props = parseContractProperties(readFileSync(t.contract, 'utf8')).filter(p => p.kind === 'always');
+        if (props.length) {
+          const hist = (report._propHistory ??= new Map());
+          const key = `${t.name}:${other}`;
+          const list = hist.get(key) ?? [];
+          list.push({ label: step, slots: sj.slots ?? {}, derives: sj.derives ?? {}, dom: {}, ran: [] });
+          hist.set(key, list);
+          const propRes = evaluateProperties(props, list.slice(-2));
+          for (const pf of propRes.failures) { fail(step, `property ${pf.property}: ${pf.line} (${pf.observed})`); st++; }
+        }
+      }
       driveAt = `${step} tree`;
       const [tw, tj] = await pair(tree, () => comparisonTree(J));
       const o2 = diffLists(norm(tw), norm(tj), 'tree', other, reference); o2.forEach((x, i) => differ(step, x, crossBrowser ? `tree.${i}` : null)); st += o2.length;
