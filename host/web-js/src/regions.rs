@@ -279,9 +279,33 @@ impl Em<'_> {
                     "match"
                 });
                 let sh = self.shared_when_arg(row.arms, scope);
+                let mut arm_ids = row.arms.iter();
+                let m0 = arm_ids.next().map_or(super::answers::ReadMask::Zero, |a| {
+                    self.answers.arm_read_mask(a.0)
+                });
+                let m1 = arm_ids.next().map_or(super::answers::ReadMask::Zero, |a| {
+                    self.answers.arm_read_mask(a.0)
+                });
+                let rd = if m0 == super::answers::ReadMask::Opaque
+                    && (bodies[1] == "0" || m1 == super::answers::ReadMask::Opaque)
+                {
+                    String::new()
+                } else {
+                    let rd_lit = if bodies[1] == "0" {
+                        format!("[{}]", m0.to_js())
+                    } else {
+                        format!("[{},{}]", m0.to_js(), m1.to_js())
+                    };
+                    let rd_op = scope.operand(rd_lit);
+                    if sh.is_empty() {
+                        format!(",0,{rd_op}")
+                    } else {
+                        format!(",{rd_op}")
+                    }
+                };
                 let _ = write!(
                     self.out,
-                    "{f}({parent},{subject},{},{}{sh});",
+                    "{f}({parent},{subject},{},{}{sh}{rd});",
                     bodies[0], bodies[1]
                 );
             }
@@ -572,17 +596,26 @@ impl Em<'_> {
                 let each = self.uses.rt("each");
                 let sh = self.shared_arm_js(arm, scope);
                 let sync = self.portal_sync_each(r, arm);
+                let rd = if sync {
+                    None
+                } else {
+                    match self.answers.arm_read_mask(arm) {
+                        super::answers::ReadMask::Opaque => None,
+                        mask => Some(scope.operand(mask.to_js())),
+                    }
+                };
                 // `each`'s arguments after the row's builder, written up to the
                 // last one given: whether the key is pure; the region, which a
                 // development build names for inspect mode's instance paths
-                // (rt.js `Eaches`, LLP 1122 T2b); the shared arm; and whether
-                // this list adopts all rows synchronously on a `portal` page
-                // (LLP 1013.002 D7).
+                // (rt.js `Eaches`, LLP 1122 T2b); the shared arm; whether this
+                // list adopts all rows synchronously on a `portal` page
+                // (LLP 1013.002 D7); and the row arm's transitive read mask.
                 let tail = [
                     pure.then(|| "1".to_owned()),
                     self.dev_reload.then(|| scope.operand(r.to_string())),
                     sh,
                     sync.then(|| "1".to_owned()),
+                    rd,
                 ];
                 let given = tail
                     .iter()

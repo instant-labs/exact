@@ -7,37 +7,9 @@ import { takeSourceFault, takeSourceAnswer } from '../web/faults.js';
 import { conforms, eq, equal, unchangedArguments, failureCode, failureReason, loneSurrogate, Refusal, Failed, checkArguments, finiteArguments } from './shape.js';
 import * as Ov from './overlay.js';
 import {
-  node,
-  read,
-  sampleInitializer,
-  memo,
-  write,
-  onEnd,
-  commit,
-  recommit,
-  deferForReplacement,
-  say,
-  journal,
-  alert,
-  alertResource,
-  CommitAlerted,
-  W,
-  R,
-  data,
-  Store,
-  inflight,
-  Inspections,
-  DEVELOPMENT_STORE,
-  Out,
-  Landed,
-  Sends,
-  Writes,
-  Refused,
-  Restoring,
-  Poisoned,
-  unasked,
-  stood,
-  Sched,
+  node, read, sampleInitializer, memo, write, onEnd, commit, recommit, deferForReplacement, say, journal,
+  alert, alertResource, CommitAlerted, W, R, data, Store, inflight, Inspections, DEVELOPMENT_STORE,
+  Out, Landed, Sends, Writes, Refused, Restoring, Poisoned, unasked, stood, Sched, beforeCommitWrite, bitMask,
 } from './rt.js';
 import { clock, armedAt, drive, timerExecution, useMutations, Origin, Invocation } from './clock.js';
 import { booting, checkpoint, READER, keptAnswer } from './mount.js';
@@ -467,6 +439,7 @@ export function res(
     ...(fault && { fault: true, placeholder: fault.placeholder, asleep: fault.asleep, slept: fault.slept }),
     ...(fault?.fail && { failed: fault.fail[0], code: fault.fail[1], error: fault.fail[2], reason: fault.fail[3], overrun: !!fault.fail[4] }),
   };
+  pend.n.res = fail.n.res = ver.n.res = r;
   Inspections?.track(r, !kept && !carried, () => pend.n.v);
   let givingUpAlerted = false;
   const flag = (s, v, undo) => {
@@ -485,6 +458,7 @@ export function res(
       flag(pend, false);
     },
     fails = (args, error, code, reason, sourceFault = false) => {
+      beforeCommitWrite(bitMask(r.bit));
       r.failed = args;
       r.error = error;
       r.code = code;
@@ -517,6 +491,7 @@ export function res(
   // build-time one never shown, D4) and no answer, a request let go but an upload's (LLP 1161.002 D2)
   const id = a => a?.slice(0, Math.max(0, a.length - r.context)),
     asleep = () => {
+      beforeCommitWrite(bitMask(r.bit));
       // Idle at its first settlement, it adopts nothing compiled and shows its placeholder (LLP 1161.002 D4); a page's
       // answer stays (§7). A build-time answer is `stale` from the first settlement that finds the gate open, so one
       // that is not has never shown. `passed` keeps it for a wake that adopts it (`adopt`).
@@ -556,6 +531,7 @@ export function res(
           : `${name}: the answer does not conform to its shape`,
         'shape',
       );
+    beforeCommitWrite(bitMask(r.bit));
     r.checked = v;
     r.value = v;
     r.settled = a;
@@ -644,6 +620,7 @@ export function res(
         },
         'it keeps its last value',
         (error, code, reason, a = t.args) => {
+          beforeCommitWrite(bitMask(r.bit));
           const threwRead = !!data.threwRead?.(), threwNames = data.threwReads?.(), c = callOf(t);
           noteReads(r, !!(c?.seen?.read || t.read || threwRead), c?.reads ?? (t.read ? null : threwNames));
           if (c?.clockRead || data.threwClock?.()) r.clock = true;
@@ -1114,8 +1091,10 @@ export function mut(name, slot, refreshes, type, mode, thenReply) {
     sends: 0,
     concluded: 0,
     pend,
+    slot: slot.n,
     refreshes: refreshes.map(x => x.r),
   };
+  pend.n.mut = fail.n.mut = m;
   // an assignment or a newer send forgets nothing (LLP 1092 D4, LLP 1161.000 D4); `out`: `t` is no longer in flight,
   // whether `m` is still pending
   const keeps = () => !!(m.wait || m.parallel),
@@ -1197,6 +1176,7 @@ export function mut(name, slot, refreshes, type, mode, thenReply) {
       },
       'it ends unsent',
       (error, code, reason) => {
+        beforeCommitWrite(bitMask(m.bit));
         if (concludes(t)) write(fail.n, [reason || code || 'error', error, reason || '']);
         if (m.parallel) write(pend.n, out(t));
         else {
@@ -1230,6 +1210,7 @@ export function mut(name, slot, refreshes, type, mode, thenReply) {
       );
       if (entry.stillWaiting) break;
       if (ok === false) {
+        beforeCommitWrite(bitMask(m.bit));
         const e = outcome.error;
         m.unsent = m.unsent.filter(x => x !== entry);
         if (concludes(entry))

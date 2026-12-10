@@ -46,6 +46,13 @@ impl Em<'_> {
         }
     }
 
+    fn sl_read_mask(&mut self, node: u32, scope: &Scope) -> String {
+        match self.answers.node_read_mask(node) {
+            super::answers::ReadMask::Opaque => String::new(),
+            mask => format!(",{}", scope.operand(mask.to_js())),
+        }
+    }
+
     pub(super) fn mount_node(
         &mut self,
         node: u32,
@@ -63,20 +70,21 @@ impl Em<'_> {
         if !repeated && !has_slot {
             if slice {
                 let sl = self.uses.rt("sl");
+                let rd = self.sl_read_mask(node, scope);
                 let _ = write!(self.out, "{sl}({parent},p=>{{");
                 self.node(node, "p", scope)?;
-                self.out.push_str("});");
+                let _ = write!(self.out, "}}{rd});");
                 return Ok(());
             }
             return self.node(node, parent, scope).map(|_| ());
         }
         let saved = std::mem::take(&mut self.out);
         let outer = self.next_local_element.replace(0);
-        let scope = Scope {
+        let inner_scope = Scope {
             capture: true,
             ..scope.clone()
         };
-        let slot = self.node(node, "p", &scope)?;
+        let slot = self.node(node, "p", &inner_scope)?;
         self.next_local_element = outer;
         let body = std::mem::replace(&mut self.out, saved);
         // Keeping both calls in the enclosing template lets repeated arms share
@@ -86,14 +94,16 @@ impl Em<'_> {
             format!("{frame}{slot}")
         } else if slice {
             let sl = self.uses.rt("sl");
-            format!("{sl}(p,p=>{{{body}}});")
+            let rd = self.sl_read_mask(node, &inner_scope);
+            format!("{sl}(p,p=>{{{body}}}{rd});")
         } else {
             body
         };
         if slice && has_slot {
             let sl = self.uses.rt("sl");
+            let rd = self.sl_read_mask(node, scope);
             let mount = self.mount_templates.mount("p", body, Some("p"), None);
-            let _ = write!(self.out, "{sl}({parent},p=>{{{mount}}});");
+            let _ = write!(self.out, "{sl}({parent},p=>{{{mount}}}{rd});");
         } else {
             let mount = self.mount_templates.mount("p", body, Some(parent), None);
             self.out.push_str(&mount);

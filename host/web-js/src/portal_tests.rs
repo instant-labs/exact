@@ -288,11 +288,11 @@ fn portal_page_marks_only_portal_and_destination_lists_sync() {
     )
     .unwrap();
     let out = crate::emit::emit(&plan, false, false).unwrap();
-    let sync_calls = out.js.matches(",void 0,void 0,1);").count();
+    let sync_calls = out.js.matches(",1,void 0,void 0,1);").count();
     assert_eq!(sync_calls, 3, "expected 3 sync each calls in:\n{}", out.js);
     assert!(
-        out.js.contains(",1);"),
-        "expected plain list to omit sync tail in:\n{}",
+        out.js.contains(",1,void 0,void 0,void 0,"),
+        "expected plain list to omit sync flag in:\n{}",
         out.js
     );
 }
