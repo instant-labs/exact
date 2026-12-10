@@ -81,7 +81,18 @@ export function afterPaintPieces(load, o) {
   // CSS reserves as an identifier is a string, as `exact_web::css::keyframes_rule_name` writes it.
   const keyframes = (name, body) => {
     if (/\bclip-path\s*:/i.test(body)) clipOwner().enable();
-    const sheet = (document.getElementById("exact-keyframes") ?? document.head.appendChild(Object.assign(document.createElement("style"), { id: "exact-keyframes" }))).sheet;
+    let sheet;
+    const sym = Symbol.for("exact.keyframes");
+    if (typeof CSSStyleSheet === "function" && "adoptedStyleSheets" in document) {
+      sheet = document[sym];
+      if (!sheet) {
+        sheet = new CSSStyleSheet();
+        document[sym] = sheet;
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      }
+    } else {
+      sheet = (document.getElementById("exact-keyframes") ?? document.head.appendChild(Object.assign(document.createElement("style"), { id: "exact-keyframes" }))).sheet;
+    }
     const prelude = /^(none|initial|inherit|unset|revert|revert-layer|default)$/i.test(name) ? `"${name}"` : CSS.escape(name);
     sheet.insertRule(`@keyframes ${prelude}{${body}}`, sheet.cssRules.length);
   };

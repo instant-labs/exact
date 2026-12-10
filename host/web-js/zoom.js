@@ -148,7 +148,14 @@ function draw(e, z) {
     e.setAttribute('data-exact-zoom-touch', own);
     if (!Owned.has(own)) {
       Owned.add(own);
-      Sheet ??= document.head.appendChild(document.createElement('style')).sheet;
+      if (!Sheet) {
+        if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in document) {
+          Sheet = new CSSStyleSheet();
+          document.adoptedStyleSheets = [...document.adoptedStyleSheets, Sheet];
+        } else {
+          Sheet = document.head.appendChild(document.createElement('style')).sheet;
+        }
+      }
       Sheet.insertRule(`[data-exact-zoom-touch="${own}"]{touch-action:${own} !important}`, Sheet.cssRules.length);
     }
     listen(e);

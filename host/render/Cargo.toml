@@ -31,6 +31,7 @@ exact-web-capabilities = { path = "../web-capabilities" }
 ibex2 = { path = "../../vendor/ibex/crates/ibex2", default-features = false, features = ["websocket", "portable-http"] }
 # A page's base URL, for its CSP (src/csp.rs).
 url = "2.5"
+serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # The server's ETags and surrogate keys.
 sha2 = "0.10"

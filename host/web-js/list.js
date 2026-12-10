@@ -1263,10 +1263,10 @@ class Collection {
 export function vl(el, subject, key, row, o) {
   Hooks.virtualRowChanged = (el, name) => syncVirtualRowsFor(el, name, Lists);
   Hooks.virtualListsIn = frag => watchVirtualLists(frag, Lists);
-  if (o.animations && !document.getElementById("exact-animation-view")) {
-    const style = document.head.appendChild(document.createElement("style"));
-    style.id = "exact-animation-view";
-    style.textContent = '[data-exact-await-view] :not([data-exact-animation-trigger="none"], [data-exiting], [data-exiting] *){animation-play-state:paused!important}';
+  if (o.animations) {
+    const css = '[data-exact-await-view] :not([data-exact-animation-trigger="none"], [data-exiting], [data-exiting] *){animation-play-state:paused!important}', sym = Symbol.for("exact.animation-view");
+    if (typeof CSSStyleSheet === "function" && "adoptedStyleSheets" in document) { if (!document[sym]) { const s = new CSSStyleSheet(); s.replaceSync(css); document[sym] = s; document.adoptedStyleSheets = [...document.adoptedStyleSheets, s]; } }
+    else if (!document.getElementById("exact-animation-view")) document.head.append(Object.assign(document.createElement("style"), { id: "exact-animation-view", textContent: css }));
   }
   row = presentRows(row, subject, key, (value, unique) => collectionKey(value, unique)[0]);
   const own = owner();

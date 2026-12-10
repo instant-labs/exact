@@ -13,9 +13,16 @@ globalThis.exact.installListSelection = function ({ root, lists, index, text, ro
   function sync() { schedule(); }
   let selected = null, lastList = null, applying = false, nativeStamp = [], selectionPending = false;
   const rowSelector = '[data-listitemkey]', paragraphSelector = '[data-exact-text]';
-  const style = document.createElement('style');
-  style.textContent = '::highlight(exact-list-selection){background:Highlight;color:HighlightText}';
-  document.head.append(style);
+  const selCss = '::highlight(exact-list-selection){background:Highlight;color:HighlightText}';
+  if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in document) {
+    const s = new CSSStyleSheet();
+    s.replaceSync(selCss);
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, s];
+  } else {
+    const style = document.createElement('style');
+    style.textContent = selCss;
+    document.head.append(style);
+  }
   const element = node => node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
   const editor = target => element(target)?.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])');
   function owner(node) {

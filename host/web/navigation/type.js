@@ -1,7 +1,7 @@
 import { childrenOf, hasAttr, leaving, viewParent } from "./lists.js";
 // @ref LLP 1069.000 D3, LLP 1121 D6 — the app's `setRootFontSize(px)`: `:root { font-size: <px> !important }`, an author rule over the root element's own size (the browser's setting, or the agent's
 // `prefer root-font-size`), which can change beneath it; a percentage is a share of that size which follows it (CSS's `125%` of `medium`, or of the agent's substitute); `"medium"` removes the rule. The wasm runner checked the value; the JS target checks it here, by the runner's grammar (exact_num's `css_percent`) and its share, `host * ratio` as an f32 above 0.
-const APP_ROOT = "exact-root-font-size", PERCENT = /^[+-]?(\d+|\d*\.\d+)(e[+-]?\d+)?%$/i;
+const APP_ROOT = "exact-root-font-size", APP_ROOT_SHEET = Symbol.for("exact.root-font-size"), PERCENT = /^[+-]?(\d+|\d*\.\d+)(e[+-]?\d+)?%$/i;
 const appRootListeners = new WeakMap();
 let fitRefit = null;
 /** Read `:root`'s computed `font-size` in px, preferring CSS Typed OM's numeric
@@ -54,8 +54,11 @@ export function appRootFontSize(value, say, platform = globalThis) {
   const host = root && (typeof root.computedStyleMap === "function" || typeof platform.getComputedStyle === "function")
     ? beneathApp(platform, () => readRootFontSize(platform))
     : 16;
-  let rule = doc.getElementById(APP_ROOT);
+  const canAdopt = typeof platform.CSSStyleSheet === "function" && doc && "adoptedStyleSheets" in doc;
+  let sheet = canAdopt ? doc[APP_ROOT_SHEET] : null;
+  let rule = doc.getElementById?.(APP_ROOT);
   if (value === "medium") {
+    if (sheet) sheet.replaceSync("");
     rule?.remove();
     fitRefit?.();
     notifyAppRootFontSize(doc);
@@ -66,12 +69,22 @@ export function appRootFontSize(value, say, platform = globalThis) {
   if (!px && !(share > 0 && Number.isFinite(share))) {
     return say?.(`setRootFontSize(${JSON.stringify(value) ?? ""}) refused: the root font size is a number of px above 0, a percentage of the host's above 0 ("125%"), or "medium"`);
   }
-  if (!rule) {
-    rule = doc.createElement("style");
-    rule.id = APP_ROOT;
-    doc.head.append(rule);
+  const css = px ? `:root{font-size:${value}px!important}` : `:root{font-size:calc(var(--exact-host-font-size, 100%) * ${ratio})!important}`;
+  if (canAdopt) {
+    if (!sheet) {
+      sheet = new platform.CSSStyleSheet();
+      doc[APP_ROOT_SHEET] = sheet;
+      doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, sheet];
+    }
+    sheet.replaceSync(css);
+  } else {
+    if (!rule) {
+      rule = doc.createElement("style");
+      rule.id = APP_ROOT;
+      doc.head.append(rule);
+    }
+    rule.textContent = css;
   }
-  rule.textContent = px ? `:root{font-size:${value}px!important}` : `:root{font-size:calc(var(--exact-host-font-size, 100%) * ${ratio})!important}`;
   fitRefit?.();
   notifyAppRootFontSize(doc);
   platform.exact?.onRootFontSize?.();
@@ -781,15 +794,18 @@ export function installFits(after) {
 }
 // What `read` gives with the app's rule set aside: the host's own reading.
 function beneathApp(platform, read) {
-  const rule = platform.document.getElementById?.(APP_ROOT);
-  if (!rule) {
+  const sheet = platform.document?.[APP_ROOT_SHEET];
+  const rule = platform.document?.getElementById?.(APP_ROOT);
+  if (!sheet && !rule) {
     return read();
   }
-  rule.disabled = true;
+  if (sheet) sheet.disabled = true;
+  if (rule) rule.disabled = true;
   try {
     return read();
   } finally {
-    rule.disabled = false;
+    if (sheet) sheet.disabled = false;
+    if (rule) rule.disabled = false;
   }
 }
 export { beneathApp };

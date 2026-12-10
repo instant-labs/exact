@@ -418,9 +418,19 @@ export function createTextFlow({ views, request, advance, present, admitTimers =
   // A connected canvas inherits the document language in WebKit too.
   canvas.hidden = true; document.body.append(canvas);
   const context = canvas.getContext('2d'), metrics = measurementCache(context);
-  const sheet = document.createElement('style');
-  sheet.textContent = '[data-flow-fragment][data-hyphen="true"]::after{content:"-"}';
-  document.head.append(sheet);
+  const makeSheet = initial => {
+    if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in document) {
+      const s = new CSSStyleSheet();
+      if (initial) s.replaceSync(initial);
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, s];
+      return { set: css => s.replaceSync(css), remove: () => { document.adoptedStyleSheets = document.adoptedStyleSheets.filter(x => x !== s); } };
+    }
+    const el = document.createElement('style');
+    if (initial) el.textContent = initial;
+    document.head.append(el);
+    return { set: css => { el.textContent = css; }, remove: () => el.remove() };
+  };
+  const sheet = makeSheet('[data-flow-fragment][data-hyphen="true"]::after{content:"-"}');
   const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
   let contexts = [], dirty = false, fontsReady = false, disposed = false, pendingSelection = null;
   // A batch that puts a flowed auto-height paragraph back to its text (`restore`) holds the
@@ -430,9 +440,8 @@ export function createTextFlow({ views, request, advance, present, admitTimers =
   // hold is a rule in this glue's own sheet, `[data-flow-hold]`, at the larger of the flowed height
   // and the paragraph's own minimum: a host's style write (the wasm host replaces `cssText`) keeps
   // it, and an authored inline min-height is never written. No scroll offset is written either.
-  const pinned = new Set(), holds = document.createElement('style');
-  document.head.append(holds);
-  const writeHolds = () => { holds.textContent = [...pinned].map(s => `[data-flow-hold="${s.id}"]{min-height:${s.hold}px!important}`).join(''); };
+  const pinned = new Set(), holds = makeSheet('');
+  const writeHolds = () => { holds.set([...pinned].map(s => `[data-flow-hold="${s.id}"]{min-height:${s.hold}px!important}`).join('')); };
   function pin(s) {
     // A definite paragraph keeps its height through `restore`; only an auto one collapses.
     if (pinned.has(s) || !s.rendered || s.info?.definite || !s.el.style.height) return;

@@ -333,7 +333,7 @@ export function install(exact, { passive = false } = {}) {
       if (r.style && classes.has(r.selectorText?.replace(/^&\s*/, ''))) for (const p of r.style) ruled.set(p, r.style.getPropertyValue(p));
       if (r.cssRules) walk(r.cssRules);
     } };
-    for (const sheet of document.styleSheets) { let rules; try { rules = sheet.cssRules; } catch { continue; } walk(rules); }
+    for (const sheet of [...document.styleSheets, ...(document.adoptedStyleSheets ?? [])]) { let rules; try { rules = sheet.cssRules; } catch { continue; } walk(rules); }
     for (const [p, v] of ruled) if (!out.has(p)) out.set(p, v);
     return out;
   };

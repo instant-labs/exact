@@ -457,7 +457,7 @@ if (es) {
   // batch for no structure changes nothing).
   const designNow = async () => { const x = globalThis.exact; await x.ready; if (typeof x.wasm?.exact_design_rows !== "function") return null; const out = JSON.parse(x.readOut(x.wasm.exact_design_rows(x.writeIn(JSON.stringify({ kind: "forma-batch", structure: "", base: "", design: "", tokens: [] })))));  return out.design ?? null; };
   // The root's own size, the app's `setRootFontSize` rule set aside (navigation.js `beneathApp`).
-  const hostSize = () => { const rule = document.getElementById("exact-root-font-size"); if (rule) rule.disabled = true; try { return parseFloat(getComputedStyle(document.documentElement).fontSize) || 16; } finally { if (rule) rule.disabled = false; } };
+  const hostSize = () => { const sheet = document[Symbol.for("exact.root-font-size")], rule = document.getElementById("exact-root-font-size"); if (sheet) sheet.disabled = true; if (rule) rule.disabled = true; try { return parseFloat(getComputedStyle(document.documentElement).fontSize) || 16; } finally { if (sheet) sheet.disabled = false; if (rule) rule.disabled = false; } };
   // The facts as they paint: the root's `color-scheme` (the app's
   // `setScheme` over the pin's, over the browser's `light dark`), resolved by
   // the system's scheme, which is a pin's while one is held.
