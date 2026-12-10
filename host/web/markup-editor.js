@@ -1249,9 +1249,15 @@ function installMarkupEditor(textarea, host) {
   return el;
 }
 
-const style = document.createElement('style');
-style.textContent = CSS;
-document.head.append(style);
+if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in document) {
+  const s = new CSSStyleSheet();
+  s.replaceSync(CSS);
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, s];
+} else {
+  const style = document.createElement('style');
+  style.textContent = CSS;
+  document.head.append(style);
+}
 // glue awaits this: the install function once the editor's wasm is ready.
 globalThis.exact.installMarkupEditor = fetch(new URL('./markup-editor.wasm', import.meta.url))
   .then(r => { if (!r.ok) throw new Error(`markup-editor.wasm: ${r.status}`); return r.arrayBuffer(); })

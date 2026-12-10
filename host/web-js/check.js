@@ -93,7 +93,7 @@ export function observe(views, inactive = () => false) {
   // first: a lowered node's arm class (lower.js) stands over its static class, as its rule does.
   const rules = new Map();
   const gather = (list) => { for (const r of list) { const m = r.selectorText && /\.([\w-]+)$/.exec(r.selectorText.trim()); if (m) { if (!rules.has(m[1])) rules.set(m[1], []); rules.get(m[1]).push(r.style); } if (r.cssRules) gather(r.cssRules); } };
-  for (const sheet of document.styleSheets) { try { gather(sheet.cssRules); } catch { /* another origin's sheet */ } }
+  for (const sheet of [...document.styleSheets, ...(document.adoptedStyleSheets ?? [])]) { try { gather(sheet.cssRules); } catch { /* another origin's sheet */ } }
   const authored = (el, prop) => { for (const c of [...(el.classList ?? [])].reverse()) for (const st of rules.get(c) ?? []) { const v = st.getPropertyValue(prop); if (v) return v; } return el.style?.getPropertyValue(prop) ?? ''; };
   const role = (el, prop) => /^var\(--exact-([\w-]+)/.exec(authored(el, prop))?.[1];
   const W = innerWidth, H = innerHeight, overlap = keyboardInset(), visibleH = Math.max(0, H - overlap), r2 = (x) => Math.round(x * 100) / 100;

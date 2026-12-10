@@ -1,8 +1,175 @@
 //! The Content-Security-Policy of the pages the render server serves (LLP
 //! 1048.000 D11), the boundary there, since the web runtime's admission is
 //! parity (LLP 1133.036 D5), and which the app may widen.
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
+
+/// The boot-document hiding CSS rule emitted by `direct::SHELL_HIDDEN`.
+const SHELL_HIDDEN_CSS: &str = "#exact-root[data-boot]{display:none}";
+
+/// Canonical ordering for Exact's built-in directives when serializing headers.
+const DIRECTIVE_ORDER: [&str; 14] = [
+    "default-src",
+    "script-src",
+    "style-src",
+    "style-src-elem",
+    "style-src-attr",
+    "img-src",
+    "media-src",
+    "font-src",
+    "connect-src",
+    "worker-src",
+    "frame-src",
+    "object-src",
+    "base-uri",
+    "frame-ancestors",
+];
+
+/// A resolved Content-Security-Policy for a rendered Exact site: the parsed
+/// enforce and report-only directive maps plus the collected script hashes,
+/// style hashes, and connect sources.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CspPolicy {
+    /// Enforced `Content-Security-Policy` directives (`None` when disabled by `host.web.csp: false`).
+    pub enforce: Option<BTreeMap<String, Vec<String>>>,
+    /// Report-only `Content-Security-Policy-Report-Only` directives, if configured.
+    pub report_only: Option<BTreeMap<String, Vec<String>>>,
+    /// Collected `'sha256-...'` hashes for admitted inline scripts.
+    pub script_hashes: Vec<String>,
+    /// Collected `'sha256-...'` hashes for admitted inline `<style>` elements.
+    pub style_hashes: Vec<String>,
+    /// Collected `connect-src` sources derived from `'self'` and the app's network grants.
+    pub connect_sources: Vec<String>,
+}
+
+impl CspPolicy {
+    /// Format the enforced and report-only policies as HTTP header lines terminated by `\r\n`.
+    pub fn header_lines(&self) -> String {
+        let mut out = String::new();
+        if let Some(value) = self.enforce_header() {
+            let _ = write!(out, "Content-Security-Policy: {value}\r\n");
+        }
+        if let Some(report_only) = &self.report_only {
+            let value = format_policy(report_only);
+            let _ = write!(out, "Content-Security-Policy-Report-Only: {value}\r\n");
+        }
+        out
+    }
+
+    /// Format the enforced `Content-Security-Policy` directive list, if enabled.
+    pub fn enforce_header(&self) -> Option<String> {
+        self.enforce.as_ref().map(format_policy)
+    }
+
+    /// Return per-response CSP `(header_name, header_value)` pairs when `html`
+    /// contains inline `<style>` elements whose hashes are not already covered
+    /// by this base policy (for example `<style data-exact-page>` and
+    /// `<style data-exact-dyn>` on buffered rendered pages).
+    pub(crate) fn page_headers_for_html(&self, html: &str) -> Vec<(&'static str, String)> {
+        if self.enforce.is_none() && self.report_only.is_none() {
+            return Vec::new();
+        }
+        let hashes = extract_inline_style_hashes(html);
+        if hashes.iter().all(|h| self.style_hashes.contains(h)) {
+            return Vec::new();
+        }
+        let extended = self.with_extra_style_hashes(&hashes);
+        let mut out = Vec::new();
+        if let Some(value) = extended.enforce_header() {
+            out.push(("Content-Security-Policy", value));
+        }
+        if let Some(report_only) = &extended.report_only {
+            out.push((
+                "Content-Security-Policy-Report-Only",
+                format_policy(report_only),
+            ));
+        }
+        out
+    }
+
+    /// Return a copy of this policy with `extra_hashes` appended (deduplicated) to
+    /// `style_hashes` and to `style-src-elem` in both `enforce` and `report_only`,
+    /// preserving any `.gen/csp.json` widenings.
+    pub fn with_extra_style_hashes(&self, extra_hashes: &[String]) -> CspPolicy {
+        let mut next = self.clone();
+        for hash in extra_hashes {
+            let hash = hash.trim();
+            if hash.is_empty() {
+                continue;
+            }
+            push_unique(&mut next.style_hashes, hash.to_owned());
+            for map in [next.enforce.as_mut(), next.report_only.as_mut()]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(sources) = map.get_mut("style-src-elem") {
+                    if !sources.iter().any(|s| s == "'unsafe-inline'") {
+                        push_unique(sources, hash.to_owned());
+                    }
+                } else {
+                    let inherited = map
+                        .get("style-src")
+                        .cloned()
+                        .unwrap_or_else(|| vec!["'self'".to_owned()]);
+                    if !inherited.iter().any(|s| s == "'unsafe-inline'") {
+                        let mut sources = inherited;
+                        push_unique(&mut sources, hash.to_owned());
+                        map.insert("style-src-elem".to_owned(), sources);
+                    }
+                }
+            }
+        }
+        next
+    }
+}
+
+/// Format a directive map into a single CSP header value, keeping Exact's built-in
+/// directives in canonical order followed by any additional directives alphabetically.
+fn format_policy(map: &BTreeMap<String, Vec<String>>) -> String {
+    let mut parts = Vec::with_capacity(map.len());
+    let format_one = |name: &str, values: &[String]| {
+        if values.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name} {}", values.join(" "))
+        }
+    };
+    for name in DIRECTIVE_ORDER {
+        if let Some(values) = map.get(name) {
+            parts.push(format_one(name, values));
+        }
+    }
+    for (name, values) in map {
+        if !DIRECTIVE_ORDER.contains(&name.as_str()) {
+            parts.push(format_one(name, values));
+        }
+    }
+    parts.join("; ")
+}
+
+fn push_unique(list: &mut Vec<String>, item: String) {
+    if !item.is_empty() && !list.iter().any(|existing| existing == &item) {
+        list.push(item);
+    }
+}
+
+/// Compute a CSP3 `'sha256-...'` hash token for raw bytes.
+fn sha256_bytes_token(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "'sha256-{}'",
+        exact_data::envelope::base64(&Sha256::digest(bytes))
+    )
+}
+
+/// Compute a CSP3 `'sha256-...'` hash token for inline HTML text after HTML's
+/// input-stream newline normalization (`\r\n` and `\r` -> `\n`, HTML 13.2.3.5).
+fn sha256_text_token(text: &str) -> String {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    sha256_bytes_token(normalized.as_bytes())
+}
 
 /// Whether `host` matches CSP3's `host-part` (`1*host-char *("." 1*host-char) ["."]`).
 /// Rejects bracketed IPv6 literals, percent-encoded delimiters, and non-ASCII bytes.
@@ -39,10 +206,15 @@ fn csp_origin(origin: &ibex2::grant::Origin, wildcard: bool) -> Option<String> {
     }
 }
 
-/// Exact's policy (D11): scripts only from the app's origin or by hash, the
-/// wasm, and fetches and sockets to the origins the app's grants name.
-pub(crate) fn csp(grants: &str, dist: &Path) -> String {
-    let mut connect = String::from("'self'");
+struct BasePolicy {
+    directives: Vec<(String, String)>,
+    script_hashes: Vec<String>,
+    style_hashes: Vec<String>,
+    connect_sources: Vec<String>,
+}
+
+fn build_base(grants: &str, dist: &Path) -> BasePolicy {
+    let mut connect_sources = vec!["'self'".to_owned()];
     for line in grants.lines() {
         let Ok(set) = ibex2::grant::GrantSet::parse(line) else {
             continue;
@@ -81,28 +253,29 @@ pub(crate) fn csp(grants: &str, dist: &Path) -> String {
                 _ => None,
             };
             if let Some(source) = source {
-                connect.push(' ');
-                connect.push_str(&source);
+                for token in source.split_ascii_whitespace() {
+                    push_unique(&mut connect_sources, token.to_owned());
+                }
             }
         }
     }
     // The admitted TypeScript module and its host prelude run in a private
     // same-origin realm. Admit their exact baked bytes, never arbitrary inline JS.
     // A document's one inline script, the host's capture script, likewise.
-    use sha2::{Digest, Sha256};
-    let hash = |bytes: &[u8]| exact_data::envelope::base64(&Sha256::digest(bytes));
     // The JavaScript runtime's capture script too (LLP 1071): its pages carry
     // that one; and the script a boot document's page removes it with (LLP
     // 1048.005).
-    let mut scripts = format!(
-        "'self' 'wasm-unsafe-eval' 'sha256-{}' 'sha256-{}' 'sha256-{}' 'sha256-{}' 'sha256-{}' 'sha256-{}'",
-        hash(include_str!("../../web/scheme.js").trim_end().as_bytes()),
-        hash(crate::page::capture().as_bytes()),
-        hash(crate::page::capture_js().as_bytes()),
-        hash(crate::page::capture_js_for(true).as_bytes()),
-        hash(crate::page::scroll_document_js().as_bytes()),
-        hash(crate::direct::boot_swap_js().as_bytes())
-    );
+    let mut script_hashes = Vec::new();
+    for bytes in [
+        include_str!("../../web/scheme.js").trim_end().as_bytes(),
+        crate::page::capture().as_bytes(),
+        crate::page::capture_js().as_bytes(),
+        crate::page::capture_js_for(true).as_bytes(),
+        crate::page::scroll_document_js().as_bytes(),
+        crate::direct::boot_swap_js().as_bytes(),
+    ] {
+        push_unique(&mut script_hashes, sha256_bytes_token(bytes));
+    }
     // And the JavaScript target's entry, which an `--inline` shell holds,
     // under its content name (`routes.json` `files`, LLP 1153.004 D4).
     let entry = crate::files::content_files(dist).remove("app.js");
@@ -111,58 +284,239 @@ pub(crate) fn csp(grants: &str, dist: &Path) -> String {
         .chain(entry.as_deref())
     {
         if let Ok(bytes) = std::fs::read(dist.join(file)) {
-            let _ = write!(scripts, " 'sha256-{}'", hash(&bytes));
+            push_unique(&mut script_hashes, sha256_bytes_token(&bytes));
         }
     }
-    format!(
-        "default-src 'self'; script-src {scripts}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; font-src 'self' data:; connect-src {connect}; worker-src 'self' blob:; frame-src 'self' https:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
+    let style_hashes = vec![sha256_text_token(SHELL_HIDDEN_CSS)];
+    let mut script_sources = vec!["'self'".to_owned(), "'wasm-unsafe-eval'".to_owned()];
+    script_sources.extend(script_hashes.iter().cloned());
+    let mut style_elem_sources = vec!["'self'".to_owned()];
+    style_elem_sources.extend(style_hashes.iter().cloned());
+    let directives = vec![
+        ("default-src".to_owned(), "'self'".to_owned()),
+        ("script-src".to_owned(), script_sources.join(" ")),
+        ("style-src".to_owned(), "'self'".to_owned()),
+        ("style-src-elem".to_owned(), style_elem_sources.join(" ")),
+        ("style-src-attr".to_owned(), "'none'".to_owned()),
+        ("img-src".to_owned(), "'self' data: blob: https:".to_owned()),
+        ("media-src".to_owned(), "'self' blob: https:".to_owned()),
+        ("font-src".to_owned(), "'self' data:".to_owned()),
+        ("connect-src".to_owned(), connect_sources.join(" ")),
+        ("worker-src".to_owned(), "'self' blob:".to_owned()),
+        ("frame-src".to_owned(), "'self' https:".to_owned()),
+        ("object-src".to_owned(), "'none'".to_owned()),
+        ("base-uri".to_owned(), "'self'".to_owned()),
+        ("frame-ancestors".to_owned(), "'self'".to_owned()),
+    ];
+    BasePolicy {
+        directives,
+        script_hashes,
+        style_hashes,
+        connect_sources,
+    }
+}
+
+/// Exact's strict base policy (D11): scripts only from the app's origin or by hash,
+/// styles from the app's origin or hashed `<style>` elements with inline `style="..."`
+/// attributes forbidden (`style-src-attr 'none'`), and fetches and sockets to the
+/// origins the app's grants name.
+#[allow(dead_code)]
+pub(crate) fn csp(grants: &str, dist: &Path) -> String {
+    build_base(grants, dist)
+        .directives
+        .into_iter()
+        .map(|(name, value)| format!("{name} {value}").trim_end().to_owned())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Scan rendered HTML for `<style ...>...</style>` elements (ignoring HTML comments
+/// and `<script>` blocks) and return deduplicated `'sha256-...'` hash tokens in
+/// document order after HTML newline normalization (`\r\n`/`\r` -> `\n`).
+pub fn extract_inline_style_hashes(html: &str) -> Vec<String> {
+    let mut hashes = Vec::new();
+    let bytes = html.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(rel_lt) = html[i..].find('<') else {
+            break;
+        };
+        i += rel_lt;
+        if html[i..].starts_with("<!--") {
+            match html[i + 4..].find("-->") {
+                Some(end) => {
+                    i = i + 4 + end + 3;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        if matches_open_tag(bytes, i, b"script") {
+            let Some((tag_end, self_closing)) = find_tag_end(bytes, i) else {
+                break;
+            };
+            i = tag_end + 1;
+            if !self_closing {
+                match find_close_tag(bytes, i, b"script") {
+                    Some((_, close_end)) => i = close_end,
+                    None => break,
+                }
+            }
+            continue;
+        }
+        if matches_open_tag(bytes, i, b"style") {
+            let Some((tag_end, self_closing)) = find_tag_end(bytes, i) else {
+                break;
+            };
+            let content_start = tag_end + 1;
+            if self_closing {
+                i = content_start;
+                continue;
+            }
+            let Some((close_start, close_end)) = find_close_tag(bytes, content_start, b"style")
+            else {
+                break;
+            };
+            let body = &html[content_start..close_start];
+            push_unique(&mut hashes, sha256_text_token(body));
+            i = close_end;
+            continue;
+        }
+        i += 1;
+    }
+    hashes
+}
+
+fn matches_open_tag(bytes: &[u8], at: usize, name: &[u8]) -> bool {
+    let start = at + 1;
+    let end = start + name.len();
+    if end > bytes.len() {
+        return false;
+    }
+    if !bytes[start..end].eq_ignore_ascii_case(name) {
+        return false;
+    }
+    matches!(
+        bytes.get(end),
+        Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')
     )
 }
 
-/// The CSP header lines a page carries (D11): Exact's policy with the shell's
-/// `host.web.head` scripts admitted (D3), then the app's part of it from
-/// `.gen/csp.json`, which the web build writes from `app.json`'s
-/// `host.web.csp` and `host.web.cspReportOnly`. `origin` is `--origin`: a
-/// script `src` there is `'self'`'s already.
-pub(crate) fn headers(
+fn find_tag_end(bytes: &[u8], start: usize) -> Option<(usize, bool)> {
+    let mut i = start + 1;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => {
+                let mut prev = i;
+                while prev > start + 1 && bytes[prev - 1].is_ascii_whitespace() {
+                    prev -= 1;
+                }
+                let self_closing = prev > start + 1 && bytes[prev - 1] == b'/';
+                return Some((i, self_closing));
+            }
+            None => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_close_tag(bytes: &[u8], from: usize, name: &[u8]) -> Option<(usize, usize)> {
+    let html = std::str::from_utf8(bytes).ok()?;
+    let mut i = from;
+    while i + 2 + name.len() < bytes.len() {
+        let rel = html[i..].find('<')?;
+        i += rel;
+        if i + 2 + name.len() >= bytes.len() {
+            break;
+        }
+        if bytes[i + 1] == b'/' && bytes[i + 2..i + 2 + name.len()].eq_ignore_ascii_case(name) {
+            let mut j = i + 2 + name.len();
+            if matches!(
+                bytes.get(j),
+                Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')
+            ) {
+                while j < bytes.len() && bytes[j] != b'>' {
+                    j += 1;
+                }
+                if j < bytes.len() {
+                    return Some((i, j + 1));
+                }
+                return None;
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn to_directive_map(list: Vec<(String, String)>) -> BTreeMap<String, Vec<String>> {
+    let mut map = BTreeMap::new();
+    for (name, value) in list {
+        let tokens = value
+            .split_ascii_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        map.insert(name, tokens);
+    }
+    map
+}
+
+/// Resolve Exact's structured Content-Security-Policy (D11): Exact's strict base
+/// policy, the shell's `host.web.head` scripts and `<style>` blocks admitted by
+/// hash, and the app's widenings from `.gen/csp.json` (`host.web.csp` and
+/// `host.web.cspReportOnly`). `origin` is `--origin`: a script `src` there is
+/// `'self'`'s already.
+pub fn resolve(
     grants: &str,
     dist: &Path,
     shell: &str,
     origin: Option<&str>,
-) -> Result<String, String> {
-    let mut exact = directives(&csp(grants, dist));
-    let mut scripts = String::new();
-    use sha2::{Digest, Sha256};
+) -> Result<CspPolicy, String> {
+    let BasePolicy {
+        directives: mut exact,
+        mut script_hashes,
+        mut style_hashes,
+        connect_sources,
+    } = build_base(grants, dist);
+    let mut extra_scripts: Vec<String> = Vec::new();
     for script in crate::page::head_scripts(shell) {
         if let Some(src) = &script.src {
             if let Some(from) = script_origin(src, origin) {
-                scripts.push(' ');
-                scripts.push_str(&from);
+                push_unique(&mut extra_scripts, from);
             }
         } else if runs(script.kind.as_deref()) {
-            // As the browser hashes it: after HTML's input stream turns a CR
-            // LF pair and a lone CR into LF (HTML, 13.2.3.5).
-            let text = script.text.replace("\r\n", "\n").replace('\r', "\n");
-            let hash = exact_data::envelope::base64(&Sha256::digest(text.as_bytes()));
-            let _ = write!(scripts, " 'sha256-{hash}'");
+            let token = sha256_text_token(&script.text);
+            push_unique(&mut script_hashes, token.clone());
+            push_unique(&mut extra_scripts, token);
         }
     }
     if let Some(inline) = crate::page::inline_js_entry(shell) {
-        let text = inline.replace("\r\n", "\n").replace('\r', "\n");
-        let token = format!(
-            " 'sha256-{}'",
-            exact_data::envelope::base64(&Sha256::digest(text.as_bytes()))
-        );
-        let already = exact
-            .iter()
-            .find(|(name, _)| name == "script-src")
-            .is_some_and(|(_, value)| value.contains(&token));
-        if !already {
-            scripts.push_str(&token);
-        }
+        let token = sha256_text_token(&inline);
+        push_unique(&mut script_hashes, token.clone());
+        push_unique(&mut extra_scripts, token);
     }
     if let Some((_, value)) = exact.iter_mut().find(|(name, _)| name == "script-src") {
-        value.push_str(&scripts);
+        let existing: Vec<String> = value.split_ascii_whitespace().map(str::to_owned).collect();
+        for token in extra_scripts {
+            if !existing.iter().any(|s| s == &token) {
+                value.push(' ');
+                value.push_str(&token);
+            }
+        }
+    }
+    for token in extract_inline_style_hashes(shell) {
+        push_unique(&mut style_hashes, token);
+    }
+    if let Some((_, value)) = exact.iter_mut().find(|(name, _)| name == "style-src-elem") {
+        let mut sources = vec!["'self'".to_owned()];
+        sources.extend(style_hashes.iter().cloned());
+        *value = sources.join(" ");
     }
     let app: serde_json::Value = match std::fs::read_to_string(dist.join(".gen/csp.json")) {
         Ok(text) => serde_json::from_str(&text).map_err(|e| format!(".gen/csp.json: {e}"))?,
@@ -172,14 +526,11 @@ pub(crate) fn headers(
     if !app.is_object() && !app.is_null() {
         return Err(".gen/csp.json: not an object".into());
     }
-    let mut out = String::new();
-    for (key, header, default) in [
-        ("csp", "Content-Security-Policy", true),
-        (
-            "cspReportOnly",
-            "Content-Security-Policy-Report-Only",
-            false,
-        ),
+    let mut enforce = None;
+    let mut report_only = None;
+    for (key, default, slot) in [
+        ("csp", true, &mut enforce),
+        ("cspReportOnly", false, &mut report_only),
     ] {
         let policy = match app.get(key) {
             None | Some(serde_json::Value::Null) if default => Some(exact.clone()),
@@ -193,28 +544,37 @@ pub(crate) fn headers(
                 ))
             }
         };
-        if let Some(policy) = policy {
-            let value = policy
-                .iter()
-                .map(|(name, value)| format!("{name} {value}").trim_end().to_string())
-                .collect::<Vec<_>>()
-                .join("; ");
-            let _ = write!(out, "{header}: {value}\r\n");
-        }
+        *slot = policy.map(to_directive_map);
     }
-    Ok(out)
+    Ok(CspPolicy {
+        enforce,
+        report_only,
+        script_hashes,
+        style_hashes,
+        connect_sources,
+    })
 }
 
-/// A policy's directives, in order, each a name and its value.
-fn directives(policy: &str) -> Vec<(String, String)> {
-    policy
-        .split(';')
-        .filter_map(|directive| {
-            let directive = directive.trim();
-            let (name, value) = directive.split_once(' ').unwrap_or((directive, ""));
-            (!name.is_empty()).then(|| (name.to_string(), value.trim().to_string()))
-        })
-        .collect()
+/// The CSP header lines a page carries (D11): [`resolve`] formatted as HTTP header
+/// lines terminated by `\r\n`.
+#[allow(dead_code)]
+pub fn headers(
+    grants: &str,
+    dist: &Path,
+    shell: &str,
+    origin: Option<&str>,
+) -> Result<String, String> {
+    Ok(resolve(grants, dist, shell, origin)?.header_lines())
+}
+
+/// Resolve the structured [`CspPolicy`] for a built `dist` directory, loading its
+/// shell (`shell.html`, else `index.html`).
+pub fn page_csp(grants: &str, dist: &Path, origin: Option<&str>) -> Result<CspPolicy, String> {
+    let shell = ["shell.html", "index.html"]
+        .iter()
+        .find_map(|name| std::fs::read_to_string(dist.join(name)).ok())
+        .ok_or_else(|| "the dist has no shell".to_owned())?;
+    resolve(grants, dist, &shell, origin)
 }
 
 /// Whether CSP governs an inline script of this `type` (HTML, "prepare the
@@ -354,4 +714,148 @@ fn widened(
         }
     }
     Ok(policy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn temp_dist(label: &str) -> std::path::PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "exact-csp-test-{}-{}-{id}",
+            std::process::id(),
+            label
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn default_policy_forbids_unsafe_inline_and_hashes_shell_styles() {
+        let dist = temp_dist("default");
+        let shell = "<!doctype html><html><head><style>body{margin:0}</style><style data-fonts>@font-face{font-family:A}</style></head><body><div id=\"exact-root\"></div></body></html>";
+        let policy = resolve("", &dist, shell, None).unwrap();
+        let enforce = policy.enforce.as_ref().unwrap();
+        assert_eq!(
+            enforce.get("style-src").unwrap(),
+            &vec!["'self'".to_owned()]
+        );
+        assert_eq!(
+            enforce.get("style-src-attr").unwrap(),
+            &vec!["'none'".to_owned()]
+        );
+        let style_elem = enforce.get("style-src-elem").unwrap();
+        assert!(style_elem.contains(&"'self'".to_owned()));
+        assert!(style_elem.contains(&sha256_text_token(SHELL_HIDDEN_CSS)));
+        assert!(style_elem.contains(&sha256_text_token("body{margin:0}")));
+        assert!(style_elem.contains(&sha256_text_token("@font-face{font-family:A}")));
+        assert!(!style_elem.iter().any(|s| s == "'unsafe-inline'"));
+
+        let header = policy.enforce_header().unwrap();
+        assert!(!header.contains("'unsafe-inline'"));
+        assert!(header.contains("style-src 'self'; style-src-elem 'self' "));
+        assert!(header.contains("style-src-attr 'none'"));
+        assert_eq!(
+            headers("", &dist, shell, None).unwrap(),
+            policy.header_lines()
+        );
+        let _ = std::fs::remove_dir_all(&dist);
+    }
+
+    #[test]
+    fn extract_inline_style_hashes_normalizes_newlines_and_skips_scripts_and_comments() {
+        let html = concat!(
+            "<!-- <style>commented{color:red}</style> -->",
+            "<script>const s = '<style>in-script{color:blue}</style>';</script>",
+            "<stylesheet>not-a-style{}</stylesheet>",
+            "<style data-exact-page>a{color:red}\r\nb{color:green}</style>",
+            "<style data-exact-dyn>#exact-root#exact-root .xd1{opacity:.5;}</style>",
+            "<STYLE>a{color:red}\nb{color:green}</STYLE>",
+            "<style data-attr=\">\">c{display:flex}</style>"
+        );
+        let hashes = extract_inline_style_hashes(html);
+        assert_eq!(
+            hashes,
+            vec![
+                sha256_text_token("a{color:red}\nb{color:green}"),
+                sha256_text_token("#exact-root#exact-root .xd1{opacity:.5;}"),
+                sha256_text_token("c{display:flex}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn with_extra_style_hashes_appends_to_enforce_and_report_only_without_duplicates() {
+        let dist = temp_dist("extra");
+        std::fs::create_dir_all(dist.join(".gen")).unwrap();
+        std::fs::write(
+            dist.join(".gen/csp.json"),
+            r#"{"csp":{"style-src-elem":["https://styles.example"]},"cspReportOnly":{"style-src-elem":["https://report.example"]}}"#,
+        )
+        .unwrap();
+        let shell = "<html><head><style>.a{color:red}</style></head><body><div id=\"exact-root\"></div></body></html>";
+        let base = resolve("", &dist, shell, None).unwrap();
+        let dyn_hash = sha256_text_token("#exact-root#exact-root .xd1{color:blue;}");
+        let existing_hash = sha256_text_token(".a{color:red}");
+        let extended = base.with_extra_style_hashes(&[
+            existing_hash.clone(),
+            dyn_hash.clone(),
+            dyn_hash.clone(),
+        ]);
+
+        assert_eq!(
+            extended
+                .style_hashes
+                .iter()
+                .filter(|h| **h == dyn_hash)
+                .count(),
+            1
+        );
+        let enf = extended
+            .enforce
+            .as_ref()
+            .unwrap()
+            .get("style-src-elem")
+            .unwrap();
+        assert!(enf.contains(&"https://styles.example".to_owned()));
+        assert!(enf.contains(&dyn_hash));
+        assert_eq!(enf.iter().filter(|h| **h == existing_hash).count(), 1);
+        let rep = extended
+            .report_only
+            .as_ref()
+            .unwrap()
+            .get("style-src-elem")
+            .unwrap();
+        assert!(rep.contains(&"https://report.example".to_owned()));
+        assert!(rep.contains(&dyn_hash));
+        let _ = std::fs::remove_dir_all(&dist);
+    }
+
+    #[test]
+    fn page_csp_loads_shell_and_serializes_as_camel_case_json() {
+        let dist = temp_dist("page_csp");
+        std::fs::write(
+            dist.join("shell.html"),
+            "<!doctype html><html><head><style>.s{display:block}</style></head><body><div id=\"exact-root\"></div></body></html>",
+        )
+        .unwrap();
+        let policy = page_csp("", &dist, None).unwrap();
+        let json = serde_json::to_value(&policy).unwrap();
+        assert!(json.get("enforce").unwrap().is_object());
+        assert!(json.get("reportOnly").unwrap().is_null());
+        assert!(json.get("scriptHashes").unwrap().is_array());
+        assert!(json.get("styleHashes").unwrap().is_array());
+        assert!(json.get("connectSources").unwrap().is_array());
+        assert_eq!(json["connectSources"], serde_json::json!(["'self'"]));
+        assert!(json["styleHashes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some(sha256_text_token(".s{display:block}").as_str())));
+        let _ = std::fs::remove_dir_all(&dist);
+    }
 }

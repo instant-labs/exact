@@ -101,7 +101,7 @@ export function written(el, prop) {
   const own = el.style.getPropertyValue(prop);
   if (own || !el.$lowered?.includes(prop)) return own;
   const arm = [...el.classList].find((c) => c.startsWith("xa"));
-  for (const r of document.getElementById("exact-arms")?.sheet?.cssRules ?? []) for (const n of r.cssRules ?? []) if (n.selectorText?.replace(/^&\s+/, "") === `.${arm}`) return n.style.getPropertyValue(prop);
+  for (const r of document[Symbol.for("exact.arms")]?.cssRules ?? document.getElementById("exact-arms")?.sheet?.cssRules ?? []) for (const n of r.cssRules ?? []) if (n.selectorText?.replace(/^&\s+/, "") === `.${arm}`) return n.style.getPropertyValue(prop);
   return "";
 }
 /** The tokens an inline value names, by their custom properties. */

@@ -1456,9 +1456,9 @@ export function arrangeController({views,collections,motion,request,applyBatch,n
       b.down=e=>down(b,e);b.block=e=>b.press?.block(e);
       // The wasm host replaces cssText when the authored style changes.
       const doc=b.el.ownerDocument;
-      if(!doc.getElementById('exact-reorder-grips'))doc.head.append(Object.assign(doc.createElement('style'),{
-        id:'exact-reorder-grips',textContent:'[data-exact-reorder-grip]{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}',
-      }));
+      const gripCss='[data-exact-reorder-grip]{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}',gripSym=Symbol.for('exact.reorder-grips');
+      if(typeof CSSStyleSheet==='function'&&'adoptedStyleSheets'in doc){if(!doc[gripSym]){const s=new CSSStyleSheet();s.replaceSync(gripCss);doc[gripSym]=s;doc.adoptedStyleSheets=[...doc.adoptedStyleSheets,s];}}
+      else if(!doc.getElementById('exact-reorder-grips'))doc.head.append(Object.assign(doc.createElement('style'),{id:'exact-reorder-grips',textContent:gripCss}));
       b.el.setAttribute('data-exact-reorder-grip','');
       // Chromium decides whether touchmove can cancel scrolling before pointerdown.
       b.el.addEventListener('touchmove',b.block,{passive:false});b.el.addEventListener('contextmenu',b.block);

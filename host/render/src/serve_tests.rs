@@ -216,10 +216,8 @@ fn a_list_adds_a_string_replaces_and_exact_stands_for_exacts_sources() {
         "{headers}"
     );
     assert_eq!(get("img-src"), "'self'");
-    assert_eq!(
-        get("style-src"),
-        "'self' 'unsafe-inline' https://fonts.test"
-    );
+    assert_eq!(get("style-src"), "'self' https://fonts.test");
+    assert_eq!(get("style-src-attr"), "'none'");
     // No fallback: written as the app gives it.
     assert_eq!(get("report-uri"), "https://reports.test/csp");
 }

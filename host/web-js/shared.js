@@ -598,8 +598,7 @@ function entrance(before, root, inflight, after) {
     if (owner.style.viewTransitionName === id) owner.style.viewTransitionName = '';
     if (!released) { released = true; try { release(); } catch (err) { console.error(err); } }
   };
-  style ??= document.head.appendChild(document.createElement('style'));
-  style.textContent = `:root{view-transition-name:none}::view-transition-new(${id}){animation:${change.css}}`;
+  writeStyle(`:root{view-transition-name:none}::view-transition-new(${id}){animation:${change.css}}`);
   const d = defer([], inflight, f => f());
   d.pending.capturedOld = new Set();
   d.pending.capturedExits = new Set();
@@ -633,13 +632,26 @@ function entrance(before, root, inflight, after) {
   t.finished.then(clean, clean);
 }
 
+function writeStyle(css) {
+  if (!style) {
+    if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in document) {
+      const sheet = new CSSStyleSheet();
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      style = { set: text => sheet.replaceSync(text) };
+    } else {
+      const el = document.head.appendChild(document.createElement('style'));
+      style = { set: text => { el.textContent = text; } };
+    }
+  }
+  style.set(css);
+}
 /** `startViewTransition()` (LLP 1013.003): the commit's tree update `runs` inside a transition of the whole page, the
  * root's own cross-fade as the browser plays it; its pushes and pops play nothing of their own. */
 function crossFade(runs, inflight, after, initialAfter = []) {
   if (running) { running.skipTransition(); running = null; }
   ++transitionId;
   // the root takes part again: the other transitions here leave it unnamed
-  if (style) style.textContent = '';
+  if (style) style.set('');
   const list = Array.isArray(runs) ? runs : [runs];
   const d = defer(list, inflight, f => f(), true, initialAfter);
   let t;
@@ -678,8 +690,7 @@ function startShared(tails, old, exits, root, routes, inflight, after, initialAf
   // names the next just gave.
   const own = new Set([...ids.values(), ...exits.values()]);
   // Only the pairs move: the root and unpaired leavers are not shown.
-  style ??= document.head.appendChild(document.createElement('style'));
-  style.textContent = ':root{view-transition-name:none}';
+  writeStyle(':root{view-transition-name:none}');
   let paired = false, routed = false, result = true;
   const d = defer(tails, inflight, (f, i) => {
     const r = f();
@@ -768,7 +779,7 @@ function startShared(tails, old, exits, root, routes, inflight, after, initialAf
     if (transitionId !== myId || Link.poisoned?.()) { paired = routed = false; undoNames(); return; }
     for (const clear of clearOld) clear();
     for (const applyPair of applyPairs) applyPair();
-    style.textContent = `:root{view-transition-name:none}${rules.join('')}`;
+    writeStyle(`:root{view-transition-name:none}${rules.join('')}`);
     });
   } catch {
     undoNames();

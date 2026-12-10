@@ -23,6 +23,7 @@ mod activation;
 mod best;
 mod cli;
 mod compare;
+pub mod csp;
 mod delivery;
 mod direct;
 mod encode;
@@ -40,6 +41,7 @@ mod stream;
 mod viewport;
 
 pub use cli::{main, main_with};
+pub use csp::{extract_inline_style_hashes, page_csp, CspPolicy};
 pub use direct::boot_swap_js;
 pub use executor::{pump, Executor};
 pub use page::{capture, capture_js, page, page_with_rules, scroll_document_js};

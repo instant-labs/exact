@@ -115,6 +115,7 @@ struct Shared {
     shell: String,
     /// A page's CSP header lines, none when the app sends none (D11).
     csp: String,
+    csp_policy: csp::CspPolicy,
     /// The header lines a page adds beside its CSP: its `Permissions-Policy`
     /// (LLP 1069.008 D6), and the client hints it asks for and varies by
     /// (LLP 1048.006).
@@ -205,8 +206,9 @@ impl Server {
             .ok_or_else(|| std::io::Error::other("the dist has no shell"))?;
         let delivery = crate::delivery::beside(&serve.dist.join("app.plan"))?;
         let listener = TcpListener::bind(("127.0.0.1", serve.port))?;
-        let csp = csp::headers(grants, &serve.dist, &shell, serve.origin.as_deref())
+        let csp_policy = csp::resolve(grants, &serve.dist, &shell, serve.origin.as_deref())
             .map_err(std::io::Error::other)?;
+        let csp = csp_policy.header_lines();
         let permissions = exact_runner::device::permissions_policy(grants);
         let js = page::is_js(&shell);
         let reads = if js {
@@ -273,6 +275,7 @@ impl Server {
                 delivery,
                 shell,
                 csp,
+                csp_policy,
                 page_headers,
                 reads,
                 pages: Mutex::new(VecDeque::new()),
@@ -557,9 +560,13 @@ impl Response {
         // worker made from it, and a module worker evaluates the module text
         // it verified against the receipt (LLP 1027.002 D2).
         if page {
-            out.push_str(csp);
-            // A page's own code never reaches a device the app was not
-            // granted: the same promise the CSP makes for `connect-src`.
+            if !self
+                .headers
+                .iter()
+                .any(|(n, _)| n.starts_with("Content-Security-Policy"))
+            {
+                out.push_str(csp);
+            }
             out.push_str(page_headers);
         }
         // A browser takes the last valid Referrer-Policy, so a response's own (the auth callback's) is the only one.
@@ -1397,9 +1404,11 @@ fn document<D: DataSource + 'static>(
         }
         flush.end();
     }
+    let mut headers = vec![("Content-Type", "text/html; charset=utf-8".into())];
+    headers.extend(shared.csp_policy.page_headers_for_html(&html));
     let mut response = Response {
         status,
-        headers: vec![("Content-Type", "text/html; charset=utf-8".into())],
+        headers,
         body: html.into_bytes(),
         file: None,
         streamed: false,
@@ -1479,8 +1488,7 @@ fn keys(rendered: &Rendered) -> Vec<String> {
     keys
 }
 
-#[path = "csp.rs"]
-mod csp;
+use crate::csp;
 #[cfg(test)]
 use csp::csp;
 
