@@ -124,7 +124,6 @@ export function listItem(el, owner) {
   const w = document.createElement("div");
   w.setAttribute("role", role);
   w.setAttribute("data-exact-list-item", marker);
-  w.style.setProperty("display", "contents");
   w.append(el);
   return w;
 }

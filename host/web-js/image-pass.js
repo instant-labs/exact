@@ -189,7 +189,8 @@ const TEMPLATE = "mask-image mask-size mask-position --exact-tint-fit".split(" "
 // the build did not write (an embedding page's) tints no picture by a class.
 let Tints = new Set(), Boxed = "";
 export const sheet = (tints = "", boxed = "") => { Tints = new Set(tints.split(" ")); Boxed = boxed; };
-const tinted = e => e.style.getPropertyValue("--exact-tint") || [...e.classList].some(c => Tints.has(c));
+const ownOf = (e, name) => e.style.getPropertyValue(name) || rt.dynRuleFor?.(e)?.getPropertyValue(name) || "";
+const tinted = e => ownOf(e, "--exact-tint") || [...e.classList].some(c => Tints.has(c));
 /** Whether the rasters' pass must read a tinted raster's computed style to fit its mask. The page's rule (index.html)
  * fits a mask by what a build writes beside `object-fit` and `object-position` (css.rs, style.rs), so most pictures
  * need no pass and a commit that changes them reads nothing. One needs it that a rule can fit by its box
@@ -198,7 +199,7 @@ const tinted = e => e.style.getPropertyValue("--exact-tint") || [...e.classList]
  * `tintPass` checks against its source; or that a pass has written a fit to. symbols.js's pass, which reads its
  * symbols whatever they are, reads every tinted raster with them: a plan that draws symbols links none of this. */
 function unfit(e) {
-  const own = name => e.style.getPropertyValue(name), fit = own("object-fit"), at = own("--exact-object-position");
+  const own = name => ownOf(e, name), fit = own("object-fit"), at = own("--exact-object-position");
   const reads = !own("mask-image") || own("mask-size") || own("mask-position")
     // A written fit beside the size the build writes for it (style.rs), which `scale-down`'s and a `var()`'s are not.
     || fit && own("--exact-tint-size") !== ({ fill: "100% 100%", none: "auto" }[fit] ?? fit)
@@ -210,6 +211,8 @@ function unfit(e) {
 export function template(e, v, literal) {
   if (e.localName !== "img" || !v || !tinted(e)) {
     if (e.$template) {
+      const dyn = rt.dynRuleFor?.(e);
+      if (dyn) for (const p of TEMPLATE) if (dyn.getPropertyValue(p)) { rt.releaseDynClass?.(e, p); break; }
       for (const p of TEMPLATE) e.style.removeProperty(p);
       e.removeAttribute("data-exact-tinted");
       if (e.$cors) e.removeAttribute("crossorigin");
@@ -222,9 +225,13 @@ export function template(e, v, literal) {
   e.$untemplate = () => template(e, null);
   // A literal source's mark is the build's or the server's and its class holds its mask: nothing is written here,
   // and the commit's refresh checks the mask and fits it with the rest.
-  if (literal && e.hasAttribute("data-exact-tinted") && !e.style.getPropertyValue("mask-image")) return;
+  if (literal && e.hasAttribute("data-exact-tinted") && !ownOf(e, "mask-image")) return;
   const mask = `url(${JSON.stringify(v)})`;
-  if (e.style.getPropertyValue("mask-image") !== mask) e.style.setProperty("mask-image", mask);
+  const curMask = ownOf(e, "mask-image");
+  if (curMask !== mask) {
+    if (!e.style.getPropertyValue("mask-image") && curMask) rt.releaseDynClass?.(e, "mask-image");
+    e.style.setProperty("mask-image", mask);
+  }
   if (!e.hasAttribute("data-exact-tinted")) e.setAttribute("data-exact-tinted", "");
   // The mask's fetch is a CORS one, and so is the picture's, for one response to answer both (element_symbol.rs
   // `image_marks`). The source is written after this, so its fetch starts in that mode.

@@ -22,7 +22,7 @@ fn video_fit_keeps_the_ua_default_separate_from_authored_clears() {
             format!("component App\n  view\n    video width=160 height=80 {declaration}\n");
         let plan = contract::compile(&source).unwrap();
         let (host, _) = Host::boot(&plan.encode(), (), Default::default(), "/").unwrap();
-        let html = host.document().unwrap().root;
+        let html = host.document().unwrap().held;
         assert!(
             html.contains(&format!("object-fit:{expected};")),
             "{declaration}: {html}"
@@ -142,7 +142,8 @@ fn untinted_rasters_with_box_paint_stay_bare_in_batches_and_documents() {
         "/",
     )
     .unwrap();
-    let doc = host.document().unwrap().root;
+    let full = host.document().unwrap();
+    let doc = &full.root;
     // A host wrapper would replace the image's intrinsic sizing, including
     // its auto axis and its flex-item sizing. Both projections stay bare.
     assert_eq!(first.matches("\"op\":\"create\"").count(), 4);
@@ -158,13 +159,7 @@ fn untinted_rasters_with_box_paint_stay_bare_in_batches_and_documents() {
         assert!(image.contains("src=\"assets/mark.png\""), "{image}");
         assert!(!image.contains("mask-image"), "{image}");
         assert!(!image.contains("object-position"), "{image}");
-        let css = image
-            .split("style=\"")
-            .nth(1)
-            .unwrap()
-            .split('"')
-            .next()
-            .unwrap();
+        let css = crate::dyn_style_for(image, &full.held);
         if name != "sized" {
             assert!(!css.split(';').any(|d| d.starts_with("width:")), "{image}");
         }

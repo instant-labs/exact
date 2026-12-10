@@ -678,10 +678,9 @@ fn the_plans_fonts_are_declared_for_a_reader_without_javascript() {
     );
     // The document's text asks for the same family name.
     assert!(
-        doc.root
-            .contains(&format!("font-family:&quot;{family}&quot;")),
+        doc.held.contains(&format!("font-family:\"{family}\"")),
         "{}",
-        doc.root
+        doc.held
     );
 }
 

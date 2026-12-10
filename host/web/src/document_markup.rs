@@ -18,30 +18,33 @@ pub(super) struct Piece {
 }
 
 impl Piece {
-    pub(super) fn style(&self, hang: bool) -> String {
+    /// Emit base-sheet markup attributes for static formatting flags and hanging markers.
+    pub(super) fn attrs(&self, hang: bool, out: &mut Vec<(String, Option<String>)>) {
+        if self.flags & 1 != 0 {
+            out.push(("data-exact-mk-i".to_owned(), None));
+        }
+        if self.flags & 2 != 0 {
+            out.push(("data-exact-mk-code".to_owned(), None));
+        }
+        if self.flags & 4 != 0 {
+            out.push(("data-exact-mk-s".to_owned(), None));
+        }
+        if self.flags & 16 != 0 {
+            out.push(("data-exact-mk-dim".to_owned(), None));
+        }
+        if hang {
+            out.push(("data-exact-mk-hang".to_owned(), None));
+        }
+    }
+
+    /// Return only parameterized declarations (`font-size`, `font-weight`) to be interned into per-page classes.
+    pub(super) fn style(&self) -> String {
         let mut style = String::new();
         if self.scale != "1" {
             style.push_str(&format!("font-size:{}em;", self.scale));
         }
         if self.weight != "0" {
             style.push_str(&format!("font-weight:{};", self.weight));
-        }
-        if self.flags & 1 != 0 {
-            style.push_str("font-style:italic;");
-        }
-        if self.flags & 2 != 0 {
-            style.push_str("font-family:ui-monospace, monospace;");
-        }
-        if self.flags & 4 != 0 {
-            style.push_str("text-decoration:line-through;");
-        }
-        if self.flags & 16 != 0 {
-            style.push_str("opacity:0.62;");
-        }
-        if hang {
-            style.push_str(
-                "display:inline-flex;justify-content:flex-end;width:40px;white-space:pre;text-indent:0;",
-            );
         }
         style
     }

@@ -649,8 +649,17 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
         const path = esc(documentPath(canonical(checkpointLocation)), true);
         const checkpoint = `{"location":${JSON.stringify(checkpointLocation)},"time":${JSON.stringify(out.time)},"logic":null,"answers":${out.answers}${out.urls ? `,"urls":${JSON.stringify(out.urls)}` : ''},"pending":${JSON.stringify(out.pending)}${out.open.length ? `,"open":${JSON.stringify(out.open)}` : ''}${out.effects?.length ? `,"effects":${JSON.stringify(out.effects)}` : ''}${out.readers.length ? `,"readers":${JSON.stringify(out.readers)}` : ''}${out.instances.length ? `,"instances":${JSON.stringify(out.instances)}` : ''}${out.memberKeys?.length ? `,"memberKeys":${JSON.stringify(out.memberKeys)}` : ''}${out.faults ? `,"faults":${JSON.stringify(out.faults)}` : ''}${out.faultRows ? `,"faultRows":${out.faultRows}` : ''}${revalidate ? ',"revalidate":true' : ''}}`;
         const digest = createHash('sha256').update(out.root).digest('hex').slice(0, 16);
-        const held = out.held ?? '';
-        const style = `<style data-exact-page>${select(rules, tokens(out.root + held + shell.slice(root)))}</style>\n`;
+        const rawHeld = out.held ?? '';
+        const dynMatch = /<style data-exact-dyn>[\s\S]*?<\/style>/.exec(rawHeld);
+        const dynStyle = dynMatch ? `${dynMatch[0]}\n` : '';
+        const held = dynMatch
+          ? rawHeld.slice(0, dynMatch.index) + rawHeld.slice(dynMatch.index + dynMatch[0].length)
+          : rawHeld;
+        // Place any dynamic root canvas variable inside `<style data-exact-page>`
+        // (after selected static rules so it overrides `:root`) rather than on
+        // `<html style="...">` or an unhashable inline script.
+        const canvasRule = canvas && !/[;{}<>]/.test(canvas) ? `:root{--exact-root-background:${canvas}}` : '';
+        const style = `<style data-exact-page>${select(rules, tokens(out.root + rawHeld + shell.slice(root)))}${canvasRule}</style>\n${dynStyle}`;
         // A page made per request that waits for the reader names its answers past 1 KB rather than holding them: they
         // are needed only once the reader acts, and the capture script fetches them with the runtime (LLP 1048.007 D10).
         const deferred = activeFaults === undefined && activate === 'interaction' && (info.policy === 'request' || info.policy === 'cached') && checkpoint.length > 1024;
@@ -664,11 +673,9 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
         const pagePreload = activate !== 'interaction';
         const pageHead = pagePreload !== eager || pageFull !== wakeFull ? headOf(pagePreload, info.language, pageFull) : head;
         const whole = headTheme.length && shellHasManifestTheme ? disableManifestThemeColors(pageHead) : pageHead;
-        // The canvas a bound root background gave the html element (canvas.rs).
-        const htmlAttrs = (out.scrollDocument ? 'data-scrolldocument ' : '') + (canvas ? `style="--exact-root-background:${esc(canvas, true)}" ` : '');
+        const htmlAttrs = out.scrollDocument ? 'data-scrolldocument ' : '';
         const markedHead = htmlAttrs ? whole.replace('<html ', `<html ${htmlAttrs}`) : whole;
-        const mark = [out.scrollDocument && 'document.documentElement.setAttribute("data-scrolldocument","")',
-          canvas && `document.documentElement.style.setProperty("--exact-root-background",${JSON.stringify(canvas).replace(/</g, '\\u003c')})`].filter(Boolean).join(';');
+        const mark = out.scrollDocument ? 'document.documentElement.setAttribute("data-scrolldocument","")' : '';
         const marked = mark ? `<script>${mark}</script>\n` : '';
         makeAhead();
         // The HTTP status, as the render host gives it (lib.rs `Rendered::status`, LLP 1048.000 D11): a location the router

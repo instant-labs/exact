@@ -28,9 +28,7 @@ component App
         exact_web::Host::boot(&plan.encode(), (), Default::default(), "/")
     })
     .unwrap();
-    let root = project_for_js_with(host.runner(), host.location(), Some(&tables))
-        .unwrap()
-        .root;
+    let doc = project_for_js_with(host.runner(), host.location(), Some(&tables)).unwrap();
     let tree = host.runner_mut().document_tree().unwrap();
     let (free, _) = project_tree(
         &tree,
@@ -42,14 +40,25 @@ component App
         },
     )
     .unwrap();
-    assert_eq!(free.root, root);
+    assert_eq!(free.root, doc.root);
+    assert_eq!(free.held, doc.held);
+    assert!(!doc.root.contains(" style=\""), "{}", doc.root);
     let shell = "<style>#exact-root#exact-root{.c1{font-size:max(var(--exact-control-floor,0px),12px);}.c2{opacity:1;font-size:max(var(--exact-control-floor,0px),1em);}.c3{--exact-control-authored-font-size:min(24px, infinity * (-16px + max(1rem, 16px)));font-size:max(var(--exact-control-floor,0px),var(--exact-control-authored-font-size));}}</style>";
-    let mut out = String::new();
-    for_runtime(&mut out, &root, &classes(shell));
+    let (mut out_root, mut out_held) = (String::new(), String::new());
+    for_runtime_pair(
+        &mut out_root,
+        &mut out_held,
+        &doc.root,
+        &doc.held,
+        &classes(shell),
+    );
     let math_html = "<input class=\"c3\" style=\"--exact-control-authored-font-size:min(24px, infinity * (-16px + max(1rem, 16px)));font-size:max(var(--exact-control-floor,0px),var(--exact-control-authored-font-size));\">";
-    for_runtime(&mut out, math_html, &classes(shell));
+    for_runtime(&mut out_root, math_html, &classes(shell));
     assert!(
-        !out.contains("font-size:") && !out.contains("--exact-control-authored-font-size:"),
-        "deferred control-size font-size leaked inline: {out}"
+        !out_root.contains("font-size:")
+            && !out_root.contains("--exact-control-authored-font-size:")
+            && !out_held.contains("font-size:")
+            && !out_held.contains("--exact-control-authored-font-size:"),
+        "deferred control-size font-size leaked: root={out_root} held={out_held}"
     );
 }

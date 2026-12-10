@@ -73,7 +73,7 @@ fn each_rule_reaches_the_page_once_before_the_declaration_naming_it() {
         document.keyframes,
         format!("@keyframes appear{{{appear_rule}}}@keyframes breathe{{{breathe_rule}}}")
     );
-    assert!(document.root.contains(declaration));
+    assert!(document.held.contains(declaration), "{}", document.held);
 
     // `none` takes the declaration away; back again, the rule is already there.
     let k = host.runner().kernel();
@@ -169,7 +169,8 @@ component App
         let start = document.root[..at].rfind('<').unwrap();
         let end = at + document.root[at..].find('>').unwrap();
         let tag = &document.root[start..end];
-        assert!(tag.contains(" paused Draw"), "{tag}");
+        let css = crate::dyn_style_for(tag, &document.held);
+        assert!(css.contains(" paused Draw"), "{tag} -> {css}");
     }
     let snapshot = host.runner().collections().remove(0);
     let feedback = CollectionFeedback {

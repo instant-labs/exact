@@ -366,13 +366,15 @@ fn logical_position_area_emits_authored_css_on_web_wasm() {
     let plan = contract::compile(src).unwrap();
     exact_web::link(exact_web_capabilities::ALL);
     let (host, first) = Host::boot(&plan.encode(), (), Default::default(), "/").unwrap();
-    let doc = host.document().unwrap().root;
+    let doc = host.document().unwrap();
     assert!(
         first.contains("position-area:block-end span-inline-end;"),
         "{first}"
     );
     assert!(
-        doc.contains("position-area:block-end span-inline-end;"),
-        "{doc}"
+        doc.held
+            .contains("position-area:block-end span-inline-end;"),
+        "{}",
+        doc.held
     );
 }

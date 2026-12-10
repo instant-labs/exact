@@ -140,13 +140,7 @@ fn every_chrome_paint_case_writes_the_kernels_isolated_and_policy_sets() {
                 .split('>')
                 .next()
                 .unwrap();
-            let style = open
-                .split("style=\"")
-                .nth(1)
-                .unwrap()
-                .split('"')
-                .next()
-                .unwrap();
+            let style = crate::dyn_style_for(open, &document.held);
             assert_eq!(style, css, "{}: view {id}", fields[0]);
         }
 
@@ -360,7 +354,7 @@ fn z_index_auto_and_zero_remain_distinct_through_bindings_and_documents() {
             assert!(host
                 .document()
                 .unwrap()
-                .root
+                .held
                 .contains(&format!("z-index:{value};")));
         }
         agrees(&host, &css, "auto and integer bindings");

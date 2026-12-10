@@ -1,4 +1,5 @@
 import { viewParent as parent, listRow, hasAttr, childrenOf } from './navigation.js';
+import { rt } from './rt-link.js';
 // Mirrors kernel/src/paint_order.rs (LLP 1083.000): own facts, potentials,
 // left-to-right decisions, then contributions. Templates supply facts only;
 // every region arm and each copy is decided on its actual instance tree.
@@ -103,11 +104,17 @@ export function paintFlush() {
       if (!o.outside) { layered ||= o.positioned || o.stacks || isolated || leaks; leaked ||= leaks; }
       if (o.policy !== r.policy || (!c.$paintClean && !o.policy)) c.toggleAttribute("data-exact-policy", o.policy);
       const iso = isolated || o.policy || o.isolation;
+      const hasDynIso = rt.dynRuleFor?.(c)?.getPropertyValue("isolation") === "isolate";
       // Presence restores this current decision after the last ghost. A
       // sliced adoption may flush without a presence before/after pair.
-      if (c.$ghostIsolation) Object.assign(c.$ghostIsolation, { value: iso ? "isolate" : "", priority: "", released: false });
-      if (iso || c.$ghostIsolation) { if (c.style.isolation !== "isolate") c.style.isolation = "isolate"; }
-      else if (r.isolated || r.policy || r.own?.isolation || !c.$paintClean) { if (c.style.isolation === "isolate") c.style.removeProperty("isolation"); }
+      if (c.$ghostIsolation) Object.assign(c.$ghostIsolation, { value: iso ? (hasDynIso ? "" : "isolate") : (hasDynIso ? "auto" : ""), priority: "", released: false });
+      if (iso || c.$ghostIsolation) {
+        if (hasDynIso) { if (c.style.isolation) c.style.removeProperty("isolation"); }
+        else if (c.style.isolation !== "isolate") c.style.isolation = "isolate";
+      } else if (r.isolated || r.policy || r.own?.isolation || !c.$paintClean) {
+        if (hasDynIso) { if (c.style.isolation !== "auto") c.style.isolation = "auto"; }
+        else if (c.style.isolation === "isolate") c.style.removeProperty("isolation");
+      }
       c.$paintClean = true;
       const open = !o.stacks && !isolated, nonzero = Z && o.z !== null && o.z !== 0;
       const cz = Z && !o.outside && (nonzero || (open && r.z));

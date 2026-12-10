@@ -133,7 +133,7 @@ fn a_role_prerenders_at_the_size_it_paints() {
 /// natural size is written too, and a viewBox is read as `symbolBox` reads it.
 #[test]
 fn a_document_writes_masks_from_the_symbols_and_their_tree_styles() {
-    let doc = document(
+    let doc = host(
         r#"component App
   state n = 0
   action go
@@ -155,29 +155,50 @@ fn a_document_writes_masks_from_the_symbols_and_their_tree_styles() {
       image "symbol:add" object-fit="scale-down"
       image "symbol:icon||0 0 13 24,|M0 0H13V24H0Z|"
 "#,
-    );
-    // Each mask's SVG, inside its root element.
+        Says(""),
+        "/",
+    )
+    .document()
+    .unwrap();
+    // Each mask's SVG, resolved from each <img>'s .xdN class in held CSS.
     let masks: Vec<_> = doc
-        .split("--exact-symbol-mask:url(&quot;data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' ")
+        .root
+        .split("<img ")
         .skip(1)
-        .map(|s| s.split_once("%3C/svg%3E&quot;);").unwrap().0)
+        .filter_map(|s| {
+            let css = crate::dyn_style_for(s.split_once('>').unwrap().0, &doc.held);
+            css.split_once("--exact-symbol-mask:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' ")
+                .and_then(|(_, r)| r.split_once("%3C/svg%3E\");").map(|(m, _)| m))
+        })
         .collect();
-    assert_eq!(masks.len(), 9, "{doc}");
+    assert_eq!(masks.len(), 9, "{}\n{}", doc.root, doc.held);
     let add = |width: &str| {
         format!("width='28.799999999999997' height='28.799999999999997' viewBox='0 0 24 24'%3E%3Cpath d='M12 5v14M5 12h14' fill='none' stroke='black' stroke-width='{width}' stroke-linecap='round' stroke-linejoin='round'/%3E")
     };
     assert_eq!(masks[..4], ["1.85", "2.6", "2.1", "1.85"].map(add));
-    assert!(masks[4].contains("fill-rule='evenodd'"), "{doc}");
-    assert!(masks[5].contains("translate(24 0) scale(-1 1)"), "{doc}");
+    assert!(masks[4].contains("fill-rule='evenodd'"), "{}", doc.held);
+    assert!(
+        masks[5].contains("translate(24 0) scale(-1 1)"),
+        "{}",
+        doc.held
+    );
     let path = |d: &str| format!("%3Cpath d='{d}' fill='black' fill-rule='nonzero'/%3E");
     let [outer, inner] = ["M0 0H13V24H0Z", "M1 1H3V4H1Z"].map(path);
     let boxed = "viewBox='-2.1 1.8 13.3 24'%3E";
     assert_eq!(masks[6], format!("{boxed}{outer}{inner}"));
     assert_eq!(masks[7], masks[0]);
-    let fits: Vec<_> = doc.split("&quot;);--exact-").skip(1).collect();
-    assert!(fits[0].starts_with("symbol-fit:13.3px 24px;"), "{doc}");
+    let fits: Vec<_> = doc.held.split("\");--exact-").skip(1).collect();
+    assert!(
+        fits[0].starts_with("symbol-fit:13.3px 24px;"),
+        "{}",
+        doc.held
+    );
     let least = "tint-fit:min(100%,28.799999999999997px) min(100%,28.799999999999997px);";
-    assert!(fits[1].starts_with(least) && fits.len() == 2, "{doc}");
+    assert!(
+        fits[1].starts_with(least) && fits.len() == 2,
+        "{}",
+        doc.held
+    );
     // A comma after the fourth number is a fifth word to the browser, so the box is the square.
     let square = "width='24' height='24' viewBox='0 0 24 24'%3E";
     assert_eq!(masks[8], format!("{square}{outer}"));
@@ -282,9 +303,11 @@ fn caltrain_document_is_the_first_batch_as_html() {
     assert!(!doc.contains("> <") && !doc.contains(">\n<"));
     // The canvas's surface element comes first, as the glue creates it.
     let sky = doc.find("data-testid=\"sky\"").unwrap();
-    assert!(doc[sky..].split_once('>').unwrap().1.starts_with(
-        "<canvas data-surface style=\"position:absolute;inset:0;width:100%;height:100%;display:block;z-index:-1\"></canvas>"
-    ));
+    assert!(doc[sky..]
+        .split_once('>')
+        .unwrap()
+        .1
+        .starts_with("<canvas data-surface></canvas>"));
 }
 
 #[test]
@@ -649,7 +672,8 @@ component App
       scroll scrollTop=40 testId="scroller" height=10
       canvas width=10 height=10 testId="canvas"
 "#;
-    let doc = document(src);
+    let full = host(src, Says(""), "/").document().unwrap();
+    let doc = &full.root;
     let tag = |test_id: &str| {
         let at = doc.find(&format!("data-testid=\"{test_id}\"")).unwrap();
         let start = doc[..at].rfind('<').unwrap();
@@ -669,22 +693,17 @@ component App
     assert!(!tag("button").contains("tabindex"));
     // LLP 1088 D7.3: an authored `tabindex` is the attribute itself, it wins
     // over the synthesized one, and absent is never `0`.
-    assert!(
-        tag("plain-stop").contains(" tabindex=\"0\""),
-        "{}",
-        tag("plain-stop")
-    );
+    assert!(tag("plain-stop").contains(" tabindex=\"0\""));
     let out = tag("out-of-order");
-    assert!(
-        out.contains(" tabindex=\"-1\"") && !out.contains("tabindex=\"0\""),
-        "{out}"
-    );
-    assert!(!tag("no-stop").contains("tabindex"), "{}", tag("no-stop"));
+    assert!(out.contains(" tabindex=\"-1\"") && !out.contains("tabindex=\"0\""));
+    assert!(!tag("no-stop").contains("tabindex"));
     // Scroll offsets are the browser's, never attributes.
     assert!(!tag("scroller").to_lowercase().contains("scrolltop"));
     let canvas = tag("canvas");
     assert!(canvas.starts_with("<div "), "{canvas}");
-    assert!(canvas.contains("position:relative;isolation:isolate;"));
+    assert!(
+        crate::dyn_style_for(&canvas, &full.held).contains("position:relative;isolation:isolate;")
+    );
 }
 
 #[test]
@@ -754,36 +773,30 @@ component App
     // Markdown is linked by use (LLP 1047 D3): this binary links it, as an
     // app's generated entry does when its plan uses it.
     exact_web::link(exact_web_capabilities::ALL);
-    let doc = document(src);
-    assert!(
-        doc.contains("<span style=\"font-weight:700;\">b</span>"),
-        "{doc}"
-    );
+    let full = host(src, Says(""), "/").document().unwrap();
+    let doc = &full.root;
+    assert!(!doc.contains(" style=\""), "{doc}");
+    assert!(doc.contains(">b</span>") && full.held.contains("font-weight:700;"));
     // It leaves the app, so it opens in a new browsing context, as natively.
-    assert!(
-        doc.contains(
-            "<a href=\"https://e.dev/\" target=\"_blank\" rel=\"external noopener\">safe</a>"
-        ),
-        "{doc}"
-    );
-    assert!(doc.contains("<span>unsafe</span>"), "{doc}");
-    assert!(!doc.contains("javascript"), "{doc}");
+    assert!(doc.contains(
+        "<a href=\"https://e.dev/\" target=\"_blank\" rel=\"external noopener\">safe</a>"
+    ));
+    assert!(doc.contains("<span>unsafe</span>") && !doc.contains("javascript"));
     assert!(doc.contains("<br>"), "{doc}");
     // A list item is a block padded by its indent, its marker hung in the
     // gutter, as `renderMarkup` builds it (LLP 1045 D4).
-    let list = document(
-        "component App\n  view\n    text \"Top\\n\\n- one\\n  - two\" markup=\"markdown\"\n",
-    );
-    let marker =
-        "display:inline-flex;justify-content:flex-end;width:40px;white-space:pre;text-indent:0;";
-    assert!(
-        list.contains(&format!("<span style=\"display:block;padding-left:40px;text-indent:-40px;\"><span style=\"opacity:0.62;{marker}\">• </span><span>one</span><span><br></span></span>")),
-        "{list}"
-    );
-    assert!(
-        list.contains(&format!("<span style=\"display:block;padding-left:80px;text-indent:-40px;\"><span style=\"opacity:0.62;{marker}\">◦ </span><span>two</span></span>")),
-        "{list}"
-    );
+    let list_src =
+        "component App\n  view\n    text \"Top\\n\\n- one\\n  - two\" markup=\"markdown\"\n";
+    let list = host(list_src, Says(""), "/").document().unwrap();
+    assert!(!list.root.contains(" style=\""), "{}", list.root);
+    let m = "<span data-exact-mk-dim data-exact-mk-hang>";
+    assert!(list.root.contains(&format!(
+        "{m}• </span><span>one</span><span><br></span></span>"
+    )));
+    assert!(list
+        .root
+        .contains(&format!("{m}◦ </span><span>two</span></span>")));
+    assert!(list.held.contains("padding-left:40px;") && list.held.contains("padding-left:80px;"));
 }
 
 #[test]
@@ -839,7 +852,8 @@ component App
     let data = Says("");
     let plan = contract::bake(contract::compile(src).unwrap(), data.clone()).unwrap();
     let (host, first) = Host::boot(&plan.encode(), data, Default::default(), "/").unwrap();
-    let doc = host.document().unwrap().root;
+    let full = host.document().unwrap();
+    let doc = &full.root;
     let opening = |test_id: &str| {
         let at = doc.find(&format!("data-testid=\"{test_id}\"")).unwrap();
         let start = doc[..at].rfind('<').unwrap();
@@ -851,17 +865,20 @@ component App
     assert!(!card.contains(" role="), "{card}");
     // Chrome's button (LLP 1001 §1): the reset's block, with the UA sheet's
     // centred text; the browser centres its content in its height.
-    for want in [" type=\"button\"", "text-align:center;"] {
-        assert!(card.contains(want), "{want}: {card}");
-    }
-    assert!(!card.contains("display:"), "{card}");
+    assert!(card.contains(" type=\"button\""), "{card}");
+    let card_css = crate::dyn_style_for(&card, &full.held);
+    assert!(card_css.contains("text-align:center;"), "{card_css}");
+    assert!(!card_css.contains("display:"), "{card_css}");
     let stack = opening("stack");
     assert!(stack.starts_with("<span "), "{stack}");
     assert!(
-        !stack.contains("display:block"),
+        !crate::dyn_style_for(&stack, &full.held).contains("display:block"),
         "a row's display wins: {stack}"
     );
-    assert!(opening("plain").contains("style=\"width:10px;height:10px;display:block;\""));
+    assert_eq!(
+        crate::dyn_style_for(&opening("plain"), &full.held),
+        "width:10px;height:10px;display:block;"
+    );
     assert!(
         opening("title").starts_with("<span "),
         "a heading in a button is a span"
@@ -920,11 +937,13 @@ component App
         doc[start..at + doc[at..].find('>').unwrap() + 1].to_owned()
     };
     let home = tag("route-home");
-    assert!(home.contains(" inert "), "{home}");
-    assert!(home.contains("visibility:hidden;"), "{home}");
+    assert!(
+        home.contains(" inert ") && home.contains("data-exact-route-hidden"),
+        "{home}"
+    );
     let post = tag("route-post");
     assert!(
-        !post.contains("inert") && !post.contains("visibility"),
+        !post.contains("inert") && !post.contains("data-exact-route-hidden"),
         "{post}"
     );
 }
@@ -1099,7 +1118,7 @@ component App
 /// its author wrote as CSS has it.
 #[test]
 fn a_popovers_implied_position_holds_until_it_opens() {
-    let doc = document(
+    let full = host(
         r#"
 component App
   view
@@ -1112,28 +1131,33 @@ component App
       column backdrop-filter="blur(8px)" testId="box"
         view position="absolute" top=8 right=8 width=20 height=20
 "#,
-    );
+        Says(""),
+        "/",
+    )
+    .document()
+    .unwrap();
     let tag = |id: &str| {
-        let at = doc.find(&format!("data-testid=\"{id}\"")).unwrap();
-        let start = doc[..at].rfind('<').unwrap();
-        &doc[start..at + doc[at..].find('>').unwrap() + 1]
+        let at = full.root.find(&format!("data-testid=\"{id}\"")).unwrap();
+        let start = full.root[..at].rfind('<').unwrap();
+        &full.root[start..at + full.root[at..].find('>').unwrap() + 1]
     };
+    let css = |id: &str| crate::dyn_style_for(tag(id), &full.held);
     // Fixed once open (index.html), relative while a sheet lays the closed box out.
     let held = "position:var(--exact-popover-position,relative);";
     for id in ["implied", "surface"] {
-        assert!(tag(id).contains(held), "{}", tag(id));
-        assert!(!tag(id).contains("position:relative;"), "{}", tag(id));
+        assert!(
+            css(id).contains(held) && !css(id).contains("position:relative;"),
+            "{}",
+            css(id)
+        );
     }
     // The sides Contract gave an inset, for the page's placement (popover.js).
-    let implied = tag("implied");
+    assert!(tag("implied").contains("data-exact-inset=\"right bottom\""));
     assert!(
-        implied.contains("data-exact-inset=\"right bottom\""),
-        "{implied}"
+        css("written").contains("position:absolute;")
+            && !tag("written").contains("data-exact-inset")
     );
-    let written = tag("written");
-    assert!(written.contains("position:absolute;"), "{written}");
-    assert!(!written.contains("data-exact-inset"), "{written}");
-    assert!(tag("box").contains("position:relative;"), "{}", tag("box"));
+    assert!(css("box").contains("position:relative;"));
 }
 
 // @ref LLP 1075.003 §3.3, §3.7 — with tabs, each tab's panel holds its own
@@ -1169,8 +1193,8 @@ component App
         let start = doc[..at].rfind('<').unwrap();
         doc[start..at + doc[at..].find('>').unwrap() + 1].to_owned()
     };
-    let hidden = |t: &str| t.contains(" inert ") && t.contains("visibility:hidden;");
-    let shown = |t: &str| !t.contains("inert") && !t.contains("visibility");
+    let hidden = |t: &str| t.contains(" inert ") && t.contains("data-exact-route-hidden");
+    let shown = |t: &str| !t.contains("inert") && !t.contains("data-exact-route-hidden");
     let second = tag("panel-second");
     assert!(hidden(&second), "{second}");
     let home = tag("panel-home");
@@ -1405,47 +1429,27 @@ fn bare_text_styles_fill_unsaid_rows_in_the_js_document() {
         Says(""),
         "/",
     );
-    let style = |doc: &str, text: &str| {
-        let at = doc.find(&format!(">{text}<")).expect(text);
-        let open = doc[..at].rfind('<').unwrap();
-        doc[open..at].to_string()
+    let style = |doc: &exact_web::document::Document, text: &str| {
+        let at = doc.root.find(&format!(">{text}<")).expect(text);
+        let open = doc.root[..at].rfind('<').unwrap();
+        crate::dyn_style_for(&doc.root[open..at], &doc.held).to_owned()
     };
-    let wasm = h.document().unwrap().root;
-    let js = project_for_js(h.runner(), h.location()).unwrap().root;
-    assert!(style(&wasm, "Bare").contains("font-weight:600"), "{wasm}");
+    let wasm = h.document().unwrap();
+    let js = project_for_js(h.runner(), h.location()).unwrap();
+    assert!(style(&wasm, "Bare").contains("font-weight:600"));
     for text in ["Bare", "Inherited", "Heading", "Control"] {
-        let tag = style(&js, text);
-        assert!(
-            tag.contains("font-weight:var(--exact-said-font-weight,600)"),
-            "{tag}"
-        );
-        assert!(
-            tag.contains("line-height:var(--exact-said-line-height,normal)"),
-            "{tag}"
-        );
+        let css = style(&js, text);
+        assert!(css.contains("font-weight:var(--exact-said-font-weight,600)"));
+        assert!(css.contains("line-height:var(--exact-said-line-height,normal)"));
     }
-    assert!(
-        style(&js, "Nested").contains("font-weight:var(--exact-said-font-weight,400)"),
-        "{js}"
-    );
+    assert!(style(&js, "Nested").contains("font-weight:var(--exact-said-font-weight,400)"));
     let clear = style(&js, "Clear");
-    assert!(
-        clear.contains("font-weight:unset") && clear.contains("line-height:unset"),
-        "{clear}"
-    );
+    assert!(clear.contains("font-weight:unset") && clear.contains("line-height:unset"));
     assert!(!clear.contains("var(--exact-said-"), "{clear}");
-    let shorthand = style(&js, "Shorthand");
-    assert!(shorthand.contains("font-weight:600"), "{shorthand}");
-    assert!(
-        shorthand.contains("--exact-said-font-weight: ;"),
-        "{shorthand}"
-    );
-    assert!(
-        shorthand.contains("--exact-said-line-height: ;"),
-        "{shorthand}"
-    );
-    assert!(js.contains("font-weight:700"), "{js}");
-    assert!(js.contains("line-height:40px"), "{js}");
+    let sh = style(&js, "Shorthand");
+    assert!(sh.contains("font-weight:600") && sh.contains("--exact-said-font-weight: ;"));
+    assert!(sh.contains("--exact-said-line-height: ;"), "{sh}");
+    assert!(js.held.contains("font-weight:700") && js.held.contains("line-height:40px"));
 }
 
 /// A `progress` with a `value` is HTML's `<progress value max>`: the page keeps

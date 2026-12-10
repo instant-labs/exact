@@ -59,6 +59,27 @@ impl Drop for TestDir {
     }
 }
 
+/// Resolve the `.xdN` declarations carried by an element's opening tag from `Document::held`.
+pub(crate) fn dyn_style_for<'a>(open: &str, held: &'a str) -> &'a str {
+    let Some((_, tail)) = open.split_once("class=\"") else {
+        return "";
+    };
+    let Some((classes, _)) = tail.split_once('"') else {
+        return "";
+    };
+    let Some(xd) = classes
+        .split_ascii_whitespace()
+        .find(|c| c.starts_with("xd") && c[2..].bytes().all(|b| b.is_ascii_digit()))
+    else {
+        return "";
+    };
+    let needle = format!(".{xd}{{");
+    let Some((_, rest)) = held.split_once(&needle) else {
+        return "";
+    };
+    rest.split_once('}').map(|(css, _)| css).unwrap_or("")
+}
+
 impl std::ops::Deref for TestDir {
     type Target = std::path::Path;
     fn deref(&self) -> &std::path::Path {

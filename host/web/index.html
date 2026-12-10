@@ -81,6 +81,18 @@
   html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   html:not([data-scrolldocument]), html:not([data-scrolldocument]) body { overscroll-behavior-y: none; }
   #exact-root :is(button, a[href], input, select, textarea, summary, [data-exact-on~="press"]) { touch-action: manipulation; }
+  [data-exact-portals] { display: none; }
+  [data-exact-list-item] { display: contents; }
+  #exact-root canvas[data-surface] { position: absolute; inset: 0; width: 100%; height: 100%; display: block; z-index: -1; }
+  #exact-root [data-action] { touch-action: none; }
+  #exact-root [data-exact-route-hidden] { visibility: hidden !important; }
+  #exact-root [data-exact-mk-i] { font-style: italic; }
+  #exact-root [data-exact-mk-code] { font-family: ui-monospace, monospace; }
+  #exact-root [data-exact-mk-s] { text-decoration: line-through; }
+  #exact-root [data-exact-mk-dim] { opacity: .62; }
+  #exact-root [data-exact-mk-hang] { display: inline-flex; justify-content: flex-end; width: 40px; white-space: pre; text-indent: 0; }
+  #exact-root [data-exact-mk-p] { display: block; }
+  #exact-root [data-exact-mk-p-hang] { display: block; text-indent: -40px; }
   /* LLP 1115.000 D4.14: a symbol, and an image in something pressable, is part of the control, not content: no long-press
      callout and no image drag (the navigation glue cancels the drag where the engine has no property for it), unless
      the image is itself draggable (LLP 1094.000 D6). */

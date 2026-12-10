@@ -103,15 +103,17 @@ fn projected_gradients_and_clips_resolve_within_each_component() {
                 shape["css"].as_str().unwrap().contains(&expected),
                 "{shape}"
             );
-            for root in [&document.root, &js.root] {
-                let opening = root
+            for doc in [&document, &js] {
+                let opening = doc
+                    .root
                     .split(&format!("data-view=\"{}\"", shape["id"]))
                     .nth(1)
                     .unwrap()
                     .split('>')
                     .next()
                     .unwrap();
-                assert!(opening.contains(&expected), "{opening}");
+                let css = crate::dyn_style_for(opening, &doc.held);
+                assert!(css.contains(&expected), "{opening} -> {css}");
             }
         }
     }

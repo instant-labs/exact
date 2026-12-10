@@ -41,7 +41,6 @@ function portalHolder() {
   }
   holder = document.createElement("div");
   holder.inert = true;
-  holder.style.display = "none";
   holder.dataset.exactPortals = "";
   document.body.append(holder);
   return holder;
@@ -209,12 +208,11 @@ function apply(batch) {
           if (op.tag === "canvas" && el.firstElementChild?.dataset.surface === undefined) {
             const surface = document.createElement("canvas");
             surface.dataset.surface = "";
-            surface.style.cssText = "position:absolute;inset:0;width:100%;height:100%;display:block;z-index:-1";
             el.append(surface);
           }
           const clear = adopted && op.tag === "a" ? ["target", "rel"].filter((k) => !(k in op.props) && el.hasAttribute(k)) : [];
           applyProps(el, op.props, clear, !!adopted);
-          const css = op.css + (el.hasAttribute("data-action") ? ";touch-action:none" : "");
+          const css = op.css;
           // An adopted element may hold the glue's owned declarations already, which the write carries (inputs.js)
           if (!(adopted ? adoptedStyleMatches(el, op.css, css) : (el.getAttribute("style") ?? "") === css)) {
             el.style.cssText = adopted ? carry(el, css) : css;
@@ -264,9 +262,6 @@ function apply(batch) {
             motion.style(op.id, op.css);
             noteFit(op.css);
             noteSymbolEffect(op.css);
-            if (el.hasAttribute("data-action")) {
-              el.style.touchAction = "none";
-            }
             exact.gpu?.afterStyle(el);
           }
           break;

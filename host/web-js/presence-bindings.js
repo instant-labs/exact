@@ -1,4 +1,4 @@
-import { bindingMemo, catchUp, cssText, effect, exitOf, end, onEnd, owner, pr, scope, viewId, write, writeItem } from './rt.js';
+import { bindingMemo, catchUp, cssText, effect, exitOf, end, onEnd, ownStyle, owner, pr, scope, viewId, write, writeItem } from './rt.js';
 import { probe } from './rt-link.js';
 import { rowKey } from './rows.js';
 
@@ -94,7 +94,7 @@ function registerExit(element, binding) {
   pr(element);
 }
 
-export const px = element => registerExit(element, () => element.style.getPropertyValue(EXIT));
+export const px = element => registerExit(element, () => ownStyle(element, EXIT));
 export const fixedExit = element => registerExit(element, null);
 
 // A region can disappear after an earlier effect has moved its siblings. Read its outgoing
@@ -139,7 +139,7 @@ export function gains() {
       try {
         if (present(entry.own) && quiet(element, LT)) { element.$lt = ''; continue; }
       } catch {} // The binding probe below leaves a trap to the tree update.
-      element.$lt = element.style.getPropertyValue(LT);
+      element.$lt = ownStyle(element, LT);
       if (!element.$lt && element.isConnected && entry.will()) ops.push({ op: 'style', id: viewId(element), css: LT });
     }
     return ops;
@@ -150,7 +150,7 @@ export function restyled() {
   const ops = [];
   for (const element of Bound.keys()) {
     if (!element.$lt && element.$probeFx?.[LT] && !element.$css[LT]) continue;
-    const now = element.style.getPropertyValue(LT);
+    const now = ownStyle(element, LT);
     if (element.isConnected && element.$lt !== now) ops.push({ op: 'create', id: viewId(element) });
     element.$lt = now;
   }
