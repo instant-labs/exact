@@ -294,6 +294,8 @@ pub struct Deps {
     pub(crate) index_keys: Vec<bool>,
     /// A region's arms' sites, relative to the row or arm frame.
     pub(crate) bodies: ReadsTable,
+    /// Each arm's sites, relative to the arm frame (before merging into `bodies`).
+    pub(crate) arms: ReadsTable,
     /// Subject, key and body, relative to the region.
     pub(crate) regions: ReadsTable,
     /// Each derive's body.
@@ -310,6 +312,18 @@ pub struct Deps {
     /// Per-argument non-element reads for each keyed resource family
     /// (`r.each.len != 0`), in evaluation order (empty for non-family resources).
     pub(crate) resource_family_args: Vec<Vec<Reads>>,
+    /// Dense root input bit index for each slot (`None` for arm-owned slots).
+    pub(super) slot_root_bit: Vec<Option<usize>>,
+    /// Dense root input bit index for each resource (`None` for arm-owned resources).
+    pub(super) resource_root_bit: Vec<Option<usize>>,
+    /// Dense root input bit index for each mutation (`None` for arm-owned mutations).
+    pub(super) mutation_root_bit: Vec<Option<usize>>,
+    /// Total count of root input bits (`S_root + R_root + M_root`); the clock uses this index when packed.
+    pub(super) root_bit_count: usize,
+    /// `(format_slot, locale_slot)` when `plan.format` derives from `plan.locale`.
+    pub(super) format_locale_pair: Option<(usize, usize)>,
+    /// Initializer reads for each slot (used when an arm-owned slot sits inside a lazy unit).
+    pub(super) slot_inits: ReadsTable,
     /// Whether any body above, or a resource's `when`, list or key, reads the
     /// clock.
     pub(crate) reads_clock: bool,
@@ -383,16 +397,72 @@ impl Deps {
                 }
             }
         }
+        let mut node_extra_bindings: Vec<Vec<exact_plan::BindingsId>> =
+            vec![Vec::new(); plan.nodes.len()];
         for look in &plan.looks {
+            let arm = plan.node(look.node).arm;
             for b in look.bindings.iter() {
-                binding_arms[b.0 as usize] = plan.node(look.node).arm;
+                binding_arms[b.0 as usize] = arm;
+                node_extra_bindings[look.node.0 as usize].push(b);
             }
         }
         for media in &plan.media {
+            let arm = plan.node(media.node).arm;
             for b in media.bindings.iter() {
-                binding_arms[b.0 as usize] = plan.node(media.node).arm;
+                binding_arms[b.0 as usize] = arm;
+                node_extra_bindings[media.node.0 as usize].push(b);
             }
         }
+        let mut next_root_bit = 0usize;
+        let slot_root_bit: Vec<Option<usize>> = plan
+            .slots
+            .iter()
+            .map(|s| {
+                if s.owner.is_none() {
+                    let bit = next_root_bit;
+                    next_root_bit += 1;
+                    Some(bit)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let resource_root_bit: Vec<Option<usize>> = plan
+            .resources
+            .iter()
+            .map(|r| {
+                if r.owner.is_none() {
+                    let bit = next_root_bit;
+                    next_root_bit += 1;
+                    Some(bit)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mutation_root_bit: Vec<Option<usize>> = plan
+            .mutations
+            .iter()
+            .map(|m| {
+                if m.owner.is_none() {
+                    let bit = next_root_bit;
+                    next_root_bit += 1;
+                    Some(bit)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let root_bit_count = next_root_bit;
+        let format_locale_pair = plan
+            .format
+            .zip(plan.locale)
+            .map(|(f, l)| (f.0 as usize, l.0 as usize));
+        let slot_inits: ReadsTable = plan
+            .slots
+            .iter()
+            .map(|s| scan_root(s.init, s.owner))
+            .collect();
         let mut resource_args = Vec::with_capacity(plan.resources.len());
         let mut resource_family_args = Vec::with_capacity(plan.resources.len());
         for r in &plan.resources {
@@ -448,6 +518,7 @@ impl Deps {
                 .map(|r| is_index_key(plan, r.key, r.arms.iter().next()))
                 .collect(),
             bodies: ReadsTable::default(),
+            arms: ReadsTable::default(),
             regions: ReadsTable::default(),
             derives: derive_reads.clone(),
             resource_args,
@@ -475,6 +546,12 @@ impl Deps {
                 })
                 .collect(),
             resource_family_args,
+            slot_root_bit,
+            resource_root_bit,
+            mutation_root_bit,
+            root_bit_count,
+            format_locale_pair,
+            slot_inits,
             reads_clock: false,
         };
         deps.reads_clock = [
@@ -493,6 +570,7 @@ impl Deps {
         // Post-order over the site tree without recursing to the plan's depth;
         // the sites' reads are tabled once every one is known.
         let mut nodes = vec![Reads::default(); plan.nodes.len()];
+        let mut arms = vec![Reads::default(); plan.arms.len()];
         let mut bodies = vec![Reads::default(); plan.regions.len()];
         let mut regions = vec![Reads::default(); plan.regions.len()];
         let mut stack: Vec<(super::Site, bool)> = children
@@ -526,6 +604,9 @@ impl Deps {
                     for b in node.bindings.iter() {
                         reads.union(&deps.bindings[b.0 as usize], 0);
                     }
+                    for &b in &node_extra_bindings[n.0 as usize] {
+                        reads.union(&deps.bindings[b.0 as usize], 0);
+                    }
                     if let Some(surface) = node.surface {
                         for a in plan.surface(surface).args.iter() {
                             reads.union(&deps.surface_args[a.0 as usize], 0);
@@ -539,8 +620,13 @@ impl Deps {
                 super::Site::Region(r) => {
                     let i = r.0 as usize;
                     let mut body = Reads::default();
-                    for (_, kid) in kids(site) {
-                        body.union(of(kid), 0);
+                    for arm in plan.region(r).arms.iter() {
+                        let mut arm_reads = Reads::default();
+                        for &(_, kid) in children.children(None, Some(arm)) {
+                            arm_reads.union(of(kid), 0);
+                        }
+                        body.union(&arm_reads, 0);
+                        arms[arm.0 as usize] = arm_reads;
                     }
                     let mut all = deps.subjects[i].clone();
                     all.union(&deps.keys[i], 1);
@@ -551,6 +637,7 @@ impl Deps {
             }
         }
         deps.nodes = nodes.into_iter().collect();
+        deps.arms = arms.into_iter().collect();
         deps.bodies = bodies.into_iter().collect();
         deps.regions = regions.into_iter().collect();
         deps
@@ -739,6 +826,9 @@ impl Deps {
         bits
     }
 }
+
+#[path = "deps_partition.rs"]
+mod partition;
 
 fn is_index_key(plan: &Plan, code: Code, arm: Option<exact_plan::ArmsId>) -> bool {
     let (code, owner) = plan.read_code(plan.code(code));
