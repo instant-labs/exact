@@ -1301,6 +1301,7 @@ pub(crate) fn props_of_with_protocol(
     {
         out.insert("data-exact-hidden".into(), String::new());
     }
+    insert_style_marks(node.style, &mut out);
     // A `<button>` submits a form unless it says otherwise; a `button` never does.
     if element(node) == "button" {
         out.get_or_insert_with("type".into(), || "button".into());
@@ -1471,6 +1472,10 @@ impl<D: exact_runner::DataSource> super::Host<D> {
         }
     }
 }
+#[path = "element_marks.rs"]
+mod marks;
+pub(crate) use marks::*;
+
 #[cfg(test)]
 #[path = "element_tests.rs"]
 mod dataset_tests;

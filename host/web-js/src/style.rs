@@ -320,15 +320,76 @@ pub(crate) fn project_with_media(
             }
         }
         crate::emit::commands::authored_link(plan, &node, kernel.node(view(i)), &mut parts);
-        // `element.rs` sets `data-exact-hidden` from static `display: none`. When
-        // `display` is bound, its runtime binding owns the mark instead (rows.rs) so
-        // adopting a shown element never sets and clears it.
-        if node.bindings.iter().map(|b| plan.binding(b)).any(|b| {
-            b.kind == BindingKind::Style
-                && b.id == StyleId::Display as u16
-                && binding_literal(plan, &b).is_none()
-        }) {
+        // `element.rs` sets style-derived marks from static styles. When the
+        // corresponding style row is dynamically bound, its runtime binding owns
+        // the mark instead (`rows_marks.rs`) so adoption never sets and clears it.
+        let has_dyn_style = |check: fn(StyleId) -> bool| {
+            node.bindings.iter().map(|b| plan.binding(b)).any(|b| {
+                b.kind == BindingKind::Style
+                    && StyleId::from_bit(b.id as u32).is_some_and(check)
+                    && binding_literal(plan, &b).is_none()
+            })
+        };
+        if has_dyn_style(|id| id == StyleId::Display) {
             parts.props.remove("data-exact-hidden");
+        }
+        if has_dyn_style(|id| id == StyleId::PositionType) {
+            parts.props.remove("data-exact-fixed");
+        }
+        if has_dyn_style(|id| {
+            matches!(
+                id,
+                StyleId::HitSlopTop
+                    | StyleId::HitSlopRight
+                    | StyleId::HitSlopBottom
+                    | StyleId::HitSlopLeft
+            )
+        }) && !parts.css.contains("--exact-hit-slop-")
+        {
+            parts.props.remove("data-exact-hit-slop");
+        }
+        let dyn_press = has_dyn_style(|id| {
+            matches!(
+                id,
+                StyleId::PressScale
+                    | StyleId::PressTranslate
+                    | StyleId::PressOpacity
+                    | StyleId::PressOpacityTo
+                    | StyleId::PressBackgroundColor
+                    | StyleId::PressColor
+            )
+        }) || (parts.css.contains("--exact-translate-composes:1")
+            && has_dyn_style(|id| id == StyleId::Translate));
+        if dyn_press {
+            parts.props.remove("data-exact-press");
+        }
+        if has_dyn_style(|id| id == StyleId::AnimationTimeline) {
+            parts.props.remove("data-exact-timeline");
+            parts.props.remove("data-exact-clock");
+        }
+        if has_dyn_style(|id| id == StyleId::Animation) {
+            parts.props.remove("data-exact-anim-state");
+        }
+        if has_dyn_style(|id| id == StyleId::DragTimeline) {
+            parts.props.remove("data-exact-drag-timeline");
+        }
+        if has_dyn_style(|id| id == StyleId::ScrollTimelineName) {
+            parts.props.remove("data-exact-scroll-timeline");
+        }
+        if has_dyn_style(|id| id == StyleId::ViewTimelineName) {
+            parts.props.remove("data-exact-view-timeline");
+        }
+        if has_dyn_style(|id| id == StyleId::LayoutTransition) {
+            parts.props.remove("data-exact-layout-transition");
+        }
+        if has_dyn_style(|id| id == StyleId::ExitAnimation) {
+            parts.props.remove("data-exact-exit-animation");
+        }
+        if has_dyn_style(|id| id == StyleId::Fit) {
+            parts.props.remove("data-exact-fit");
+        }
+        if has_dyn_style(|id| id == StyleId::SymbolEffect) {
+            parts.props.remove("data-exact-symbol-effect");
         }
         // Only keep template SVG reference targets for literal rows; a dynamic binding
         // resolves its own target at runtime (`Sr` / `Pr`).

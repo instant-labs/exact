@@ -355,7 +355,13 @@ export function animationClocks(root) {
   // LLP 1003.001 D8, D9: on the page, an idle clock's origin is its first member's ready time, when the browser
   // presents it; the members that join before then (the waiting set) take that origin's phase.
   const waiting = new Map();
-  const clockOf = (a) => a.animationName === undefined ? "" : a.effect?.target?.style?.getPropertyValue("--exact-animation-clock").trim() ?? "";
+  const clockOf = (a) => {
+    if (a.animationName === undefined) return "";
+    const t = a.effect?.target;
+    if (!t) return "";
+    return t.style?.getPropertyValue("--exact-animation-clock").trim()
+      || (t.isConnected && typeof getComputedStyle === "function" ? getComputedStyle(t).getPropertyValue("--exact-animation-clock").trim() : "");
+  };
   const live = (a) => a.effect?.target?.isConnected && a.playState !== "idle" && a.playState !== "finished";
   // Release departed, ended or retargeted animations so they do not keep clocks busy.
   const commit = () => {
@@ -450,7 +456,7 @@ export function animationClocks(root) {
     sync(now = document.timeline.currentTime) {
       commit();
       clipOwner().sync();
-      if (!root.querySelector("[style*=\"--exact-animation-clock\"]")) {
+      if (!root.querySelector("[data-exact-clock]")) {
         return;
       }
       for (const a of document.getAnimations()) {

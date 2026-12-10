@@ -780,24 +780,27 @@ component App
     )
     .unwrap();
     let output = crate::emit::emit(&plan, false, false).unwrap();
-    // Static `:active transition` is lifted inline beside `--exact-press-timing` by `presence_decls`.
+    // Static `:active transition` stays in the node's static class beside `--exact-press-timing`
+    // (isolated from descendants via `@property { inherits: false }` in `index.html`).
     assert!(
-        !output.css.contains("--exact-press-timing-in:"),
-        "must move inline:\n{}",
+        output.css.contains(
+            r#"--exact-press-timing:{"translate":[280.0,0.0,"cubic-bezier(0.34,1.56,0.64,1)"]};"#
+        ),
+        "{}",
         output.css
     );
     assert!(
         output
-            .js
-            .contains(r#"--exact-press-timing:{\"translate\":[280.0,0.0,\"cubic-bezier(0.34,1.56,0.64,1)\"]};"#),
+            .css
+            .contains(r#"--exact-press-timing-in:{"translate":[60.0,0.0,"ease-out"]};"#),
         "{}",
-        output.js
+        output.css
     );
     assert!(
-        output
+        !output
             .js
             .contains(r#"--exact-press-timing-in:{\"translate\":[60.0,0.0,\"ease-out\"]};"#),
-        "{}",
+        "static press timing must remain in CSS class rather than inline style:\n{}",
         output.js
     );
     // Dynamic `:active transition` writes `--exact-press-timing-in` reactively with `{}` clear fallback.

@@ -340,12 +340,12 @@ fn only_a_row_presence_plays_registers_with_presence() {
             "keyframes leave\n  to opacity=0\n\ncomponent App\n  state k = 0\n  action next\n    k = k + 1\n  view\n    column\n      if k < 3\n        column press=next {row}\n          text \"Next\"\n"
         ))
         .unwrap();
-        crate::emit::emit(&plan, false, false).unwrap().js
+        crate::emit::emit(&plan, false, false).unwrap()
     };
     let pressed = page("-exact-press-scale=0.9");
-    assert!(pressed.contains("--exact-press:"), "{pressed}");
-    assert!(pressed.contains("pressFeedback()"), "{pressed}");
-    assert!(!pressed.contains("pr("), "{pressed}");
+    assert!(pressed.css.contains("--exact-press:"), "{}", pressed.css);
+    assert!(pressed.js.contains("pressFeedback()"), "{}", pressed.js);
+    assert!(!pressed.js.contains("pr("), "{}", pressed.js);
     for (row, register) in [
         ("-exact-layout-transition=\"200ms linear\"", "pr("),
         (
@@ -357,7 +357,7 @@ fn only_a_row_presence_plays_registers_with_presence() {
             "pr(",
         ),
     ] {
-        let js = page(row);
+        let js = page(row).js;
         assert!(js.contains(register), "{row}: {js}");
     }
 }
@@ -373,18 +373,22 @@ fn a_symbol_effect_is_inline_and_links_its_player() {
         ))
         .unwrap()
     };
-    let js = |image: &str| crate::emit::emit(&plan(image), false, false).unwrap().js;
+    let emitted = |image: &str| crate::emit::emit(&plan(image), false, false).unwrap();
     assert!(exact_runner::activation::runtime_kept(&plan(
         "-exact-symbol-effect=\"pulse\""
     )));
     assert!(!exact_runner::activation::runtime_kept(&plan("")));
-    let written = js("-exact-symbol-effect=\"pulse\" symbolEffectValue=`${on}`");
-    assert!(written.contains("--exact-symbol-effect:pulse"), "{written}");
-    assert!(written.contains("symbolEffects()"), "{written}");
-    let bound = js("-exact-symbol-effect=(on ? \"bounce\" : \"none\")");
+    let written = emitted("-exact-symbol-effect=\"pulse\" symbolEffectValue=`${on}`");
+    assert!(
+        written.css.contains("--exact-symbol-effect:pulse"),
+        "{}",
+        written.css
+    );
+    assert!(written.js.contains("symbolEffects()"), "{}", written.js);
+    let bound = emitted("-exact-symbol-effect=(on ? \"bounce\" : \"none\")").js;
     assert!(bound.contains("\"--exact-symbol-effect\""), "{bound}");
     assert!(bound.contains("symbolEffects()"), "{bound}");
-    let none = js("-exact-symbol-effect=\"wiggle\"");
+    let none = emitted("-exact-symbol-effect=\"wiggle\"").js;
     assert!(!none.contains("symbolEffects"), "{none}");
 }
 
