@@ -132,25 +132,23 @@ pub(crate) struct Sheet {
 }
 
 impl Sheet {
-    pub(crate) fn new(classes: &[String], media: &crate::media::Table) -> Sheet {
+    pub(crate) fn new(classes: &[(String, String)], media: &crate::media::Table) -> Sheet {
         let declares = |css: &str, name: &str, value: &str| {
             css.split(';')
                 .filter_map(|d| d.strip_prefix(name))
                 .any(|v| v.contains(value))
         };
         let of = |name: &'static str, value: &'static str| {
-            (classes.iter().enumerate())
+            classes
+                .iter()
                 .filter(move |(_, css)| declares(css, name, value))
-                .map(|(at, _)| at + 1)
+                .map(|(cls, _)| cls.as_str())
         };
         let boxed = move |css: &str| declares(css, "--exact-tint-size:", "var(");
         Sheet {
-            tinted: of("--exact-tint:", "")
-                .map(|n| format!("c{n}"))
-                .collect::<Vec<_>>()
-                .join(" "),
+            tinted: of("--exact-tint:", "").collect::<Vec<_>>().join(" "),
             boxed: of("--exact-tint-size:", "var(")
-                .map(|n| format!(".c{n}"))
+                .map(|cls| format!(".{cls}"))
                 .chain(
                     media
                         .ids(boxed)
@@ -332,9 +330,10 @@ mod tests {
             "image-source",
             "image-pass",
         ];
-        let linked = |node: &str| {
+        let linked_with_tint = |node: &str| {
             let plan = contract::compile(&format!("{HEAD}      {node}\n")).unwrap();
-            let js = crate::emit::emit(&plan, false, false).unwrap().js;
+            let out = crate::emit::emit(&plan, false, false).unwrap();
+            let js = &out.js;
             let mut modules: Vec<(usize, &str)> = MODULES
                 .into_iter()
                 .filter_map(|m| Some((js.find(&format!("\"./{m}.js\";"))?, m)))
@@ -345,11 +344,27 @@ mod tests {
                 .into_iter()
                 .find_map(|f| js.find(f))
                 .map(|at| js[at..].split(';').next().unwrap().to_string());
+            let tint_cls = out
+                .css
+                .split("#exact-root#exact-root{")
+                .nth(1)
+                .and_then(|rest| rest.split("}}").next())
+                .and_then(|rules| {
+                    rules.split('.').skip(1).find_map(|rule| {
+                        let (name, body) = rule.split_once('{')?;
+                        body.contains("--exact-tint:").then(|| name.to_string())
+                    })
+                });
             (
                 modules.join(" "),
                 call.unwrap_or_default(),
                 js.contains("export{first}from\"./image-source.js\";"),
+                tint_cls,
             )
+        };
+        let linked = |node: &str| {
+            let (m, c, f, _) = linked_with_tint(node);
+            (m, c, f)
         };
         let share = exact_kernel::generated::symbol("share").unwrap().1;
         let table = format!("{{\"share\":[{share:?},0]}}");
@@ -364,15 +379,42 @@ mod tests {
             (format!("image {SOURCE} width=16 height=16 -exact-tint-color=\"#FF0000\""), "symbols-link image-source image-pass", "$sources($rasters())".into(), true),
             (format!("image {SOURCE} width=16 height=16 -exact-tint-color=(on ? \"#FF0000\" : \"#00FF00\")"), "symbols-link image-source image-pass", "$sources($rasters())".into(), true),
             ("image (on ? \"symbol:share\" : \"assets/a.png\") width=16 height=16 -exact-tint-color=\"#FF0000\"".into(), "symbols-link image-source image-pass", format!("$sources($rasters(),{table})"), true),
-            // The pass is told the sheet's tinted classes, and which pictures a rule can fit by their box. (A bound
-            // source's tint, above, is a row of its own style: its ink follows what the source is.)
-            ("image \"assets/a.png\" width=16 height=16 -exact-tint-color=\"#FF0000\"".into(), "image-link image-pass", "$rasters(\"c2\")".into(), false),
-            ("image \"assets/a.png\" width=16 height=16 object-fit=\"scale-down\" -exact-tint-color=\"#FF0000\"".into(), "image-link image-pass", "$rasters(\"c2\",\".c2\")".into(), false),
-            ("image \"assets/a.png\" width=16 height=16 -exact-tint-color=\"#FF0000\"\n        @media (min-width: 600px)\n          object-fit=\"scale-down\"".into(), "image-link image-pass", "$rasters(\"c2\",\"[data-exact-media=\\\"1\\\"]\")".into(), false),
             ("image \"symbol:share\" width=16 height=16".into(), "symbols-link symbols", "$symbols({})".into(), false),
-            ("image \"symbol:share\" width=16 height=16\n      image \"assets/a.png\" width=16 height=16 -exact-tint-color=\"#FF0000\"".into(), "symbols-link symbols", "$symbols({},\"c3\")".into(), false),
         ] {
             assert_eq!(linked(&node), (modules.to_string(), call, first), "{node}");
+        }
+        // The pass is told the sheet's tinted classes, and which pictures a rule can fit by their box. (A bound
+        // source's tint, above, is a row of its own style: its ink follows what the source is.)
+        for (node, modules, want_call) in [
+            (
+                "image \"assets/a.png\" width=16 height=16 -exact-tint-color=\"#FF0000\"",
+                "image-link image-pass",
+                (|cls: &str| format!("$rasters(\"{cls}\")")) as fn(&str) -> String,
+            ),
+            (
+                "image \"assets/a.png\" width=16 height=16 object-fit=\"scale-down\" -exact-tint-color=\"#FF0000\"",
+                "image-link image-pass",
+                (|cls: &str| format!("$rasters(\"{cls}\",\".{cls}\")")) as fn(&str) -> String,
+            ),
+            (
+                "image \"assets/a.png\" width=16 height=16 -exact-tint-color=\"#FF0000\"\n        @media (min-width: 600px)\n          object-fit=\"scale-down\"",
+                "image-link image-pass",
+                (|cls: &str| format!("$rasters(\"{cls}\",\"[data-exact-media=\\\"1\\\"]\")")) as fn(&str) -> String,
+            ),
+            (
+                "image \"symbol:share\" width=16 height=16\n      image \"assets/a.png\" width=16 height=16 -exact-tint-color=\"#FF0000\"",
+                "symbols-link symbols",
+                (|cls: &str| format!("$symbols({{}},\"{cls}\")")) as fn(&str) -> String,
+            ),
+        ] {
+            let (got_modules, got_call, got_first, tint_cls) = linked_with_tint(node);
+            let cls = tint_cls.expect(node);
+            assert!(cls.starts_with("c_"), "{cls}");
+            assert_eq!(
+                (got_modules, got_call, got_first),
+                (modules.to_string(), want_call(&cls), false),
+                "{node}"
+            );
         }
         // An icon token is a symbol a bound source may name: the table holds it.
         let mut b = exact_plan::builder::PlanBuilder::new(0, 0);

@@ -11,6 +11,7 @@ import { autofocusProp } from './focus.js';
 const SVG = 'http://www.w3.org/2000/svg', HTML = 'http://www.w3.org/1999/xhtml';
 const LINK_HREFS = true, DOCUMENTS = true, LISTS = true, STATIC_STYLE = true, SCROLL_DOCUMENT = true, MENU_ROLES = true, DYNAMIC_ROLE = true;
 const propURL = LINK_HREFS ? (key, value) => key === 'href' ? linkHref(value) : rel(key, value) : rel;
+const className = cls => (cls === 0 || !cls ? '' : typeof cls === 'number' ? 'c' + cls : cls);
 /** An element under `p`: its static class, attributes and text. */
 // Apply static `style` entries via CSSOM (`setProperty`) instead of `setAttribute('style', ...)`,
 // keeping strict CSP `style-src-attr 'none'` intact while unowned presence readers still check inline style.
@@ -48,7 +49,8 @@ export function h(p, tag, cls, attrs, text, ns) {
   if (attrs?.['aria-labelledby'] !== undefined) e.exactAuthoredLabelledBy = attrs['aria-labelledby'];
   // `bits`, below: the paint facts the compiler wrote, kept as paint.js `facts` reads them rather than read back from
   // the attribute names; a bound fact's `Pf` clears them (LLP 1071.001 A6)
-  if (cls !== 0) e.setAttribute('class', 'c' + cls);
+  const cn = className(cls);
+  if (cn) e.setAttribute('class', cn);
   let bits = 0, hasF = false;
   if (attrs) {
     for (const k in attrs)
@@ -160,7 +162,7 @@ function scrubUnmarked(e, cls, attrs) {
       name === 'style' ||
       (staticNames ? staticNames.has(name) : attrs && Object.hasOwn(attrs, name)) ||
       bound?.has(name) ||
-      (name === 'class' && (cls !== 0 || e.$lowered || /\bxd\d+\b/.test(attr.value))) ||
+      (name === 'class' && (!!className(cls) || e.$lowered || /\bxd\d+\b/.test(attr.value))) ||
       name.startsWith('data-exact-') ||
       name.startsWith('data-symbol-') ||
       name.startsWith('data-x-') ||
@@ -245,12 +247,13 @@ function adopt(p, tag, cls, attrs, ns) {
     if (e.style.isolation) e.style.removeProperty('isolation');
     else releaseDynClass(e, 'isolation');
   }
-  if (cls !== 0) {
+  const cn = className(cls);
+  if (cn) {
     const cur = e.getAttribute('class') ?? '';
     const base = cur.replace(/(?:^|\s+)xd\d+(?=\s|$)/g, '').trim();
-    if (base !== 'c' + cls) {
+    if (base !== cn) {
       const xd = cur.match(/\bxd\d+\b/g);
-      e.setAttribute('class', xd ? 'c' + cls + ' ' + xd.join(' ') : 'c' + cls);
+      e.setAttribute('class', xd ? cn + ' ' + xd.join(' ') : cn);
     }
   }
   if (attrs) {

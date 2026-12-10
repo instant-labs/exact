@@ -61,13 +61,13 @@ pub(crate) struct UseTargets {
     any: bool,
     has_literal_id: bool,
     ids: HashSet<String>,
-    classes: BTreeSet<usize>,
-    /// Classes dedicated to inline-styled `<symbol>` nodes: kept in `Em::classes`
-    /// for DOM `class` identity and modes/schemes/tinted-image scans, and emitted
-    /// only under [`SELECTOR`], never inside `#exact-root#exact-root{…}`, so Rust
-    /// SSR's `runtime_style` preserves their inline `style` before JS activates.
-    inline_classes: BTreeSet<usize>,
-    inline_class_at: HashMap<String, usize>,
+    classes: BTreeSet<String>,
+    /// Classes dedicated to inline-styled `<symbol>` nodes (`ci_<hash>`): kept in
+    /// `Em::classes` for DOM `class` identity and modes/schemes/tinted-image scans,
+    /// and emitted only under [`SELECTOR`], never inside `#exact-root#exact-root{…}`,
+    /// so Rust SSR's `runtime_style` preserves their inline `style` before JS activates.
+    inline_classes: BTreeSet<String>,
+    inline_class_at: HashMap<String, String>,
     media: BTreeSet<usize>,
 }
 
@@ -156,22 +156,27 @@ impl UseTargets {
         })
     }
 
-    /// Intern a class index dedicated to an inline-styled `<symbol>` node so it
-    /// stays disjoint from regular `#exact-root#exact-root` classes of the same
-    /// CSS text.
-    pub(crate) fn inline_class(&mut self, css: &str, classes: &mut Vec<String>) -> usize {
-        if let Some(&at) = self.inline_class_at.get(css) {
-            return at;
+    /// Intern a `ci_<hash>` class name dedicated to an inline-styled `<symbol>` node
+    /// so it stays strictly disjoint from regular `c_<hash>` `#exact-root#exact-root`
+    /// classes of the same CSS text.
+    pub(crate) fn inline_class(
+        &mut self,
+        css: &str,
+        classes: &mut Vec<(String, String)>,
+        used_names: &mut HashMap<String, String>,
+    ) -> String {
+        if let Some(name) = self.inline_class_at.get(css) {
+            return name.clone();
         }
-        let at = classes.len();
-        classes.push(css.to_string());
-        self.inline_class_at.insert(css.to_string(), at);
-        self.inline_classes.insert(at);
-        at
+        let name = crate::class_hash::alloc_class_name(css, true, used_names);
+        classes.push((name.clone(), css.to_string()));
+        self.inline_class_at.insert(css.to_string(), name.clone());
+        self.inline_classes.insert(name.clone());
+        name
     }
 
-    pub(crate) fn is_inline_class(&self, at: usize) -> bool {
-        self.inline_classes.contains(&at)
+    pub(crate) fn is_inline_class(&self, name: &str) -> bool {
+        self.inline_classes.contains(name)
     }
 
     pub(crate) fn matches(&self, plan: &Plan, row: &NodesRow) -> bool {
@@ -226,12 +231,12 @@ impl UseTargets {
     /// recording its static class and `@media` id when present.
     pub(crate) fn mark(
         &mut self,
-        class: Option<usize>,
+        class: Option<&str>,
         media: Option<usize>,
         attrs: &mut Vec<(String, String)>,
     ) {
-        if let Some(at) = class {
-            self.classes.insert(at);
+        if let Some(name) = class {
+            self.classes.insert(name.to_string());
         }
         if let Some(id) = media {
             debug_assert!(id >= 1, "data-exact-media ids are 1-based");
@@ -246,7 +251,7 @@ impl UseTargets {
         self.media.contains(&id)
     }
 
-    pub(crate) fn write_classes(&self, out: &mut String, classes: &[String]) {
+    pub(crate) fn write_classes(&self, out: &mut String, classes: &[(String, String)]) {
         debug_assert!(
             self.inline_classes.is_subset(&self.classes),
             "every inline symbol class must be marked for shadow-tree emission"
@@ -254,11 +259,17 @@ impl UseTargets {
         if self.classes.is_empty() {
             return;
         }
+        let by_name: HashMap<&str, &str> = classes
+            .iter()
+            .map(|(name, css)| (name.as_str(), css.as_str()))
+            .collect();
         out.push_str(SELECTOR);
         out.push('{');
-        for &at in &self.classes {
-            debug_assert!(at < classes.len(), "recorded class index in bounds");
-            let _ = write!(out, "&.c{}{{{}}}", at + 1, classes[at]);
+        for name in &self.classes {
+            let css = by_name
+                .get(name.as_str())
+                .expect("recorded class name in Em::classes");
+            let _ = write!(out, "&.{name}{{{css}}}");
         }
         out.push('}');
     }
@@ -411,16 +422,17 @@ mod tests {
             "themed symbol class missing under SELECTOR:\n{}",
             themed_out.css
         );
-        // The symbol class and outside sibling class must have distinct indices so
+        // The symbol class (`ci_*`) and outside sibling class (`c_*`) must stay disjoint so
         // SSR strips only the non-symbol element's inline style.
         let sym_class = tail
-            .split_once("&.c")
+            .split_once("&.")
             .and_then(|(_, rest)| rest.split_once('{'))
-            .map(|(n, _)| n)
+            .map(|(name, _)| name)
             .expect(tail);
+        assert!(sym_class.starts_with("ci_"), "{sym_class}: {tail}");
         assert!(
-            !root_block.contains(&format!(".c{sym_class}{{")),
-            "inline symbol class .c{sym_class} leaked into #exact-root#exact-root:\n{}",
+            !root_block.contains(&format!(".{sym_class}{{")),
+            "inline symbol class .{sym_class} leaked into #exact-root#exact-root:\n{}",
             themed_out.css
         );
         assert!(

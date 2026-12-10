@@ -129,7 +129,9 @@ struct Em<'a> {
     next_local_element: Option<u32>,
     repeated_nodes: Vec<sites::MountShape>,
     slice_nodes: Vec<bool>,
-    classes: Vec<String>,
+    /// Content-addressed static classes `(name, css)`: `c_<hash8>` for regular
+    /// `#exact-root#exact-root` rules and `ci_<hash8>` for inline `<symbol>` rules.
+    classes: Vec<(String, String)>,
     /// Each distinct set of state looks (LLP 1121 D8), `data-exact-looks` index plus one.
     looks: Vec<Vec<(u8, String)>>,
     /// Deduplicated width media rule sets (LLP 1048.003 D3), `data-exact-media` index plus one.
@@ -139,11 +141,13 @@ struct Em<'a> {
     nodes: crate::node_table::Table,
     /// Whether a node's own style holds a pressed paint (`input::unused`).
     press_paint: bool,
-    /// Where each class and each set of looks is in `classes` and `looks`.
-    class_at: HashMap<String, usize>,
+    /// Regular CSS text to allocated `c_<hash>` class name.
+    class_ids: HashMap<String, String>,
+    /// Allocated class name (`c_*` / `ci_*`) to CSS text for collision detection.
+    used_names: HashMap<String, String>,
     looks_at: HashMap<Vec<(u8, String)>, usize>,
-    /// The root node's class, whose background the page's canvas takes (canvas.rs).
-    root_class: Option<usize>,
+    /// The root node's class name, whose background the page's canvas takes (canvas.rs).
+    root_class: Option<String>,
 
     paint: bool,
     warnings: Vec<String>,
@@ -269,7 +273,8 @@ pub fn emit_with_answers(
         media_paint,
         nodes: Default::default(),
         press_paint: false,
-        class_at: HashMap::new(),
+        class_ids: HashMap::new(),
+        used_names: HashMap::new(),
         looks_at: HashMap::new(),
         root_class: None,
         paint,
@@ -490,6 +495,9 @@ pub fn emit_with_answers(
     em.out.clear();
     em.template_scope(true, |em| em.mount_node(sites.root, "$R", &top))?;
     let view = crate::hoist::lift(&std::mem::take(&mut em.out), crate::hoist::MIN)?;
+    // Sort static classes lexicographically by content-addressed name so CSS and
+    // companion tables (`modes`, `symbols`, `roles`) are order-independent.
+    em.classes.sort_by(|a, b| a.0.cmp(&b.0));
     if let Some(m) = &modes {
         if crate::modes::runtime(plan) {
             body.push_str(&m.js(plan, &em.classes));
@@ -599,7 +607,13 @@ pub fn emit_with_answers(
     timers::sequences(&mut em, &mut after)?;
     let root_canvas = em
         .root_class
-        .map(|at| crate::canvas::rule(&em.classes[at]))
+        .as_deref()
+        .and_then(|name| {
+            em.classes
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, css)| crate::canvas::rule(css))
+        })
         .unwrap_or_default();
     if !root_canvas.is_empty() {
         let _ = write!(after, "{}();", em.uses.rt("syncThemeColor"));
@@ -840,9 +854,9 @@ pub fn emit_with_answers(
     // @ref LLP 1095 D4 — the theme's reach into the host's own sheet.
     css.push_str(&(exact_kernel::style::roles::theme_css() + &crate::base_scale::css(plan)));
     css.push_str("#exact-root#exact-root{");
-    for (i, c) in em.classes.iter().enumerate() {
-        if !em.use_targets.is_inline_class(i) {
-            let _ = write!(css, ".c{}{{{c}}}", i + 1);
+    for (name, c) in &em.classes {
+        if !em.use_targets.is_inline_class(name) {
+            let _ = write!(css, ".{name}{{{c}}}");
         }
     }
     css.push('}');
@@ -891,14 +905,14 @@ pub fn emit_with_answers(
 }
 
 impl Em<'_> {
-    fn class(&mut self, css: &str) -> usize {
-        if let Some(&i) = self.class_at.get(css) {
-            return i;
+    fn class(&mut self, css: &str) -> String {
+        if let Some(name) = self.class_ids.get(css) {
+            return name.clone();
         }
-        let i = self.classes.len();
-        self.classes.push(css.to_string());
-        self.class_at.insert(css.to_string(), i);
-        i
+        let name = crate::class_hash::alloc_class_name(css, false, &mut self.used_names);
+        self.classes.push((name.clone(), css.to_string()));
+        self.class_ids.insert(css.to_string(), name.clone());
+        name
     }
 
     fn children(&mut self, list: &[Site], parent: &str, scope: &Scope) -> Result<(), String> {
@@ -1062,7 +1076,8 @@ impl Em<'_> {
         if parts.tag == "canvas" {
             attrs.extend(style::canvas_bitmap(plan, row)?);
         }
-        self.nodes.record(i, &class, &attrs, &parts.svg_refs);
+        self.nodes
+            .record(i, class.as_deref(), &attrs, &parts.svg_refs);
         let attrs_js = self.attrs_js(i, &attrs, scope);
         let text = content
             .map(|t| scope.operand(serde_json::to_string(&t).unwrap()))
@@ -1082,7 +1097,10 @@ impl Em<'_> {
             }
             _ => format!("e{i}"),
         };
-        let style_class = scope.operand(class.clone());
+        let class_expr = class
+            .as_deref()
+            .map_or_else(|| "0".to_string(), |c| serde_json::to_string(c).unwrap());
+        let style_class = scope.operand(class_expr);
         let mut heading = [None, None];
         if node_type == NodeType::Text
             && matches!(element, "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
@@ -1335,7 +1353,7 @@ impl Em<'_> {
             seen.extend(raw.map(|raw| lower::Seen { b, f, raw, at, end }));
         }
         if !seen.is_empty() {
-            self.lower(i, &e, &class, &parts, scope, seen)?;
+            self.lower(i, &e, class.as_deref(), &parts, scope, seen)?;
         }
         self.motion_node(i, &e, scope)?;
         if self.reorder_handle(i) {

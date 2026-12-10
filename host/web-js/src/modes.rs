@@ -610,11 +610,11 @@ impl Modes {
     }
 
     /// The module's call that installs the runtime (`modes.js`), each class
-    /// named by `classes` index plus one (`c<n>`): the axes, each class's
-    /// channels, the texts, each class's properties that name a token, the
-    /// properties of the tokens that name the accent, and each varying
-    /// token's name by its property (`layout <id>`).
-    pub fn js(&self, plan: &Plan, classes: &[String]) -> String {
+    /// named by its content-addressed class name (`c_<hash>` / `ci_<hash>`):
+    /// the axes, each class's channels, the texts, each class's properties that
+    /// name a token, the properties of the tokens that name the accent, and
+    /// each varying token's name by its property (`layout <id>`).
+    pub fn js(&self, plan: &Plan, classes: &[(String, String)]) -> String {
         let axes: Vec<String> = plan
             .axes
             .iter()
@@ -631,7 +631,7 @@ impl Modes {
         // Each class's declarations that name a varying token, which a
         // page rendered ahead wrote inline as their default tuple's values.
         let (mut channels, mut vars) = (Vec::new(), Vec::new());
-        for (i, c) in classes.iter().enumerate() {
+        for (name, c) in classes {
             let mut each = Vec::new();
             for j in 0..CHANNELS.len() {
                 let tag = format!("--xi{j}:");
@@ -644,7 +644,7 @@ impl Modes {
                 }
             }
             if !each.is_empty() {
-                channels.push(format!("c{}:{{{}}}", i + 1, each.join(",")));
+                channels.push(format!("{name}:{{{}}}", each.join(",")));
             }
             // A development build's role overrides read their sheet
             // property too (LLP 1121 stage 5): a page rendered ahead drops
@@ -657,11 +657,7 @@ impl Modes {
                 .map(|(name, _)| name)
                 .collect();
             if !named.is_empty() {
-                vars.push(format!(
-                    "c{}:{}",
-                    i + 1,
-                    serde_json::to_string(&named).unwrap()
-                ));
+                vars.push(format!("{name}:{}", serde_json::to_string(&named).unwrap()));
             }
         }
         // A development build's design and structure digests, for the live
