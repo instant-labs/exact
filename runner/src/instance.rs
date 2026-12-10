@@ -17,6 +17,7 @@ mod bound;
 mod children;
 pub mod collection;
 mod deps;
+mod deps_core;
 mod document;
 mod find;
 mod foresee;
