@@ -21,6 +21,8 @@ mod canvas;
 mod class_hash;
 mod code;
 mod compile_serve;
+#[cfg(test)]
+mod csp_contract_tests;
 mod emit;
 #[cfg(test)]
 mod emit_tests;
