@@ -55,6 +55,7 @@ import { Resources } from './resources.js';
 import { conforms } from './shape.js';
 import { scheduleSlice, postTask, yieldToMain, inputPending } from './yield.js';
 import { overlaps, mergeMask } from './read-mask.js';
+import { runSlice } from './commit-phase.js';
 export { overlaps };
 export const TASK_REGIONS = true;
 const DOCUMENTS = true, LISTS = true;
@@ -906,11 +907,20 @@ function rollbackLazy(from) {
   Lazy.length = from;
 }
 function settleSlice() {
-  // Resolve the page's scroll mode once the last waiting row adopts, before draining authored scroll offsets.
-  if (Lazy.length && !LazyRows.size) Hooks.documentScroll?.mark();
-  if (Scrolls.size || Selects.size) drain();
-  Paint?.flush();
-  if (HeadsMounted) SyncHead?.();
+  const needsScrollMark = Lazy.length > 0 && !LazyRows.size;
+  const hasDomWork = needsScrollMark || Scrolls.size > 0 || Selects.size > 0 || !!Paint;
+  runSlice({
+    domDirty: hasDomWork,
+    postLayoutWrite() {
+      // Resolve the page's scroll mode once the last waiting row adopts, before draining authored scroll offsets.
+      if (needsScrollMark) Hooks.documentScroll?.mark();
+      if (Scrolls.size || Selects.size) drain();
+      Paint?.flush();
+    },
+    observe() {
+      if (HeadsMounted) SyncHead?.();
+    },
+  });
 }
 /** Adopt a waiting row, arm or element in place; on mismatch, rebuild locally with control-site transfer. */
 function adoptLazy(x, defer = false) {

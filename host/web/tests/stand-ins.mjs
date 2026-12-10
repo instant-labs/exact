@@ -14,7 +14,7 @@ const SIBLING = /^\.\/([\w-]+\.js)$/;
 // These pure helpers keep their promise and cache contracts even beside inert modules.
 export const ALWAYS_REAL = ['load-once.js'];
 // Pure zero-dependency JS runtime helpers that staged runtime modules require to run for real.
-const RUNTIME_ALWAYS_REAL = new Set(['yield.js', 'read-mask.js']);
+const RUNTIME_ALWAYS_REAL = new Set(['yield.js', 'read-mask.js', 'commit-phase.js']);
 // URL helpers bundled into navigation.js in builds (glue.mjs `localImports`).
 const NAVIGATION_URL_HELPERS = new Set([
   'authoredHref', 'canonical', 'cleanURL', 'dec', 'enc', 'fragmentOf', 'htmlAnchor', 'leavesApp', 'linkDestination',
