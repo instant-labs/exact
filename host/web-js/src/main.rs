@@ -23,6 +23,8 @@ mod compile_serve;
 mod emit;
 #[cfg(test)]
 mod emit_tests;
+#[cfg(test)]
+mod engine_contract_tests;
 mod events;
 #[cfg(test)]
 mod events_tests;
