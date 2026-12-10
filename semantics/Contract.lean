@@ -57,3 +57,4 @@ import Contract.BootSound
 import Contract.LazyAdoptFrame
 import Contract.LazyAdopt
 import Contract.CommitPhases
+import Contract.WebExtractSpec
