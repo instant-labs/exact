@@ -4,9 +4,22 @@
 
 use exact_web::document::{project_for_js, project_for_js_with, Document, NodeTables};
 
+fn strip_dyn_style(html: &str) -> String {
+    let mut out = html.to_string();
+    while let Some(start) = out.find("<style data-exact-dyn>") {
+        let end = out[start..]
+            .find("</style>")
+            .map(|n| start + n + "</style>".len())
+            .expect("closed <style data-exact-dyn>");
+        out.replace_range(start..end, "");
+    }
+    out
+}
+
 /// `html`'s tags, with only the attributes placement writes and names, and
 /// its comments; no text.
 fn skeleton(html: &str) -> String {
+    let html = strip_dyn_style(html);
     const KEPT: [&str; 5] = [
         "id",
         "data-testid",
@@ -15,7 +28,7 @@ fn skeleton(html: &str) -> String {
         "data-exact-portals",
     ];
     let mut out = String::new();
-    let mut rest = html;
+    let mut rest = html.as_str();
     while let Some(open) = rest.find('<') {
         rest = &rest[open..];
         if let Some(comment) = rest.strip_prefix("<!--") {
@@ -158,7 +171,7 @@ fn a_root_a_list_child_and_a_mover_placed_in_its_own_parent_are_served_as_portal
         r#"</div></div>"#,
     );
     assert_eq!(skeleton(&page.root), want, "{}", page.root);
-    assert_eq!(page.held, "");
+    assert_eq!(strip_dyn_style(&page.held), "");
 }
 
 #[test]

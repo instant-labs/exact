@@ -262,7 +262,7 @@ class Element extends Node {
   set rel(v) { this.setAttribute('rel', v); }
   get alt() { return this.getAttribute('alt') ?? ''; }
   set alt(v) { this.setAttribute('alt', v); }
-  html(from = START) {
+  html(from = START, internStyle = null) {
     // What the element's class and its own style say of its font and direction, which its symbols are sized and drawn
     // by, given its parent's (`from`): the size, as document.rs carries it; the weight, with a text style's fill unless
     // an ancestor said one (text_style.rs `fills`) and its rule's start for a native button that writes none; and the
@@ -312,12 +312,23 @@ class Element extends Node {
       }
     }
     let out = `<${this.localName}`;
-    for (const [k, v] of this.attrs) out += attr(k, v);
-    if (style) out += attr('style', style);
+    const dynClass = style && internStyle ? internStyle(style) : '';
+    let emittedClass = false;
+    for (const [k, v] of this.attrs) {
+      if (k === 'style') continue;
+      if (k === 'class') {
+        emittedClass = true;
+        out += attr('class', dynClass ? (v ? `${v} ${dynClass}` : dynClass) : v);
+        continue;
+      }
+      out += attr(k, v);
+    }
+    if (dynClass && !emittedClass) out += attr('class', dynClass);
+    else if (style && !internStyle) out += attr('style', style);
     out += '>';
     if (VOID.has(this.localName)) return out;
     const inside = { font, weight, saidWeight, direction, menu: from.menu || this.getAttribute('role') === 'menu' };
-    return out + this.childNodes.map(c => c.html(inside)).join('') + `</${this.localName}>`;
+    return out + this.childNodes.map(c => c.html(inside, internStyle)).join('') + `</${this.localName}>`;
   }
 }
 // What a page's root hands its elements (`Element.html`): CSS's initial font, left to right, in no menu.
@@ -602,7 +613,7 @@ export function createDocument(shell = '') {
   const heroIn = (el, inherited = 'visible') => {
     if (el.localName === 'dialog' || el.hasAttribute('popover') || el.hasAttribute('inert')
       || own(el, 'display', displays) === 'none') return undefined;
-    const declared = own(el, 'visibility', visibilities);
+    const declared = el.hasAttribute('data-exact-route-hidden') ? 'hidden' : own(el, 'visibility', visibilities);
     const visibility = VISIBILITIES.has(declared) ? declared : inherited;
     if (el.localName === 'img') {
       const src = el.getAttribute('src') ?? '';
@@ -631,10 +642,42 @@ export function createDocument(shell = '') {
       }
       return [];
     },
-    root, rootHTML: (direction = 'ltr') => root.childNodes.map(c => c.html({ ...START, direction })).join(''),
-    /** The `portal` holder (portal.js), which follows the root in the body, written as the root is; '' for none. */
-    heldHTML: (direction = 'ltr') => body.childNodes.filter(c => c.nodeType === 1 && c.hasAttribute('data-exact-portals'))
-      .map(c => c.html({ ...START, direction })).join(''),
+    root,
+    // Intern residual per-element SSR declarations into `.xdN` classes so served HTML carries
+    // zero `style="..."` attributes under strict CSP (`style-src-attr 'none'`).
+    ...(() => {
+      let dynMap = new Map(), dynRules = [];
+      const internStyle = css => {
+        const norm = css.trim();
+        if (!norm) return '';
+        let id = dynMap.get(norm);
+        if (!id) {
+          id = dynRules.length + 1;
+          dynMap.set(norm, id);
+          dynRules.push(norm);
+        }
+        return `xd${id}`;
+      };
+      const takeDynTag = () => {
+        if (!dynRules.length) return '';
+        const body = dynRules.map((d, i) => `#exact-root#exact-root .xd${i + 1}{${d.replace(/<\//g, '<\\/')}}`).join('');
+        dynMap = new Map();
+        dynRules = [];
+        return `<style data-exact-dyn>${body}</style>`;
+      };
+      return {
+        rootHTML: (direction = 'ltr') => {
+          dynMap = new Map();
+          dynRules = [];
+          return root.childNodes.map(c => c.html({ ...START, direction }, internStyle)).join('');
+        },
+        /** The `portal` holder (portal.js), which follows the root in the body, written as the root is,
+         * followed by `<style data-exact-dyn>` for any residual SSR declarations; '' for none. */
+        heldHTML: (direction = 'ltr') =>
+          body.childNodes.filter(c => c.nodeType === 1 && c.hasAttribute('data-exact-portals'))
+            .map(c => c.html({ ...START, direction }, internStyle)).join('') + takeDynTag(),
+      };
+    })(),
     /** Marks the hero `<img>` (`heroIn`) at high priority, first among its attributes as document.rs writes it, and
      * returns its preload, which makes the `<img>`'s request: its URL, `crossorigin` and priority, as
      * `HeroImage::preload` writes them. A page's likely largest paint is fetched early, as web.dev's LCP guidance has

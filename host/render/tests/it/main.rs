@@ -764,12 +764,18 @@ fn a_javascript_page_preloads_its_runtime_and_runs_it_after_first_paint(mut r: R
     assert!(scripts[0].starts_with(&format!("<script>{capture}</script>")));
     assert!(html.find(capture) < html.find("<div id=\"exact-root\""));
     // The document as the runtime adopts it: no view ids (only the wasm
-    // runtime reads them); this shell has no classes, so styles stay inline.
+    // runtime reads them) and zero inline style attributes; residual declarations
+    // live in `<style data-exact-dyn>` inside `held`.
     let root = strip_view_ids(&r.document.root);
     assert!(r.document.root.contains(" data-view=\""));
+    assert!(
+        !r.document.root.contains(" style=\""),
+        "{}",
+        r.document.root
+    );
     assert!(html.ends_with(&format!(
-        "<div id=\"exact-root\">{root}</div>\n<script type=\"application/vnd.exact.checkpoint\" data-digest=\"{}\" data-activate=\"eager\" data-path=\"/post/7\" data-entry=\"./app.js\">{}</script>\n",
-        r.digest, r.checkpoint
+        "<div id=\"exact-root\">{root}</div>{}\n<script type=\"application/vnd.exact.checkpoint\" data-digest=\"{}\" data-activate=\"eager\" data-path=\"/post/7\" data-entry=\"./app.js\">{}</script>\n",
+        r.document.held, r.digest, r.checkpoint
     )), "{html}");
     // The head goes first, as a server flushes it before the render: the
     // capture script and the preloads before the stylesheet, and the
@@ -778,15 +784,17 @@ fn a_javascript_page_preloads_its_runtime_and_runs_it_after_first_paint(mut r: R
     assert!(html.find("<style>") < html.find(&r.head));
     assert!(html.find(&r.head) < html.find("<div id=\"exact-root\""));
     // Which class an element has is the build's node table's to say: with none, a style the sheet has as a class
-    // stays inline.
-    let style = &r.document.root[r.document.root.find(" style=\"").unwrap() + 8..];
-    let style = &style[..style.find('"').unwrap()];
+    // stays in `<style data-exact-dyn>` and is never guessed as `.c7`.
+    let dyn_prefix = "#exact-root#exact-root .xd1{";
+    let style = &r.document.held[r.document.held.find(dyn_prefix).unwrap() + dyn_prefix.len()..];
+    let style = &style[..style.find('}').unwrap()];
     let classed = shell.replace(
         "<style>p{margin:0}</style>",
         &format!("<style>#exact-root#exact-root{{.c7{{{style}}}}}</style>"),
     );
     let html = exact_render::page(&classed, &r).unwrap();
-    assert!(html.contains(&format!(" style=\"{style}\"")), "{html}");
+    assert!(!html.contains(" style=\""), "{html}");
+    assert!(html.contains(&format!("{dyn_prefix}{style}}}")), "{html}");
     assert!(!html.contains(" class=\"c7\""), "{html}");
     assert!(!html.contains(" data-view=\""));
     for link in html.match_indices("<a ") {

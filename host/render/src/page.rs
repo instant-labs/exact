@@ -1,7 +1,13 @@
 //! A rendered document as a page (LLP 1048.000 D3, D6, D7): the one place a
 //! page is composed, for the build's `dist/` and the server alike.
+#[path = "page_dyn.rs"]
+mod dyn_style;
+
 use crate::serve::deferred::{self, Checkpoints};
 use crate::Rendered;
+#[cfg(test)]
+use dyn_style::for_runtime;
+use dyn_style::{extract_dyn_style, for_runtime_pair};
 use exact_web::document::HeroImage;
 
 /// The capture script (LLP 1048.000 D6, 1048.001 D5): host code, inline in
@@ -719,14 +725,22 @@ pub(crate) fn body_after_boot_js(
         root.push_str(&html);
         held.push_str(&document.held);
     } else {
-        for_runtime(&mut root, &html, &js.classes);
-        for_runtime(&mut held, &document.held, &js.classes);
+        for_runtime_pair(&mut root, &mut held, &html, &document.held, &js.classes);
     }
     // The tokens `render.mjs` reads: the document, then the shell from its root.
     let style = js.rules.as_ref().map(|rules| {
         let have = crate::page_style::tokens(&(root.clone() + &held + &shell[js.at.root..]));
         crate::page_style::select(rules, &have)
     });
+    // Hoist `<style data-exact-dyn>` beside `<style data-exact-page>` in the head for buffered
+    // pages with an analyzed page sheet (`style.is_some() && boot.is_none()`) so progressive HTML
+    // paints `#exact-root` with `.xdN` styles already active, while preserving `direct::stream`
+    // parity for streaming and whole-sheet pages.
+    let (held_body, dyn_style) = if style.is_some() && boot.is_none() {
+        extract_dyn_style(&held)
+    } else {
+        (std::borrow::Cow::Borrowed(held.as_str()), None)
+    };
     let mut out = boot.map_or_else(
         || {
             body_open_js(
@@ -741,13 +755,20 @@ pub(crate) fn body_after_boot_js(
         },
         |boot| boot.open(shell, js, document, late),
     );
+    if let Some(dyn_tag) = dyn_style {
+        let at = out.len() - root_open(shell).len();
+        out.insert_str(at, "\n");
+        out.insert_str(at, dyn_tag);
+    }
     preload_image(&mut out, shell, document.hero_image.as_ref());
-    out.reserve(root.len() + held.len() + rendered.checkpoint.len() + shell.len() - js.at.root);
+    out.reserve(
+        root.len() + held_body.len() + rendered.checkpoint.len() + shell.len() - js.at.root,
+    );
     out.push_str(&root);
     let close = body_close_js(
         shell,
         js,
-        &held,
+        &held_body,
         &rendered.digest,
         rendered.activate,
         &rendered.wake,
@@ -1002,111 +1023,6 @@ fn classes(shell: &str) -> Classes {
 /// (`name:value;` each).
 fn declarations(css: &str) -> impl Iterator<Item = &str> {
     css.split(';').filter(|d| !d.is_empty())
-}
-
-/// The render host's document as the JavaScript runtime adopts it: an
-/// element with one of the stylesheet's static classes keeps inline only
-/// the rows that class does not carry (the runtime's bound rows), and no
-/// element carries the view ids only the wasm runtime reads — a link keeps
-/// an empty `data-view`, as the runtime's own links have, which the shell's
-/// link rules select. Adoption walks tags, so neither changes what it
-/// claims; the page paints the same before and after (the class's CSS is
-/// the style's, at a specificity above every rule of the shell's but
-/// `!important` ones, as an inline style's is).
-fn for_runtime(out: &mut String, root: &str, classes: &Classes) {
-    out.reserve(root.len());
-    let mut rest = root;
-    let mut attrs: Vec<(&str, Option<&str>)> = Vec::new();
-    while let Some(lt) = rest.find('<') {
-        out.push_str(&rest[..lt]);
-        rest = &rest[lt..];
-        // A comment ends at `-->`; any other tag at its first `>` (the
-        // document escapes `>` and `"` in attribute values).
-        let end = if rest.starts_with("<!--") {
-            rest.find("-->").map(|at| at + 3)
-        } else {
-            rest.find('>').map(|at| at + 1)
-        };
-        let Some(end) = end else { break };
-        let tag = &rest[..end];
-        rest = &rest[end..];
-        if tag.starts_with("</") || tag.starts_with("<!") {
-            out.push_str(tag);
-            continue;
-        }
-        start_tag(out, tag, classes, &mut attrs);
-    }
-    out.push_str(rest);
-}
-
-/// One start tag, as [`for_runtime`] writes it; `attrs` is scratch.
-fn start_tag<'t>(
-    out: &mut String,
-    tag: &'t str,
-    classes: &Classes,
-    attrs: &mut Vec<(&'t str, Option<&'t str>)>,
-) {
-    let space = |b: u8| matches!(b, b' ' | b'\t' | b'\n');
-    let body = tag.trim_start_matches('<').trim_end_matches('>');
-    let (body, close) = match body.strip_suffix('/') {
-        Some(body) => (body, "/"),
-        None => (body, ""),
-    };
-    let name_end = body.bytes().position(space).unwrap_or(body.len());
-    attrs.clear();
-    let mut rest = &body[name_end..];
-    loop {
-        rest = rest.trim_start();
-        if rest.is_empty() {
-            break;
-        }
-        let stop = rest
-            .bytes()
-            .position(|b| b == b'=' || space(b))
-            .unwrap_or(rest.len());
-        let name = &rest[..stop];
-        rest = &rest[stop..];
-        if let Some(value) = rest.strip_prefix("=\"") {
-            let Some(q) = value.find('"') else {
-                return out.push_str(tag);
-            };
-            attrs.push((name, Some(&value[..q])));
-            rest = &value[q + 1..];
-        } else if rest.starts_with('=') {
-            // An unquoted value: not what the document writes.
-            return out.push_str(tag);
-        } else {
-            attrs.push((name, None));
-        }
-    }
-    let class = attrs.iter().find(|(name, _)| *name == "class");
-    let class = class.and_then(|(_, value)| *value);
-    out.push('<');
-    out.push_str(&body[..name_end]);
-    for &(name, value) in attrs.iter() {
-        match (name, value) {
-            // The shell styles a link by `a[data-view]` (the runtime's
-            // links carry an empty one); no other element needs its id.
-            ("data-view", _) if &body[..name_end] == "a" => {
-                out.push_str(" data-view");
-                continue;
-            }
-            ("data-view", _) => continue,
-            ("style", Some(css)) if runtime_style(classes, class, &unescape(css), out) => {
-                continue;
-            }
-            _ => {}
-        }
-        out.push(' ');
-        out.push_str(name);
-        if let Some(value) = value {
-            out.push_str("=\"");
-            out.push_str(value);
-            out.push('"');
-        }
-    }
-    out.push_str(close);
-    out.push('>');
 }
 
 /// An element's inline style (`css`, its text) as the runtime has it

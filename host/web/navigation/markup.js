@@ -40,7 +40,7 @@ export function renderMarkup(el, json, adopting = false) {
       box = content;
       if (indent > 0) {
         box = document.createElement("span");
-        box.style.display = "block";
+        box.setAttribute("data-exact-mk-p", "");
         box.style.paddingLeft = `${indent}px`;
         content.appendChild(box);
       }
@@ -67,16 +67,16 @@ export function renderMarkup(el, json, adopting = false) {
         span.style.fontWeight = weight;
       }
       if (flags & 1) {
-        span.style.fontStyle = "italic";
+        span.setAttribute("data-exact-mk-i", "");
       }
       if (flags & 2) {
-        span.style.fontFamily = "ui-monospace, monospace";
+        span.setAttribute("data-exact-mk-code", "");
       }
       if (flags & 4) {
-        span.style.textDecoration = "line-through";
+        span.setAttribute("data-exact-mk-s", "");
       }
       if (flags & 16) {
-        span.style.opacity = "0.62";
+        span.setAttribute("data-exact-mk-dim", "");
       }
       if (destination) {
         const written = linkHref(href);
@@ -87,10 +87,13 @@ export function renderMarkup(el, json, adopting = false) {
     };
     if (flags & 32) {
       const marker = make();
-      marker.style.cssText += "display:inline-flex;justify-content:flex-end;width:40px;white-space:pre;text-indent:0";
+      marker.setAttribute("data-exact-mk-hang", "");
       marker.textContent = text;
       if (box === content) markerIndent = "-40px";
-      else box.style.textIndent = "-40px";
+      else {
+        box.removeAttribute("data-exact-mk-p");
+        box.setAttribute("data-exact-mk-p-hang", "");
+      }
       continue;
     }
     // Newlines are `<br>`s: the node's own white-space row still applies to the rest.

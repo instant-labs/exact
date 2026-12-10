@@ -503,6 +503,7 @@ fn write_case(dir: &std::path::Path, plan: &Plan, steps: &[&str]) {
         ("app.css", emitted.css),
         ("names.js", emitted.names),
         ("rust.html", document.root),
+        ("rust-held.html", document.held),
     ] {
         std::fs::write(dir.join(name), value).unwrap();
     }

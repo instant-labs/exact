@@ -380,15 +380,11 @@ component Named
         .find(|tag| tag.contains(r#"data-testid="visit-3""#))
         .expect("visit-3 in boot HTML");
     assert!(
-        visit1_tag.contains("inert")
-            && visit1_tag.contains("visibility:hidden")
-            && visit1_tag.contains("data-exact-route-hidden"),
+        visit1_tag.contains("inert") && visit1_tag.contains("data-exact-route-hidden"),
         "earlier duplicate visit 1 must be inert and route-hidden in SSR: <{visit1_tag}"
     );
     assert!(
-        !visit3_tag.contains("inert")
-            && !visit3_tag.contains("visibility:hidden")
-            && !visit3_tag.contains("data-exact-route-hidden"),
+        !visit3_tag.contains("inert") && !visit3_tag.contains("data-exact-route-hidden"),
         "selected duplicate visit 3 must be active and visible in SSR: <{visit3_tag}"
     );
     let named_batch: serde_json::Value = serde_json::from_str(&named_first).unwrap();

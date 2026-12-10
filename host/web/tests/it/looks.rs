@@ -151,13 +151,18 @@ fn a_text_with_a_look_keeps_its_box() {
             exact_web::document::Writing::at(host.location()),
         )
         .unwrap();
-        for (path, root) in [("kernel", &doc.root), ("direct", &direct.root)] {
+        for (path, d) in [("kernel", &doc), ("direct", &direct)] {
             for (id, display) in [(text, "display:contents;"), (parent, "display:block;")] {
-                let at = root.find(&format!(" data-view=\"{id}\"")).unwrap();
-                let start = root[..at].rfind('<').unwrap();
-                let end = at + root[at..].find('>').unwrap();
-                let tag = &root[start..end];
-                assert_eq!(tag.contains(display), folds, "{path} {state:?}: {tag}");
+                let at = d.root.find(&format!(" data-view=\"{id}\"")).unwrap();
+                let start = d.root[..at].rfind('<').unwrap();
+                let end = at + d.root[at..].find('>').unwrap();
+                let tag = &d.root[start..end];
+                let css = crate::dyn_style_for(tag, &d.held);
+                assert_eq!(
+                    css.contains(display),
+                    folds,
+                    "{path} {state:?}: {tag} -> {css}"
+                );
             }
         }
         let page = checkpoint(host.runner(), "/");

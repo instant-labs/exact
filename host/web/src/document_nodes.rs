@@ -572,8 +572,7 @@ impl NodeTables {
             } else if name == "data-exact-timeline" {
                 if !bound[..at].iter().any(|(_, earlier, _)| earlier == name) {
                     attrs.retain(|(n, _)| n != name);
-                    if let Some(timeline) =
-                        crate::host::element::timeline_mark(node.style, *shell)
+                    if let Some(timeline) = crate::host::element::timeline_mark(node.style, *shell)
                     {
                         attrs.push((name.clone(), Some(timeline.to_string())));
                     }

@@ -4,7 +4,7 @@
 // those statements, the same maps and `cssText`, with `css`'s refusal read-back (A8), into one rule of
 // `<style id="exact-arms">` at three ids and a class: over every static class, under every `!important` rule.
 // That DOM work is once a site an arm, never an instance; after it the node's write is its class alone, cached.
-import { adopting, css, cssText, effect, normal, invalidStyle, GPU_PLACEMENT } from "./rt.js";
+import { adopting, css, cssText, dynRuleFor, effect, normal, invalidStyle, GPU_PLACEMENT } from "./rt.js";
 
 let Arms = null;
 // What builds a rule's text besides the recipe: a host whose runtime changed (a reload under a kept document) starts the
@@ -58,6 +58,25 @@ export function Pc(e, key, statics, name, values, props, recipe) {
     rule(`${name}-${k}`, recipe, values[k], e);
     const placement = GPU_PLACEMENT && e.exactPlaced && props.includes("position") ? globalThis.exact?.gpu : null;
     placement?.beforeStyle(e);
+    if (rendered) {
+      const dyn = dynRuleFor(e);
+      if (dyn) {
+        const dropped = new Set(props);
+        for (let i = 0; i < dyn.length; i++) {
+          const p = dyn[i];
+          if (!dropped.has(p) && !e.style.getPropertyValue(p)) {
+            let already = false;
+            if (p.startsWith("--")) {
+              for (let j = 0; j < e.style.length; j++) if (e.style[j] === p) { already = true; break; }
+            }
+            if (!already) {
+              const val = dyn.getPropertyValue(p);
+              e.style.setProperty(p, !val && p.startsWith("--") ? " " : val, dyn.getPropertyPriority(p));
+            }
+          }
+        }
+      }
+    }
     e.className = `${statics}${name}-${k}`;
     // The renderer's inline rows go after the class is on, in the same task: no frame shows neither (theme2 condition 9).
     if (rendered) for (const p of props) { e.style.removeProperty(p); delete e.$css?.[p]; }

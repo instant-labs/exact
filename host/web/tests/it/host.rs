@@ -1392,15 +1392,13 @@ fn a_leaking_holder_is_covered_by_its_static_followers() {
     }
     assert!(css("photo").contains("position:absolute;"));
     // The server document writes the same isolation as the live batch.
-    let doc = host.document().unwrap().root;
+    let doc = host.document().unwrap();
+    let r = &doc.root;
     for (test_id, isolated) in [("info", false), ("after", true), ("later", true)] {
-        let at = doc.find(&format!("data-testid=\"{test_id}\"")).unwrap();
-        let open = &doc[doc[..at].rfind('<').unwrap()..at + doc[at..].find('>').unwrap()];
-        assert_eq!(
-            open.contains("isolation:isolate;"),
-            isolated,
-            "{test_id}: {open}"
-        );
+        let at = r.find(&format!("data-testid=\"{test_id}\"")).unwrap();
+        let open = &r[r[..at].rfind('<').unwrap()..at + r[at..].find('>').unwrap()];
+        let css = crate::dyn_style_for(open, &doc.held);
+        assert_eq!(css.contains("isolation:isolate;"), isolated, "{test_id}");
     }
 }
 
@@ -1469,10 +1467,11 @@ fn flex_and_grid_item_z_index_does_not_lift_plain_followers() {
         )
         .unwrap();
         let id = view_with_test_id(&host, "second");
-        let doc = host.document().unwrap().root;
-        let at = doc.find("data-testid=\"second\"").unwrap();
-        let element = &doc[doc[..at].rfind('<').unwrap()..at + doc[at..].find('>').unwrap()];
-        assert!(!element.contains("isolation:isolate"), "{doc}");
+        let doc = host.document().unwrap();
+        let r = &doc.root;
+        let at = r.find("data-testid=\"second\"").unwrap();
+        let el = &r[r[..at].rfind('<').unwrap()..at + r[at..].find('>').unwrap()];
+        assert!(!crate::dyn_style_for(el, &doc.held).contains("isolation:isolate"));
         let at = &batch[batch
             .find(&format!("\"op\":\"create\",\"id\":{id},"))
             .unwrap()..];
@@ -1480,14 +1479,8 @@ fn flex_and_grid_item_z_index_does_not_lift_plain_followers() {
         assert!(!css[..css.find('"').unwrap()].contains("isolation:isolate"));
         let first = view_with_test_id(&host, "first");
         let changed = host.dispatch(first, Event::Press);
-        assert_eq!(
-            host.document()
-                .unwrap()
-                .root
-                .matches("isolation:isolate")
-                .count(),
-            1
-        );
+        let held = host.document().unwrap().held;
+        assert_eq!(held.matches("isolation:isolate").count(), 1);
         if display != "block" {
             assert!(
                 !changed.contains(&format!("\"op\":\"style\",\"id\":{id}")),

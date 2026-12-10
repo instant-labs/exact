@@ -1217,7 +1217,7 @@ pub(super) fn attributes(
         attrs.push(("decoding".into(), decoding.into()));
     }
     let mut content = None;
-    let mut css = String::new();
+    let css = String::new();
     for (name, value) in props {
         match name.as_str() {
             "decoding" if element == "img" => {}
@@ -1263,7 +1263,6 @@ pub(super) fn attributes(
             }
             "data-action" => {
                 attrs.push((name.clone(), value.clone()));
-                css.push_str("touch-action:none;");
             }
             // A select's value is its options' (`element_extras`); a
             // `<progress>`'s is its attribute, without which it is

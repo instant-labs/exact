@@ -94,7 +94,7 @@ export function useLinks(l) {
 // The runtime's other parts, each its own file, which import what they share from here.
 import { clock, time, agentMode, advance, drive, unpark, fire, pauseTimers, Mut, mutationDue, runCommands, Origin, Invocation } from './clock.js';
 import { Resources, Mutations, renderHttp } from './resources.js';
-import { Hooks, Views } from './tree.js';
+import { Hooks, Views, dynRuleFor, ownStyle, releaseDynClass } from './tree.js';
 import { KeyEvent, Propagating, setEvents, withEvent, bindEvent, deliverEvents, drainPublishedFocus } from './events.js';
 import { Pres, Present, Sh, Input, pressFeedback } from './pieces.js';
 import { Booting, start, checkpoint, PrepareTasks, Portals, TASK_REGIONS } from './mount.js';
@@ -1379,7 +1379,7 @@ export function tick() {
 // The runtime's objects for lazy chunks (rt-link.js).
 Object.assign(Link, {
   ...(globalThis.__exactRender && { renderHttp }),
-  clock, commit, recommit, commitPhase, journal, drive, poisoned: () => Poisoned, untracked, LetGo,
+  clock, commit, recommit, commitPhase, journal, drive, poisoned: () => Poisoned, untracked, LetGo, dynRuleFor, ownStyle, releaseDynClass,
 });
 const wireTimers = () => {
   Link.advance ??= advance;
