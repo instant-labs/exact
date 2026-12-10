@@ -399,14 +399,24 @@ mod tests {
 
     #[test]
     fn emits_sl_only_for_heavy_rendered_subtrees() {
-        let panels = "          Panel()\n".repeat(20);
+        let panels = "          Panel(label=tab)\n".repeat(20);
         let rendered = format!(
-            "routes nav\n  home \"/\" render=build\n\ncomponent App\n  state tab = \"home\"\n  view\n    column\n      if tab == \"home\"\n        column\n{panels}\ncomponent Panel\n  view\n    column\n      text \"A\"\n      text \"B\"\n      text \"C\"\n      text \"D\"\n      text \"E\"\n"
+            "routes nav\n  home \"/\" render=build\n\ncomponent App\n  state tab = \"home\"\n  view\n    column\n      if tab == \"home\"\n        column\n{panels}\ncomponent Panel\n  props\n    label: string\n  view\n    column\n      text label\n      text \"B\"\n      text \"C\"\n      text \"D\"\n      text \"E\"\n"
         );
         let out = emit(&plan(&rendered), false, false).expect("emit rendered");
         assert!(
             out.js.contains("sl("),
             "rendered heavy grid should emit sl()"
+        );
+
+        let static_panels = "          StaticPanel()\n".repeat(20);
+        let static_rendered = format!(
+            "routes nav\n  home \"/\" render=build\n\ncomponent App\n  state tab = \"home\"\n  view\n    column\n      if tab == \"home\"\n        column\n{static_panels}\ncomponent StaticPanel\n  view\n    column\n      text \"A\"\n      text \"B\"\n      text \"C\"\n      text \"D\"\n      text \"E\"\n"
+        );
+        let static_out = emit(&plan(&static_rendered), false, false).expect("emit static rendered");
+        assert!(
+            static_out.js.contains("st(") && !static_out.js.contains("sl("),
+            "purely static heavy grid should collapse into O(1) st() without sl()"
         );
 
         let client_only = rendered.replace("render=build", "render=client");
