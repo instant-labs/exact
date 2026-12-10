@@ -356,7 +356,8 @@ function collectExits(routes, ranges, tabAttrs) {
  * milliseconds without a unit (`300 0 ease`), or with one as authored, its
  * words in any ASCII case (motion/src/word.rs). */
 export function curve(el) {
-  const text = el?.style.getPropertyValue('--exact-layout-transition').trim().replace(/[A-Z]+/g, c => c.toLowerCase());
+  const raw = Link.ownStyle?.(el, '--exact-layout-transition') ?? el?.style.getPropertyValue('--exact-layout-transition') ?? '';
+  const text = raw.trim().replace(/[A-Z]+/g, c => c.toLowerCase());
   if (!text || text === 'none') return null;
   const decl = text.split(/,(?![^(]*\))/).pop().trim(); // the last declaration; an easing's commas are inside it
   const times = [];
@@ -374,7 +375,7 @@ function ident() { return `exact-se-${++serial}`; }
 const PARTS = { new: '--exact-view-transition-new', old: '--exact-view-transition-old' };
 /** A route's entrance or exit (LLP 1013.001 D1): its `animation` as CSS, `none` (the author's cut), or '' when it
  * declares none. */
-const part = (route, which) => route.style.getPropertyValue(PARTS[which]).trim();
+const part = (route, which) => (Link.ownStyle?.(route, PARTS[which]) ?? route.style.getPropertyValue(PARTS[which]) ?? '').trim();
 const plays = css => css !== '' && css !== 'none';
 
 /** The eligible route changes between two `shownStacks` (LLP 1013.001 D2): at each root, one route pushed onto the

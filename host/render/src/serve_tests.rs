@@ -634,7 +634,8 @@ component App
     // #2542: data-exact-media present, base style collapsed to .c1 (not overridden inline by max-width: 768px),
     // and both @media rules retained by page-style selection.
     assert!(html.contains("data-exact-media=\"1\""), "{html}");
-    assert!(html.contains("class=\"c1\""), "{html}");
+    assert!(html.contains("class=\"c1 xd"), "{html}");
+    assert!(!html.contains(" style=\""), "{html}");
     // The node table's class and marks are on the node's element, a development build's plan node too.
     assert!(html.contains(" data-exact-f=\"4096\""), "{html}");
     assert!(
@@ -700,7 +701,7 @@ component App
         "{html}"
     );
     assert!(
-        html.contains("mask-image:url(&quot;./assets/badge-bbbb2222.png?v=1#top&quot;)"),
+        html.contains("mask-image:url(\"./assets/badge-bbbb2222.png?v=1#top\")"),
         "{html}"
     );
     assert!(

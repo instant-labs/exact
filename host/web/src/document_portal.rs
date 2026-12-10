@@ -137,8 +137,7 @@ impl<S: Source> Walk<'_, '_, S> {
         // Off the page, as a hidden route is: a page scroller in it is not
         // the document's.
         self.hidden += 1;
-        self.out
-            .push_str("<div data-exact-portals inert style=\"display:none\">");
+        self.out.push_str("<div data-exact-portals inert>");
         let written = (hidden.into_iter())
             .try_for_each(|mover| self.moved(mover, None, symbol_style, None, false));
         self.out.push_str("</div>");

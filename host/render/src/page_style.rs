@@ -39,8 +39,10 @@ pub(crate) fn tokens(html: &str) -> HashSet<String> {
         if name_end == i || !b[i].is_ascii_alphabetic() {
             continue;
         }
-        out.insert(format!("t:{}", html[i..name_end].to_ascii_lowercase()));
+        let tag = html[i..name_end].to_ascii_lowercase();
+        out.insert(format!("t:{tag}"));
         i = name_end;
+        let mut is_dyn_style = false;
         // Its attributes, to the `>` outside a quoted value.
         while i < b.len() && b[i] != b'>' {
             while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b'/') {
@@ -89,7 +91,19 @@ pub(crate) fn tokens(html: &str) -> HashSet<String> {
             if attr == "style" {
                 out.extend(vars(value).map(|v| format!("v:{v}")));
             }
+            if tag == "style" && attr == "data-exact-dyn" {
+                is_dyn_style = true;
+            }
             out.insert(format!("a:{attr}"));
+        }
+        if is_dyn_style && i < b.len() {
+            let body_start = i + 1;
+            let body_end = html[body_start..]
+                .find("</style")
+                .or_else(|| html[body_start..].to_ascii_lowercase().find("</style"))
+                .map_or(html.len(), |off| body_start + off);
+            out.extend(vars(&html[body_start..body_end]).map(|v| format!("v:{v}")));
+            i = body_end;
         }
     }
     out
@@ -229,6 +243,15 @@ mod tests {
         );
         assert_eq!(
             select(&rules, &tokens(r#"<p style="margin:var(--d)">x</p>"#)),
+            ":root{--a:red;--b:var(--a);--d:green}p{color:var(--b)}"
+        );
+        assert_eq!(
+            select(
+                &rules,
+                &tokens(
+                    r#"<p class="xd1">x</p><style data-exact-dyn>#exact-root#exact-root .xd1{margin:var(--d);}</style>"#
+                )
+            ),
             ":root{--a:red;--b:var(--a);--d:green}p{color:var(--b)}"
         );
         assert_eq!(select(&rules, &tokens(r#"<b class="c9">"#)), ".c9{x:1}");

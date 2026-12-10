@@ -55,6 +55,8 @@ try {
       // rendered at the path it is served from, where its runtime adopts it (LLP 1048.000 D6)
       const rendered = (await renderer(dir)(`/${i}/index.html`)).html;
       const rust = readFileSync(resolve(dir, 'rust.html'), 'utf8');
+      const rustHeldPath = resolve(dir, 'rust-held.html');
+      const rustHeld = existsSync(rustHeldPath) ? readFileSync(rustHeldPath, 'utf8') : '';
       const page = await browser.newPage();
       const steps = JSON.parse(readFileSync(resolve(dir, 'steps.json')));
       const probesPath = resolve(dir, 'probes.json');
@@ -123,7 +125,8 @@ try {
         }
         return result;
       };
-      const expected = await check(withoutScripts(shell).replace('<div id="exact-root"></div>', `<div id="exact-root">${rust}</div>`));
+      const rustShell = withoutScripts(shell).replace('</head>', `${rustHeld}</head>`);
+      const expected = await check(rustShell.replace('<div id="exact-root"></div>', `<div id="exact-root">${rust}</div>`));
       assert.deepEqual(await check(withoutScripts(rendered)), expected, 'JS server before adoption');
       assert.deepEqual(await check(shell, 'client'), expected, 'fresh JS client');
       await driveSteps();
@@ -132,7 +135,10 @@ try {
       const adopted = rendered.replace(/<script>[^]*?<\/script>/, '') + '<script src="./app.js"></script>';
       assert.deepEqual(await check(adopted, 'adopt'), expected, 'adopted JS document');
       if (probes) await driveSteps();
-      const fromRust = adopted.replace(/<div id="exact-root">[^]*?<\/div>(?=<script type="application\/vnd.exact.checkpoint")/, `<div id="exact-root">${rust}</div>`);
+      const fromRust = adopted
+        .replace(/<style data-exact-dyn>[^]*?<\/style>/g, '')
+        .replace('</head>', `${rustHeld}</head>`)
+        .replace(/<div id="exact-root">[^]*?<\/div>(?=<script type="application\/vnd.exact.checkpoint")/, `<div id="exact-root">${rust}</div>`);
       assert.notEqual(fromRust, adopted, 'Rust document substituted');
       assert.deepEqual(await check(fromRust, 'adopt'), expected, 'adopted Rust document');
       if (probes) await driveSteps();

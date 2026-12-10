@@ -209,9 +209,11 @@ export function tokens(html) {
   for (let i = html.indexOf('<'); i >= 0; i = html.indexOf('<', i + 1)) {
     const tag = /^<([a-zA-Z][-\w]*)/.exec(html.slice(i, i + 64));
     if (!tag) continue;
-    out.add(`t:${tag[1].toLowerCase()}`);
+    const tagName = tag[1].toLowerCase();
+    out.add(`t:${tagName}`);
     // Its attributes, to the `>` outside a quoted value.
     i += tag[0].length;
+    let isDynStyle = false;
     while (i < html.length && html[i] !== '>') {
       const name = /^[\s\/]*([^\s"'=<>\/]+)/.exec(html.slice(i, i + 256));
       if (!name) { i++; continue; }
@@ -229,6 +231,14 @@ export function tokens(html) {
       if (attr === 'class') for (const c of value.split(/\s+/).filter(Boolean)) out.add(`c:${c}`);
       if (attr === 'id') out.add(`i:${value}`);
       if (attr === 'style') for (const v of value.matchAll(VAR)) out.add(`v:${v[1]}`);
+      if (tagName === 'style' && attr === 'data-exact-dyn') isDynStyle = true;
+    }
+    if (isDynStyle && i < html.length) {
+      const bodyStart = i + 1;
+      const close = html.slice(bodyStart).search(/<\/style\b/i);
+      const bodyEnd = close < 0 ? html.length : bodyStart + close;
+      for (const v of html.slice(bodyStart, bodyEnd).matchAll(VAR)) out.add(`v:${v[1]}`);
+      i = bodyEnd - 1;
     }
   }
   return out;

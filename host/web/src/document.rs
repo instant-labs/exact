@@ -57,6 +57,9 @@ mod page;
 use crate::css;
 #[path = "document_before.rs"]
 mod before;
+#[path = "document_styles.rs"]
+mod styles;
+use styles::{write_open_attrs, PageStyles};
 #[path = "document_portal.rs"]
 mod portal;
 use before::{first_prop, Before};
@@ -527,6 +530,7 @@ fn write<S: Source>(
         prioritize_image: writing.prioritize_image,
         image_priority_at: None,
         css: std::collections::HashMap::new(),
+        page_styles: PageStyles::default(),
         style: writing.style,
         tables: writing.tables,
         anchors: writing.anchors,
@@ -543,7 +547,12 @@ fn write<S: Source>(
         debug_assert!(!placed, "view {root}: a root is placed");
         walk.element(*root, None, symbol_style, false, None, false)?;
     }
-    let held = walk.holder(symbol_style)?;
+    let mut held = walk.holder(symbol_style)?;
+    if !walk.page_styles.is_empty() {
+        held.push_str("<style data-exact-dyn>");
+        held.push_str(&walk.page_styles.css());
+        held.push_str("</style>");
+    }
     let rest = walk.out[walk.sent..].to_string();
     Ok((
         walk.out,
@@ -702,6 +711,8 @@ struct Walk<'r, 'w, S: Source> {
     /// A shared style's CSS, by the style's address: the nodes of a
     /// repeated template share one style, and its CSS is computed once.
     css: std::collections::HashMap<usize, String>,
+    /// Residual per-element SSR declarations interned into `.xdN` classes.
+    page_styles: PageStyles,
     /// [`Writing::style`].
     style: Option<StyleRewrite<'w>>,
     /// [`Writing::tables`].
@@ -941,7 +952,6 @@ impl<S: Source> Walk<'_, '_, S> {
                 "markupPieces" => markup = Some(value.clone()),
                 "data-action" => {
                     attrs.push((name.clone(), Some(value.clone())));
-                    style.push_str("touch-action:none;");
                 }
                 // `writeValue`: an input's value and a button's (a reflected
                 // attribute) are the element's; a textarea's is its text.
@@ -1043,7 +1053,6 @@ impl<S: Source> Walk<'_, '_, S> {
         // selected one is inert.
         if let Some(route) = self.routes.get(&id).copied() {
             if route.hidden {
-                style.push_str("visibility:hidden;");
                 attrs.push(("data-exact-route-hidden".into(), None));
             }
             if route.inert && !attrs.iter().any(|(n, _)| n == "inert") {
@@ -1190,14 +1199,7 @@ impl<S: Source> Walk<'_, '_, S> {
             return Ok(());
         }
         if tag == "canvas" {
-            self.open(
-                id,
-                "canvas",
-                &[
-                    ("data-surface".into(), None),
-                    ("style".into(), Some(SURFACE_STYLE.into())),
-                ],
-            )?;
+            self.open(id, "canvas", &[("data-surface".into(), None)])?;
             self.out.push_str("</canvas>");
         }
         if let (Some(json), true) = (&markup, children.is_empty()) {
@@ -1240,7 +1242,7 @@ impl<S: Source> Walk<'_, '_, S> {
             };
             if let Some((role, marker)) = item {
                 self.out.push_str(&format!(
-                    "<div role=\"{role}\" data-exact-list-item{marker} style=\"display:contents\">"
+                    "<div role=\"{role}\" data-exact-list-item{marker}>"
                 ));
             }
             // A list's child is never placed (LLP 1013.002 D3); its
@@ -1315,31 +1317,14 @@ impl<S: Source> Walk<'_, '_, S> {
                 self.image_priority_at = Some(self.out.len());
             }
         }
-        let runtime = self.style;
-        let class = attrs.iter().find(|(n, _)| n == "class");
-        let class = class.and_then(|(_, value)| value.as_deref());
-        for (name, value) in attrs {
-            // The runtime's form (`page::for_runtime`): a link keeps an
-            // empty `data-view`, no other element one; a style goes without
-            // what the element's class carries.
-            if let Some(rewrite) = runtime {
-                match (name.as_str(), value) {
-                    ("data-view", _) if element == "a" => {
-                        self.out.push_str(" data-view");
-                        continue;
-                    }
-                    ("data-view", _) => continue,
-                    ("style", Some(css)) if rewrite(class, css, &mut self.out) => continue,
-                    _ => {}
-                }
-            }
-            attribute(&mut self.out, name, value.as_deref().unwrap_or_default()).map_err(
-                |reason| DocumentError {
-                    view: id,
-                    reason: format!("attribute `{name}`: {reason}"),
-                },
-            )?;
-        }
+        write_open_attrs(
+            &mut self.out,
+            &mut self.page_styles,
+            self.style,
+            id,
+            element,
+            attrs,
+        )?;
         self.out.push('>');
         Ok(())
     }
@@ -1362,12 +1347,13 @@ impl<S: Source> Walk<'_, '_, S> {
                 return Err(refuse("a Markdown link inside a link".into()));
             }
             let hang = piece.flags & 32 != 0;
-            let style = piece.style(hang);
+            let style = piece.style();
             let element = if link { "a" } else { "span" };
             let mut attrs = Vec::new();
             if let Some(kind) = &piece.atom {
                 attrs.push(("data-exact-atom".to_owned(), Some(kind.clone())));
             }
+            piece.attrs(hang, &mut attrs);
             if !style.is_empty() {
                 attrs.push(("style".to_owned(), Some(style)));
             }
@@ -1439,20 +1425,27 @@ impl<S: Source> Walk<'_, '_, S> {
             self.out.push_str("</span>");
         }
         if indent != "0" {
-            let mut css = format!("display:block;padding-left:{indent}px;");
-            if hang {
-                css.push_str("text-indent:-40px;");
-            }
-            self.open(id, "span", &[("style".to_owned(), Some(css))])?;
+            let mark = if hang {
+                "data-exact-mk-p-hang"
+            } else {
+                "data-exact-mk-p"
+            };
+            self.open(
+                id,
+                "span",
+                &[
+                    (mark.to_owned(), None),
+                    (
+                        "style".to_owned(),
+                        Some(format!("padding-left:{indent}px;")),
+                    ),
+                ],
+            )?;
             *block = true;
         }
         Ok(())
     }
 }
-
-/// The style of the surface element `glue.js` puts first in a canvas's `div`.
-const SURFACE_STYLE: &str =
-    "position:absolute;inset:0;width:100%;height:100%;display:block;z-index:-1";
 
 /// An option without `value` uses its text (LLP 1069.001 D2).
 fn option_label(src: &impl Source, id: ViewId) -> String {

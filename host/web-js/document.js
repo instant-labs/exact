@@ -223,10 +223,7 @@ export function markRoutes(root) {
     const at = stacks.findIndex(routes => routes.some(r => r.getAttribute("navigationKey") === key));
     if (at < 0) continue;
     const mark = (e, hidden, inert) => {
-      if (hidden) {
-        e.style.setProperty("visibility", "hidden");
-        e.setAttribute("data-exact-route-hidden", "");
-      }
+      if (hidden) e.setAttribute("data-exact-route-hidden", "");
       if (inert) e.setAttribute("inert", "");
     };
     panels.forEach((p, i) => mark(p, i !== at, i !== at));

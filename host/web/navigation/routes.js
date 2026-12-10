@@ -181,7 +181,7 @@ export const liveById = (id, root = document) => {
 const inactive = new WeakSet();
 const setRouteInactive = (route, off) => off ? inactive.add(route) : inactive.delete(route);
 const setHidden = (el, off) => {
-  el.style.visibility = off ? "hidden" : "";
+  if (el.style.visibility === "hidden") el.style.visibility = "";
   el.toggleAttribute("data-exact-route-hidden", off);
 };
 export function routeInactive(source) {
@@ -446,7 +446,7 @@ export function routeFlags(root) {
     }
     let v = seen.get(el);
     if (v === undefined) {
-      seen.set(el, v = Math.max(off.has(el) ? el.style.visibility === "hidden" ? 2 : 1 : 0, at(el.parentElement)));
+      seen.set(el, v = Math.max(off.has(el) ? (el.hasAttribute("data-exact-route-hidden") || el.style.visibility === "hidden") ? 2 : 1 : 0, at(el.parentElement)));
     }
     return v;
   };

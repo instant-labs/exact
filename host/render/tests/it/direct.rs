@@ -91,22 +91,27 @@ fn direct_documents_keep_text_row_presence_and_clears() {
     };
     let (kernel, direct) = (render(Projection::Kernel), render(Projection::Direct));
     same(&kernel, &direct, "text row presence");
+    assert!(
+        !direct.document.root.contains(" style=\""),
+        "{}",
+        direct.document.root
+    );
     for row in ["font-weight", "line-height"] {
         assert!(
             direct
                 .document
-                .root
+                .held
                 .contains(&format!("--exact-said-{row}: ;")),
             "{}",
-            direct.document.root
+            direct.document.held
         );
         assert!(
             direct
                 .document
-                .root
+                .held
                 .contains(&format!("--exact-said-{row}:inherit;")),
             "{}",
-            direct.document.root
+            direct.document.held
         );
     }
 }

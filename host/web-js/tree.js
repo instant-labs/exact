@@ -19,7 +19,7 @@ function applyStaticStyle(e, v, adopting = false) {
   s.cssText = v;
   for (let i = 0; i < s.length; i++) {
     const p = s[i], val = s.getPropertyValue(p);
-    if (!adopting || same(e.style.getPropertyValue(p)) !== same(val)) e.style.setProperty(p, val);
+    if (!adopting || same(ownStyle(e, p)) !== same(val)) e.style.setProperty(p, val);
   }
   s.cssText = '';
 }
@@ -104,7 +104,6 @@ export function cv(e) {
   }
   const s = document.createElement('canvas');
   s.dataset.surface = '';
-  s.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block;z-index:-1';
   if (DOCUMENTS && Adopt) e.insertBefore(s, at(e));
   else e.append(s);
 }
@@ -161,7 +160,7 @@ function scrubUnmarked(e, cls, attrs) {
       name === 'style' ||
       (staticNames ? staticNames.has(name) : attrs && Object.hasOwn(attrs, name)) ||
       bound?.has(name) ||
-      (name === 'class' && (cls !== 0 || e.$lowered)) ||
+      (name === 'class' && (cls !== 0 || e.$lowered || /\bxd\d+\b/.test(attr.value))) ||
       name.startsWith('data-exact-') ||
       name.startsWith('data-symbol-') ||
       name.startsWith('data-x-') ||
@@ -241,10 +240,19 @@ function adopt(p, tag, cls, attrs, ns) {
     attrs?.['data-exact-own-isolation'] === undefined &&
     !e.hasAttribute('data-exact-own-isolation') &&
     !e.hasAttribute('data-exact-policy') &&
-    e.style.isolation
-  )
-    e.style.removeProperty('isolation');
-  if (cls !== 0 && e.getAttribute('class') !== 'c' + cls) e.setAttribute('class', 'c' + cls);
+    ownStyle(e, 'isolation')
+  ) {
+    if (e.style.isolation) e.style.removeProperty('isolation');
+    else releaseDynClass(e, 'isolation');
+  }
+  if (cls !== 0) {
+    const cur = e.getAttribute('class') ?? '';
+    const base = cur.replace(/(?:^|\s+)xd\d+(?=\s|$)/g, '').trim();
+    if (base !== 'c' + cls) {
+      const xd = cur.match(/\bxd\d+\b/g);
+      e.setAttribute('class', xd ? 'c' + cls + ' ' + xd.join(' ') : 'c' + cls);
+    }
+  }
   if (attrs) {
     // The served page marks a role the menu projection wrote; this branch's own replaces it.
     if (MENU_ROLES && 'role' in attrs) authorRole(e);
@@ -1100,7 +1108,10 @@ export function S(e, prop, unit, f) {
 }
 let Scratch = null;
 const Normal = new Map(),
-  same = v => v.replace(/\btransparent\b/g, 'rgba(0, 0, 0, 0)');
+  same = v =>
+    v
+      .replace(/\btransparent\b/g, 'rgba(0, 0, 0, 0)')
+      .replace(/(-?\d+(?:\.\d+)?)ms\b/g, (_, n) => Number(n) / 1000 + 's');
 export function normal(prop, t) {
   const k = prop + '\0' + t;
   let v = Normal.get(k);
@@ -1129,6 +1140,73 @@ export const cssText = (prop, unit, v) => {
             : String(v);
   return t === 'auto' && (prop === 'max-width' || prop === 'max-height') ? 'none' : t;
 };
+let DynSheetEl = null, DynRules = null;
+export function dynRuleFor(e) {
+  const cls = e?.getAttribute?.('class');
+  if (!cls || !cls.includes('xd')) return null;
+  const match = /(?:^|\s)(xd\d+)(?=\s|$)/.exec(cls);
+  if (!match) return null;
+  const el = typeof document !== 'undefined' ? document.querySelector?.('style[data-exact-dyn]') : null;
+  if (!el) return null;
+  if (el !== DynSheetEl) {
+    DynSheetEl = el;
+    DynRules = new Map();
+    try {
+      for (const r of el.sheet?.cssRules ?? []) {
+        const m = /\.(xd\d+)\b/.exec(r.selectorText ?? '');
+        if (m && r.style) DynRules.set(m[1], r.style);
+      }
+    } catch {}
+  }
+  return DynRules?.get(match[1]) ?? null;
+}
+function hasProp(style, prop) {
+  if (!style) return false;
+  if (style.getPropertyValue(prop) !== '') return true;
+  for (let i = 0; i < style.length; i++) if (style[i] === prop) return true;
+  return false;
+}
+export function ownStyle(e, prop) {
+  if (!e?.style) return '';
+  return e.style.getPropertyValue(prop) || dynRuleFor(e)?.getPropertyValue(prop) || '';
+}
+export function releaseDynClass(e, skipProp) {
+  const cls = e?.getAttribute?.('class');
+  if (!cls || !cls.includes('xd')) return;
+  const rule = dynRuleFor(e);
+  if (rule) {
+    const prefix = skipProp ? skipProp + '-' : '';
+    for (let i = 0; i < rule.length; i++) {
+      const p = rule[i];
+      if (p !== skipProp && !(prefix && p.startsWith(prefix)) && !hasProp(e.style, p)) {
+        const val = rule.getPropertyValue(p);
+        e.style.setProperty(p, !val && p.startsWith('--') ? ' ' : val, rule.getPropertyPriority(p));
+      }
+    }
+  }
+  const next = cls.replace(/(?:^|\s+)xd\d+(?=\s|$)/g, '').trim();
+  if (next) e.setAttribute('class', next);
+  else e.removeAttribute('class');
+}
+function shows(e, prop, t) {
+  if (prop.startsWith('--')) {
+    const dyn = dynRuleFor(e);
+    const onEl = hasProp(e.style, prop);
+    if (t == null) return !onEl && !hasProp(dyn, prop);
+    const src = onEl ? e.style : hasProp(dyn, prop) ? dyn : null;
+    if (!src) return false;
+    const now = src.getPropertyValue(prop);
+    if (!t.trim()) return !now.trim();
+    if (prop === '--exact-tint') {
+      const a = normal('color', now.trim()), b = normal('color', t.trim());
+      if (a && b) return a === b;
+    }
+    return same(now.trim()) === same(normal(prop, t).trim());
+  }
+  const now = ownStyle(e, prop);
+  if (t == null) return !now;
+  return same(now) === (normal(prop, t) || 'unset') || same(now) === same(t);
+}
 export const GPU_PLACEMENT = true; // The build clears this for apps without a GPU module.
 export function css(e, prop, unit, v, rendered) {
   // The value this binding last wrote: the same again writes nothing (a write restyles and repaints the node, for every
@@ -1148,13 +1226,23 @@ export function css(e, prop, unit, v, rendered) {
   // `removeProperty('animation-play-state')` and clear a `paused` written by the shorthand.
   if (prop === 'animation')
     for (const p of ['animation-timeline', 'animation-range', 'animation-play-state']) last[p] = null;
-  // An adopted node's inline style is the renderer's: a value it already shows is not written again (a write
+  // An adopted node's style is the renderer's (inline or `.xdN`): a value it already shows is not written again (a write
   // restyles and repaints the node). (`transparent` is the color the renderer writes as rgba(0, 0, 0, 0).)
   const valid = t == null || prop.startsWith('--') || t === 'unset' || normal(prop, t);
   if (!valid) invalidStyle(e, prop, v);
-  if (rendered) {
-    const now = e.style.getPropertyValue(prop);
-    if (t == null ? !now : same(now) === (normal(prop, t) || 'unset')) return;
+  if (rendered && shows(e, prop, t)) return;
+  if (t == null) {
+    const dyn = dynRuleFor(e);
+    if (dyn) {
+      const prefix = prop + '-';
+      let hits = hasProp(dyn, prop);
+      if (!hits) {
+        for (let i = 0; i < dyn.length; i++) {
+          if (dyn[i].startsWith(prefix)) { hits = true; break; }
+        }
+      }
+      if (hits) releaseDynClass(e, prop);
+    }
   }
   if (prop in MOVES) moved(e, MOVES[prop]);
   const placement = GPU_PLACEMENT && e.exactPlaced && /^(position|transform|transform-origin|z-index|visibility|clip-path)$/.test(prop)
