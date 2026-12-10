@@ -54,3 +54,5 @@ import Contract.ExpandFrame
 import Contract.ExpandInstance
 import Contract.ExpandMap
 import Contract.BootSound
+import Contract.LazyAdoptFrame
+import Contract.LazyAdopt
