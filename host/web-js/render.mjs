@@ -316,6 +316,14 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
   const analyzed = read('.gen/page-style.json').toString('utf8');
   let rules;
   try { rules = JSON.parse(analyzed); } catch (error) { throw new Error(`.gen/page-style.json: ${error.message}`); }
+  let views = {};
+  try {
+    const rawViews = read('.gen/views.json').toString('utf8');
+    try { views = JSON.parse(rawViews); } catch (error) { throw new Error(`.gen/views.json: ${error.message}`); }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const viewPreloads = shown => (shown ?? []).filter(site => views[site]).map(site => `<link rel="modulepreload" href="./${views[site]}" fetchpriority="low">`).join('');
   const sheet = /<style>[\s\S]*?<\/style>\n?/;
   const rebase = head => generation ? withGenerationBase(head, generation, base) : head;
   const shellBase = generation ? baseHref(rebase(shell)) : initialBase;
@@ -634,6 +642,7 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
         const out = await raceDiag(ctx.__render(deadline, info.canSetStatus !== false));
         if (made.diagError()) throw made.diagError();
         out.failed = [...(out.failed ?? []), ...made.errors];
+        out.hero = (out.hero ?? '') + viewPreloads(out.views);
         const activate = info.activate === 'inferred' ? infer(out) : info.activate;
         const late = info.activate === 'inferred' && activate !== 'interaction' ? preloads : '';
         const wake = activate === 'interaction' && out.wake.length ? ` data-wake="${esc(JSON.stringify(out.wake), true)}"` : '';

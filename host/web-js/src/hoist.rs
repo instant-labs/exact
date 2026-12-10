@@ -26,6 +26,11 @@ use std::hash::{Hash, Hasher};
 pub const OPEN: char = '\u{1}';
 /// The byte after it.
 pub const CLOSE: char = '\u{2}';
+/// The byte after the `{` of a block that is a top of its own, as the view is: a deferred view's
+/// body (`lv`'s closure, document.js), which a production build moves into a module of its own
+/// (`defer-split.mjs`). A body inside it is lifted to its start, not out of it, and one that no
+/// other body inside it encloses stays (`top`).
+pub const TOP: char = '\u{3}';
 /// Bodies shorter than this stay in place: a function that keeps them reads
 /// a few KB of arms it may not run, which costs microseconds to compile.
 pub const MIN: usize = 4096;
@@ -35,6 +40,18 @@ const MAX_PARAMS: usize = 1000;
 
 pub fn mark(body: &str) -> String {
     format!("{OPEN}{body}{CLOSE}")
+}
+
+/// Mark an arrow's block body as a top of its own (`TOP`). Its lifted bodies go first, inside the
+/// block that encloses all of it when there is one, where they can name its shared mounts.
+pub fn top(body: &str) -> String {
+    match (body.strip_prefix('{'))
+        .and_then(|b| b.strip_suffix('}'))
+        .filter(|inner| encloses(inner))
+    {
+        Some(inner) => format!("{{{TOP}{inner}}}"),
+        None => format!("{TOP}{body}"),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -175,7 +192,7 @@ fn writes(before: &[u8], after: &[u8]) -> bool {
 /// when there is one.
 pub fn lift(view: &str, min: usize) -> Result<String, String> {
     if !view.contains(OPEN) {
-        return Ok(view.to_string());
+        return Ok(view.replace(TOP, ""));
     }
     // The root's shared mounts are in a block around the view: lifted
     // bodies go inside it, where they can name them.
@@ -466,6 +483,19 @@ struct Lifter<'a> {
     /// After a lifted arm's `CLOSE`, the `}` that ends its arrow is dropped.
     drop_brace: bool,
     lifted: Lifted,
+    /// Open blocks marked `TOP`, innermost last.
+    tops: Vec<Top>,
+}
+
+/// A block marked `TOP`, which the bodies inside it are lifted to the start of.
+struct Top {
+    /// Its scope: a body lifted to its start reads a name declared there or outside it as its closure did.
+    scope: usize,
+    /// How many arms enclose it: none of them is one a body inside it is lifted out of.
+    arms: usize,
+    /// Its start in the output, where its declarations go when it ends.
+    at: usize,
+    lifted: Lifted,
 }
 
 impl<'a> Lifter<'a> {
@@ -497,6 +527,7 @@ impl<'a> Lifter<'a> {
             copied: 0,
             drop_brace: false,
             lifted: Lifted::default(),
+            tops: Vec::new(),
         };
         l.push(Kind::Block, &[], None);
         l
@@ -510,7 +541,7 @@ impl<'a> Lifter<'a> {
         let mut first = Lifter::new(src, min, None);
         first.read()?;
         if first.unmodelled {
-            return Ok((String::new(), src.replace([OPEN, CLOSE], "")));
+            return Ok((String::new(), src.replace([OPEN, CLOSE, TOP], "")));
         }
         let mut second = Lifter::new(src, min, Some(first.known));
         second.read()?;
@@ -591,6 +622,46 @@ impl<'a> Lifter<'a> {
                 }
             }
         }
+        // A top's declarations go at its start once it ends; the names go on from its last.
+        if self
+            .tops
+            .last()
+            .is_some_and(|t| t.scope == self.scopes.len())
+        {
+            let top = self.tops.pop().unwrap();
+            self.lifted_mut().count = top.lifted.count;
+            if !self.collecting {
+                self.out.insert_str(top.at, &top.lifted.declarations);
+            }
+        }
+    }
+
+    /// Declarations of the innermost top.
+    fn lifted_mut(&mut self) -> &mut Lifted {
+        match self.tops.last_mut() {
+            Some(top) => &mut top.lifted,
+            None => &mut self.lifted,
+        }
+    }
+
+    /// A `TOP` after a block's `{`: the block is a top until it ends.
+    fn top_opens(&mut self, at: usize) -> Result<(), String> {
+        if at == 0 || self.src.as_bytes()[at - 1] != b'{' || self.braces.last() != Some(&true) {
+            return Err(format!("lift: a top at {at} is not a block's start"));
+        }
+        self.copy(at);
+        self.copied = at + 1;
+        let count = self.lifted_mut().count;
+        self.tops.push(Top {
+            scope: self.scopes.len() - 1,
+            arms: self.arms.len(),
+            at: self.out.len(),
+            lifted: Lifted {
+                count,
+                ..Lifted::default()
+            },
+        });
+        Ok(())
     }
 
     fn top(&self) -> &Scope<'a> {
@@ -678,6 +749,10 @@ impl<'a> Lifter<'a> {
                 self.close(at)?;
                 continue;
             }
+            if c == TOP as u8 {
+                self.top_opens(at)?;
+                continue;
+            }
             if self.drop_brace {
                 if c != b'}' {
                     return Err(format!("lift: an arm's body is not its arrow's at {at}"));
@@ -687,7 +762,7 @@ impl<'a> Lifter<'a> {
             }
             self.token(c, at);
         }
-        if !self.arms.is_empty() || self.scopes.len() != 1 {
+        if !self.arms.is_empty() || self.scopes.len() != 1 || !self.tops.is_empty() {
             return Err("lift: the view's arms or braces do not close".into());
         }
         Ok(())
@@ -953,11 +1028,18 @@ impl<'a> Lifter<'a> {
             .arms
             .pop()
             .ok_or("lift: an arm closes that never opened")?;
-        let stays = arm.fixed || arm.free.values().any(|f| f.1);
+        // Lifted to the start of its top, it reads what is declared there or outside it as its closure did.
+        let (top_scope, below) = self.tops.last().map_or((0, 0), |t| (t.scope, t.arms));
+        let inside = |(_, f): &(&String, &(usize, bool))| f.0 > top_scope;
+        let stays = arm.fixed || arm.free.iter().filter(inside).any(|(_, f)| f.1);
         let mut free: Vec<String> = if stays {
             Vec::new()
         } else {
-            arm.free.keys().cloned().collect()
+            arm.free
+                .iter()
+                .filter(inside)
+                .map(|(n, _)| n.clone())
+                .collect()
         };
         // What it reads from outside its encloser, the encloser reads too.
         if let Some(parent) = self.arms.last_mut() {
@@ -967,10 +1049,9 @@ impl<'a> Lifter<'a> {
                 }
             }
         }
-        // An arm no other arm encloses is in the mount's function, which
-        // runs once: it stays.
+        // An arm no other arm encloses (within its top) runs once per mount: it stays.
         if stays
-            || self.arms.is_empty()
+            || self.arms.len() <= below
             || self.out.len() - arm.start < self.min
             || arm.params.len() + free.len() > MAX_PARAMS
         {
@@ -980,7 +1061,7 @@ impl<'a> Lifter<'a> {
         let mut params = arm.params;
         params.extend(free.iter().cloned());
         let text = format!("=({})=>{{{}}};", params.join(","), &self.out[arm.start..]);
-        let name = format!("$h{}", self.lifted.name(&text));
+        let name = format!("$h{}", self.lifted_mut().name(&text));
         // The arrow's head, `(…)=>{`, becomes a call or the name itself.
         let head = self.out[arm.head..arm.start]
             .strip_suffix("=>{")

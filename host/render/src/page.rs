@@ -452,6 +452,8 @@ pub(crate) struct Js {
     /// carries its own rules after its head ([`body_open_js`]), and the head
     /// sent before the render carries none.
     rules: Option<Vec<crate::page_style::Rule>>,
+    /// The module of each `defer="shown"` body by plan node (`.gen/views.json`, [`Js::with_views`]).
+    views: std::collections::BTreeMap<u32, String>,
 }
 
 impl Js {
@@ -469,8 +471,27 @@ impl Js {
             fonts: shell.contains("as=\"font\""),
             sheet,
             rules: None,
+            views: Default::default(),
             at,
         })
+    }
+
+    /// With the build's deferred views (`.gen/views.json`, written by
+    /// `host/web-js/build.mjs`): each plan node's module file, or why the
+    /// file does not parse.
+    pub(crate) fn with_views(mut self, json: &str) -> Result<Js, String> {
+        let views = serde_json::from_str::<std::collections::BTreeMap<String, String>>(json)
+            .map_err(|e| e.to_string())?;
+        self.views = views
+            .into_iter()
+            .map(|(site, file)| {
+                let site = site
+                    .parse()
+                    .map_err(|_| format!("`{site}` is no plan node"))?;
+                Ok((site, file))
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(self)
     }
 
     /// With the build's analyzed sheet (`.gen/page-style.json`), or why it
@@ -761,6 +782,7 @@ pub(crate) fn body_after_boot_js(
         out.insert_str(at, dyn_tag);
     }
     preload_image(&mut out, shell, document.hero_image.as_ref());
+    preload_views(&mut out, shell, js, &document.shown_views);
     out.reserve(
         root.len() + held_body.len() + rendered.checkpoint.len() + shell.len() - js.at.root,
     );
@@ -780,6 +802,21 @@ pub(crate) fn body_after_boot_js(
         boot.map(|boot| boot.to(&document.controls)),
     ));
     out
+}
+
+/// Insert, before the root's opening tag, a preload of the module of each
+/// `defer="shown"` body present in the document ([`exact_web::document::Document::shown_views`]),
+/// at the runtime's priority on a rendered page.
+pub(crate) fn preload_views(open: &mut String, shell: &str, js: &Js, views: &[u32]) {
+    let mut links = String::new();
+    for file in views.iter().filter_map(|view| js.views.get(view)) {
+        links.push_str(&format!(
+            "<link rel=\"modulepreload\" href=\"./{file}\" fetchpriority=\"low\">"
+        ));
+    }
+    if !links.is_empty() {
+        open.insert_str(open.len() - root_open(shell).len(), &links);
+    }
 }
 
 /// Insert the hero's preload before the root's opening tag.

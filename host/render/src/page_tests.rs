@@ -69,6 +69,7 @@ fn a_streamed_page_marks_its_scroller_after_the_head() {
             keyframes: String::new(),
             scroll_document: true,
             hero_image: None,
+            shown_views: Vec::new(),
             controls: Vec::new(),
         },
         head: String::new(),
@@ -159,6 +160,7 @@ fn the_shells_places_are_outside_its_scripts() {
                 keyframes: String::new(),
                 scroll_document: false,
                 hero_image: None,
+                shown_views: Vec::new(),
                 controls: Vec::new(),
             },
             head: String::new(),
@@ -299,6 +301,7 @@ fn wasm_page_emits_exact_state_meta_only_for_persisted_slots() {
             keyframes: String::new(),
             scroll_document: false,
             hero_image: None,
+            shown_views: Vec::new(),
             controls: Vec::new(),
         },
         head: "<title>App</title><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">".into(),
@@ -364,6 +367,7 @@ fn only_a_page_that_does_not_wait_for_interaction_names_its_webmcp_tools_before_
             keyframes: String::new(),
             scroll_document: false,
             hero_image: None,
+            shown_views: Vec::new(),
             controls: Vec::new(),
         },
         head: "<title>App</title>".into(),
@@ -456,4 +460,30 @@ fn preloads_early_sends_webmcp_head_for_undeclared_route_offering_web_tools() {
     );
     assert!(head.contains(WEBMCP_META), "{head}");
     assert!(head.contains("modulepreload"), "{head}");
+}
+
+#[test]
+fn a_shown_deferred_body_preloads_its_module() {
+    let shell = "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<base href=\"/\">\n<title>App</title>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<link rel=\"modulepreload\" href=\"./app.js\">\n<div id=\"exact-root\"></div>\n<script type=\"module\" data-entry src=\"./app.js\"></script>\n";
+    let js = Js::of(shell)
+        .unwrap()
+        .with_views(r#"{"7":"view-e7-abc.js","9":"view-e9-def.js"}"#)
+        .unwrap();
+    let mut open = format!("<head></head>{}", root_open(shell));
+    preload_views(&mut open, shell, &js, &[7]);
+    assert_eq!(
+        open,
+        format!(
+            "<head></head><link rel=\"modulepreload\" href=\"./view-e7-abc.js\" fetchpriority=\"low\">{}",
+            root_open(shell)
+        )
+    );
+    for views in [&[][..], &[8]] {
+        let mut open = root_open(shell).to_string();
+        preload_views(&mut open, shell, &js, views);
+        assert_eq!(open, root_open(shell), "{views:?}");
+    }
+    for wrong in ["not json", r#"{"x":"view-e7-abc.js"}"#] {
+        assert!(Js::of(shell).unwrap().with_views(wrong).is_err(), "{wrong}");
+    }
 }

@@ -457,6 +457,7 @@ fn node_has_runtime_hook(plan: &Plan, n: exact_plan::NodesId) -> bool {
         if matches!(
             prop,
             exact_kernel::PropId::Portal
+                | exact_kernel::PropId::Defer
                 | exact_kernel::PropId::ScrollDocument
                 | exact_kernel::PropId::ScrollTop
                 | exact_kernel::PropId::ScrollLeft

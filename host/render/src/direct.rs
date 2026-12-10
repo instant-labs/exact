@@ -11,7 +11,9 @@
 //! digest, which is over the runtime's form of the root (the JavaScript
 //! runtime never reads it).
 
-use crate::page::{body_close_js, body_open_js, preload_image, runtime_style_of, Js, Sheet};
+use crate::page::{
+    body_close_js, body_open_js, preload_image, preload_views, runtime_style_of, Js, Sheet,
+};
 use crate::{activation, direct_for, encoded, retire, settle_at, Ids, Projection, Rendered};
 use exact_plan::{ActivatePolicy, PaintPolicy};
 use exact_runner::DataSource;
@@ -96,6 +98,7 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
             let (keyframes, scroll) = (document.keyframes.clone(), document.scroll_document);
             let mut lead = body_open_js(shell, js, &head, scroll, false, false, Sheet::Whole);
             preload_image(&mut lead, shell, document.hero_image.as_ref());
+            preload_views(&mut lead, shell, js, &document.shown_views);
             let open = crate::page::root_open(shell);
             let lead = lead.strip_suffix(open).unwrap_or(&lead);
             // The shell's root with its attributes (LLP 1096 D7), marked.
@@ -189,7 +192,7 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
     );
     // The head's fields, before any element: the tree's head, its first
     // root's viewport policies, and the `@keyframes` its elements name.
-    let (keyframes, scroll, hero_image) = before_root_with(&tree, plan, tables);
+    let (keyframes, scroll, hero_image, shown_views) = before_root_with(&tree, plan, tables);
     let runner = &page.runner;
     let first = |id| {
         tree.roots()
@@ -209,6 +212,7 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
         keyframes,
         scroll_document: scroll,
         hero_image,
+        shown_views,
         controls: Vec::new(),
     };
     let head = ahead
@@ -228,10 +232,12 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
     // The page as a cache keeps it: the settled head, no boot document.
     let mut open = body_open_js(shell, js, &head, scroll, late, false, Sheet::Whole);
     preload_image(&mut open, shell, ahead.hero_image.as_ref());
+    preload_views(&mut open, shell, js, &ahead.shown_views);
     match &boot {
         Some(boot) => {
             let mut more = boot.open(shell, js, &ahead, late);
             preload_image(&mut more, shell, ahead.hero_image.as_ref());
+            preload_views(&mut more, shell, js, &ahead.shown_views);
             hand(more.as_bytes());
         }
         None => hand(open.as_bytes()),
@@ -711,6 +717,67 @@ component Cards
             None,
         );
         assert!(result.contains("\"same\":true"), "{result}");
+    }
+
+    /// A streamed page's head preloads the module of each shown `defer="shown"` body,
+    /// matching a kernel-rendered page (`body_js`).
+    #[test]
+    fn a_streamed_page_preloads_its_shown_deferred_bodies_with_its_head() {
+        let plan = contract::compile(
+            r#"
+component Box
+  view
+    column
+      column defer="shown" testId="grid"
+        text "Tile"
+"#,
+        )
+        .unwrap();
+        let data = Cards::ready;
+        let kernel = crate::render_with(
+            &plan,
+            &data,
+            Default::default(),
+            "/",
+            &Site::default(),
+            Duration::from_secs(30),
+            crate::Ids::Any,
+            crate::Projection::Kernel,
+        )
+        .unwrap();
+        let [view] = kernel.document.shown_views[..] else {
+            panic!("{:?}", kernel.document.shown_views);
+        };
+        let js = Js::of(SHELL)
+            .unwrap()
+            .with_views(&format!(r#"{{"{view}":"view-e{view}-abc.js"}}"#))
+            .unwrap();
+        let preload = format!(
+            "<link rel=\"modulepreload\" href=\"./view-e{view}-abc.js\" fetchpriority=\"low\">{}",
+            crate::page::root_open(SHELL)
+        );
+        let mut sent = Vec::new();
+        render_js(
+            &exact_runner::Program::from(&plan),
+            &data,
+            Default::default(),
+            "/",
+            &Site::default(),
+            Duration::from_secs(30),
+            &Default::default(),
+            SHELL,
+            &js,
+            |_| false,
+            usize::MAX,
+            None,
+            None,
+            &mut |bytes| sent.push(String::from_utf8(bytes.to_vec()).unwrap()),
+        )
+        .unwrap()
+        .expect("a streamed page");
+        assert!(sent[0].ends_with(&preload), "{}", sent[0]);
+        let kernel = crate::page::body_js(SHELL, &js, &kernel, false, false, None);
+        assert_eq!(kernel.matches(&preload).count(), 1, "{kernel}");
     }
 
     #[test]

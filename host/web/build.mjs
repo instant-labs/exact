@@ -587,7 +587,7 @@ if (target !== '--wasm' && !game && !bakeOnly) {
     if (outDir) {
       const routes = JSON.parse(readFileSync(resolve(stage, 'routes.json'), 'utf8')).routes;
       const kept = [...routes.some((r) => r.render === 'request' || r.render === 'cached') ? ['server.js'] : [],
-        ...routes.some((r) => r.notfound || r.render !== 'client') ? ['page-style.json', 'nodes.json'] : [], 'csp.json']
+        ...routes.some((r) => r.notfound || r.render !== 'client') ? ['page-style.json', 'nodes.json', 'views.json'] : [], 'csp.json']
         .filter((name) => existsSync(resolve(stage, '.gen', name))).map((name) => [name, readFileSync(resolve(stage, '.gen', name))]);
       rmSync(resolve(stage, '.gen'), { recursive: true, force: true });
       if (kept.length) mkdirSync(resolve(stage, '.gen'));

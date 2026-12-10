@@ -993,6 +993,8 @@ pub(crate) fn props_of_with_protocol(
             | PropId::AppleAllowsMagnification
             | PropId::AppleInactiveSchedulingPolicy => continue,
             PropId::SemanticTag => continue,
+            // When a body is built is the runtime's to know, not the page's.
+            PropId::Defer => continue,
             PropId::Checked => "checked",
             // A radio's group (x2apps survey #2): the browser's own exclusivity and arrows.
             PropId::Name => "name",
