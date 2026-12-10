@@ -795,6 +795,8 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         // platform's checkmark (D3).
         "id" => AttrTarget::Prop(p("id")),
         "popover" => AttrTarget::Prop(p("popover")),
+        // A view's body built when it is first needed (defer.rs `check`).
+        "defer" => AttrTarget::Prop(p("defer")),
         "popovertarget" => AttrTarget::Prop(p("popovertarget")),
         "popovertargetaction" => AttrTarget::Prop(p("popovertargetaction")),
         "commandfor" => AttrTarget::Prop(p("commandfor")),

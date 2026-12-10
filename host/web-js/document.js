@@ -23,7 +23,10 @@ import { syncThemeColor } from "./theme-color.js";
 const THEME_COLOR = true;
 import { headTags } from "./head-tags.js";
 import { canonical } from "./route-pattern.js";
-import { scope, mounted, owner, onEnd, adopting, unadopted, end, stood, PrepareTasks, TASK_REGIONS, routeAt, launchLocation, say, After, Paint, useTraversal, pressFeedback, withTraversal } from "./rt.js";
+import { scope, mounted, owner, onEnd, adopting, unadopted, end, stood, PrepareTasks, TASK_REGIONS, routeAt, launchLocation, say, After, Paint, useTraversal, pressFeedback, withTraversal, commit, inflight, Before } from "./rt.js";
+import { adoptRow } from "./mount.js";
+import { clock } from "./clock.js";
+import { loadOnce } from "../web/load-once.js";
 
 /** The active head's fields by prop name (`headTitle` …): what a renderer
  * reads (render.mjs), and the agent's `state.head`. */
@@ -372,6 +375,262 @@ export function waitingDeferred(overrides, leaving) {
     }
   }
   return out;
+}
+/**
+ * A view's body built when it is first needed (`defer`, emit.rs): for `open` and `idle`, the page a server writes
+ * holds the element alone, so its first script and adoption hold none of the body; `build` makes the body in the scope
+ * in force here, and a production build moves it into a module of its own (`defer-split.mjs`), which `load` imports.
+ * `shown` writes the body on the server, preloads its module (`shownViews`, `preload_views`), and adopts it once both
+ * arrive, retrying failed module loads on online, backoff, and retry button clicks.
+ */
+const Deferred = new Map(), Due = [];
+let Intent = false, Idle = false, Holding = false;
+/** Once the page is idle, prefetch waiting bodies unless the reader requested reduced data or is offline. */
+function fetchAtIdle() {
+  if (Idle || clock.agent) return;
+  Idle = true;
+  (globalThis.requestIdleCallback ?? setTimeout)(() => {
+    Idle = false;
+    if (globalThis.navigator?.connection?.saveData || globalThis.navigator?.onLine === false) return;
+    for (const d of Deferred.values()) if (!d.gone) fetched(d);
+  });
+}
+/** The plan node of each body a render draws at once (`shown`), by its element, while it is on the page. */
+const Shown = new Map();
+/** The plan nodes of the bodies a render drew at once, once each, in the order drawn: its page fetches their modules
+ * with it (render.mjs, as host/render/src/page.rs `preload_views` does). */
+export const shownViews = () => [...new Set(Shown.values())];
+/** `node` is the body's plan node; `load`, which a production build adds (defer-split.mjs), imports its module. */
+export function lv(e, when, build, node, load) {
+  if (!Before.includes(openViews)) Before.push(openViews);
+  if (globalThis.__exactRender) {
+    if (when !== "shown") return;
+    Shown.set(e, node);
+    onEnd(() => Shown.delete(e));
+    return build();
+  }
+  const d = { e, when, build, load, up: owner(), mod: load ? null : {}, loading: null, failed: 0, fallback: null, opener: null, gone: false, adopt: false, held: null };
+  // A dialog's `showModal` waits for its body (popover.js).
+  e.$deferred = then => viewReady(e, then);
+  if (when === "shown" && d.mod) return build(d.mod);
+  Deferred.set(e, d);
+  onEnd(() => {
+    d.gone = true;
+    if (Deferred.get(e) === d) Deferred.delete(e);
+  });
+  if (when === "shown") {
+    d.adopt = adopting() && e.firstChild !== null;
+    showOnArrival(d);
+    return;
+  }
+  holdOpenings();
+  fetchAtIdle();
+  if (!Intent && !clock.agent) {
+    Intent = true;
+    const intent = ev => {
+      const invoker = ev.target?.closest?.("[popovertarget],[commandfor]");
+      const id = invoker && (invoker.getAttribute("popovertarget") ?? invoker.getAttribute("commandfor"));
+      const found = id && Deferred.get(document.getElementById(id));
+      if (found) fetched(found);
+    };
+    addEventListener("pointerdown", intent, true);
+    addEventListener("focusin", intent, true);
+  }
+  const open = e.matches?.(":popover-open, dialog[open]");
+  const now = clock.agent || when === "idle" || open;
+  if (!now) return;
+  // An element opened before the runtime ran shows its loading/failure fallback and replaces it on arrival.
+  if (open && !clock.agent && !d.mod) {
+    const show = () => Deferred.get(e) === d && !d.gone && (openEarly(d, null) || showOnArrival(d));
+    return void (adopting() ? queueMicrotask(show) : show());
+  }
+  const go = () => fetched(d).then(() => d.mod && Deferred.get(e) === d && due(d));
+  if (when === "idle" && !clock.agent) (globalThis.requestIdleCallback ?? setTimeout)(go);
+  else if (adopting()) queueMicrotask(go);
+  else if (d.mod) { Deferred.delete(e); scope(() => d.build(d.mod), d.up); }
+  else go();
+}
+/**
+ * Hold openings of deferred bodies whose module has not arrived in the window's capture phase, so listeners past the
+ * window hear only the opening that shows the body. Drop a held opening on Escape, outside press, another popover
+ * opening, or toggling invoker re-press as allowed by popover/dialog dismissal rules.
+ */
+function holdOpenings() {
+  if (Holding) return;
+  Holding = true;
+  addEventListener("beforetoggle", ev => {
+    if (ev.newState !== "open") return;
+    const e = ev.target, d = Deferred.get(e);
+    if (e.localName === "dialog" || autoPopover(e)) drop(o => o !== d && autoPopover(o.e));
+    if (!d || d.when === "shown") return;
+    if (d.mod) return due(d);
+    if (openEarly(d, ev.source ?? null)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const source = ev.source;
+    if (d.held && toggles(source)) return void (d.held = null);
+    hold(d, source, e.localName === "dialog"
+      ? () => e.isConnected && !e.open && e.showModal()
+      : () => e.isConnected && !e.matches(":popover-open") && e.showPopover(source ? { source } : undefined));
+  }, true);
+  addEventListener("keydown", ev => {
+    if (ev.key === "Escape") drop(o => (o.e.localName === "dialog" ? o.e.getAttribute("closedby") !== "none" : autoPopover(o.e)));
+  }, true);
+  addEventListener("pointerdown", ev => {
+    const outside = o => !o.e.contains(ev.target) && !o.held.source?.contains?.(ev.target);
+    drop(o => outside(o) && (o.e.localName === "dialog" ? o.e.getAttribute("closedby") === "any" : autoPopover(o.e)));
+  }, true);
+}
+const autoPopover = e => ["", "auto", "hint"].includes(e.getAttribute?.("popover")?.toLowerCase());
+function toggles(s) {
+  const command = s?.getAttribute?.("command");
+  if (command) return command.toLowerCase() === "toggle-popover";
+  return !!s?.hasAttribute?.("popovertarget") && !["show", "hide"].includes(s.getAttribute("popovertargetaction")?.toLowerCase());
+}
+function hold(d, source, resume) {
+  holdOpenings();
+  d.opener = source;
+  const held = (d.held = { source });
+  fetched(d).then(() => {
+    if (d.held !== held) return;
+    d.held = null;
+    if (d.gone) return;
+    if (d.mod) return (due(d), resume());
+    if (!d.e.hasAttribute?.("data-retry")) return;
+    failedLoad(d);
+    resume();
+    focusRetry(d);
+  });
+}
+/** Open at once with loading or failure fallback when declared on `d.e`; false if neither state is declared. */
+function openEarly(d, opener) {
+  if (d.fallback?.phase === "failed") {
+    d.opener = opener;
+    showOnArrival(d);
+    setTimeout(() => focusRetry(d));
+    return true;
+  }
+  if (!d.e.hasAttribute?.("data-loading")) return false;
+  d.opener = opener;
+  waitOpen(d);
+  return true;
+}
+function waitOpen(d) {
+  if (!d.fallback) {
+    const box = document.createElement("div"), p = document.createElement("p"), label = d.e.getAttribute("data-loading");
+    box.setAttribute("data-exact-loading-state", "");
+    p.setAttribute("role", "status");
+    box.append(p);
+    showFallback(d, { phase: "loading", box, retry: null });
+    (globalThis.requestAnimationFrame ?? setTimeout)(() => {
+      p.textContent = label;
+    });
+  }
+  showOnArrival(d);
+}
+const COMPOSITE = new Set(["menu", "menubar", "listbox", "tree", "treegrid", "grid", "tablist", "radiogroup"]);
+function showFallback(d, next) {
+  const { e } = d, was = d.fallback, role = was ? was.role : e.getAttribute?.("role");
+  was?.box.remove();
+  d.fallback = next && { ...next, role };
+  if (next) e.prepend(next.box);
+  if (!COMPOSITE.has(role) || !next === !was) return;
+  e.setAttribute("role", next ? "group" : role);
+}
+function focusRetry(d) {
+  const retry = d.fallback?.phase === "failed" ? d.fallback.retry : null;
+  if (retry && d.e.matches?.(":popover-open, dialog[open]") && focusIsOwn(d)) retry.focus?.({ preventScroll: true });
+}
+function focusIsOwn(d) {
+  const a = document.activeElement, id = d.e.id;
+  return !a || a === document.body || a === document.documentElement || a === d.opener || !!d.e.contains?.(a)
+    || (!!id && (a.getAttribute?.("popovertarget") === id || a.getAttribute?.("commandfor") === id));
+}
+const ITEMS = '[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="option"],a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]';
+function drop(which) {
+  for (const d of Deferred.values()) if (d.held && which(d)) d.held = null;
+}
+function showOnArrival(d) {
+  fetched(d).then(() => {
+    if (d.gone) return;
+    if (d.mod) return ((Retry.tries = 0), due(d));
+    failedLoad(d);
+  });
+}
+function failedLoad(d) {
+  unloaded(d);
+  Unloaded.add(d);
+  if (!Retry.online) {
+    Retry.online = true;
+    addEventListener("online", fetchUnloaded);
+  }
+  if (!Retry.timer && !clock.agent && Retry.tries < 6) Retry.timer = setTimeout(fetchUnloaded, 1000 * 2 ** Retry.tries++);
+}
+const Unloaded = new Set(), Retry = { tries: 0, timer: 0, online: false };
+function fetchUnloaded() {
+  clearTimeout(Retry.timer);
+  Retry.timer = 0;
+  const again = [...Unloaded];
+  Unloaded.clear();
+  for (const d of again) if (!d.gone) showOnArrival(d);
+}
+function unloaded(d) {
+  const { e } = d, label = e.getAttribute("data-retry");
+  e.setAttribute("data-exact-unloaded", "");
+  if (d.fallback?.phase === "failed") return;
+  if (label === null) {
+    if (d.fallback) showFallback(d, null);
+    if (e.matches?.(":popover-open, dialog[open]")) e.localName === "dialog" ? e.close() : e.hidePopover();
+    return;
+  }
+  const box = document.createElement("div"), note = e.getAttribute("data-retry-note");
+  box.setAttribute("data-exact-unloaded-state", "");
+  if (note) {
+    const p = document.createElement("p");
+    p.setAttribute("role", "alert");
+    p.textContent = note;
+    box.append(p);
+  }
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  button.addEventListener("click", () => ((Retry.tries = 0), fetchUnloaded()));
+  box.append(button);
+  showFallback(d, { phase: "failed", box, retry: button });
+  focusRetry(d);
+}
+const fetched = d =>
+  d.mod ? Promise.resolve() :
+  loadOnce(d, "loading", () => (inflight.n++, d.load(d.failed ? `?retry=${d.failed}` : "").then(m => { d.mod = m; }).finally(() => inflight.n--)),
+    err => { d.failed++; say(`a deferred view did not load: ${err?.message ?? err}`); });
+function due(d) {
+  if (Deferred.get(d.e) !== d) return;
+  Deferred.delete(d.e);
+  Due.push(d);
+  commit(() => {}, "building a deferred view");
+}
+function viewReady(e, then) {
+  const d = Deferred.get(e);
+  if (!d) return true;
+  if (d.mod) return (due(d), true);
+  if (openEarly(d, null)) return true;
+  hold(d, null, then);
+  return false;
+}
+function openViews() {
+  for (const d of Due.splice(0)) {
+    if (d.gone) continue;
+    const retry = d.fallback?.retry, handed = !!retry && document.activeElement === retry;
+    showFallback(d, null);
+    if (d.failed) d.e.removeAttribute("data-exact-unloaded");
+    const make = () => scope(() => d.build(d.mod), d.up);
+    if (!d.adopt) make();
+    else {
+      d.e.$n = undefined;
+      adoptRow(d.e, make);
+    }
+    if (handed) queueMicrotask(() => focusIsOwn(d) && d.e.querySelector?.(ITEMS)?.focus?.({ preventScroll: true }));
+  }
 }
 /** Whether `e` is a panel whose tab has never been selected: the agent's `unopened`. */
 export const unopened = e => Waiting.has(e);

@@ -35,6 +35,14 @@ pub(crate) fn js_site(dist: &Path, shell: &str) -> Result<(crate::page::Js, Node
     let js = crate::page::Js::of(shell)?
         .with_rules(&rules)
         .map_err(|e| named(&e))?;
+    let at = dist.join(".gen/views.json");
+    let js = match std::fs::read_to_string(&at) {
+        Ok(views) => js
+            .with_views(&views)
+            .map_err(|e| format!("{}: {e}", at.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => js,
+        Err(e) => return Err(format!("{}: {e}", at.display())),
+    };
     Ok((js, node_tables(dist)?))
 }
 

@@ -3,10 +3,11 @@
 //! a virtualized row's text.
 use super::*;
 
-/// `«` and `»` stand for the markers.
+/// `«` and `»` stand for the markers, and `¦` for a top's.
 fn marked(js: &str) -> String {
     js.replace('«', &OPEN.to_string())
         .replace('»', &CLOSE.to_string())
+        .replace('¦', &TOP.to_string())
 }
 
 fn lifted(js: &str) -> String {
@@ -353,4 +354,279 @@ fn a_virtualized_rows_text_reads_its_arms_side_by_side() {
         let depth = function_depth(&js, &format!("arm {k} row 0"));
         assert!(depth <= 3, "arm {k} is {depth} functions deep: {js}");
     }
+}
+
+// A deferred view's body (`lv`'s closure, which a production build moves into a module of its own)
+// is a top of its own: what is lifted inside it stays inside it.
+
+/// A body inside a top goes to the top's start, not the view's, and one that no arm inside the top
+/// encloses stays, though an arm outside encloses it.
+#[test]
+fn a_top_keeps_what_is_lifted_inside_it() {
+    assert_eq!(
+        lifted("g((p)=>{«lv(e1,\"open\",()=>{¦k((p)=>{«m((p)=>{«a(p);»});»});},1);»});"),
+        "g((p)=>{lv(e1,\"open\",()=>{const $h0=(p)=>{a(p);};k((p)=>{m($h0);});},1);});"
+    );
+}
+
+/// Lifted to the top's start, a body reads what is declared there or outside the top as its closure
+/// did, a mutable name too, and takes what is declared between as arguments.
+#[test]
+fn a_body_in_a_top_reads_what_is_outside_it_as_it_did() {
+    assert_eq!(
+        lifted(
+            "(q)=>{«let n=0;lv(e1,\"open\",()=>{¦const e2=h();f((p)=>{«const e3=h(p);\
+             g((p)=>{«t(p,n,q,e2,e3);»});»});},1);n=1;»}"
+        ),
+        "(q)=>{let n=0;lv(e1,\"open\",()=>{const $h0=(p,e3)=>{t(p,n,q,e2,e3);};const e2=h();\
+         f((p)=>{const e3=h(p);g((p)=>$h0(p,e3));});},1);n=1;}"
+    );
+}
+
+/// An arm around a top is lifted out of the view as before, the top's own declarations inside it,
+/// and takes what the bodies inside the top read from between it and the view's top.
+#[test]
+fn an_arm_around_a_top_takes_what_the_top_reads() {
+    assert_eq!(
+        lifted(
+            "f((p)=>{«const a=1;g((r)=>{«lv(e1,\"open\",()=>{¦k((p)=>{«m((p)=>{«t(a,r);»});»});},1);»});»});"
+        ),
+        "const $h1=(r,a,p)=>{lv(e1,\"open\",()=>{const $h0=(p)=>{t(a,r);};k((p)=>{m($h0);});},1);};\
+         f((p)=>{const a=1;g((r)=>$h1(r,a,p));});"
+    );
+}
+
+/// Two tops that lift the same text each declare it: neither reads the other's.
+#[test]
+fn each_top_declares_what_it_lifts() {
+    let body = "k((p)=>{«m((p)=>{«t();»});»});";
+    assert_eq!(
+        lifted(&format!(
+            "f((p)=>{{«lv(e1,\"open\",()=>{{¦{body}}},1);lv(e2,\"open\",()=>{{¦{body}}},2);»}});"
+        )),
+        "f((p)=>{lv(e1,\"open\",()=>{const $h0=(p)=>{t();};k((p)=>{m($h0);});},1);\
+         lv(e2,\"open\",()=>{const $h1=(p)=>{t();};k((p)=>{m($h1);});},2);});"
+    );
+    // Outside a top, the same text is one declaration.
+    assert_eq!(
+        lifted(&format!("f((p)=>{{«{body}{body}»}});")),
+        "const $h0=(p)=>{t();};const $h1=(p)=>{m($h0);};f((p)=>{k($h1);k($h1);});"
+    );
+}
+
+/// `top` marks a body's start, inside the block around all of it when there is one, where a lifted
+/// body can name the shared mounts declared in it.
+#[test]
+fn a_top_starts_inside_the_block_around_its_body() {
+    assert_eq!(
+        top("{const m0=1;f(m0);}"),
+        format!("{{{TOP}const m0=1;f(m0);}}")
+    );
+    assert_eq!(top("{a();}{b();}"), format!("{TOP}{{a();}}{{b();}}"));
+    assert_eq!(top("a();"), format!("{TOP}a();"));
+    let body = marked("{k((p)=>{«m((p)=>{«m1();»});»});const m1=()=>1;}");
+    assert_eq!(
+        lift(
+            &format!("f((p)=>{{{OPEN}lv(e1,\"open\",()=>{{{}}},1);{CLOSE}}});", top(&body)),
+            1
+        )
+        .unwrap(),
+        "f((p)=>{lv(e1,\"open\",()=>{{const $h0=(p)=>{m1();};k((p)=>{m($h0);});const m1=()=>1;}},1);});"
+    );
+}
+
+/// Lifted to a top's start, an arm reads the top's own `let` by reference, as its closure did.
+#[test]
+fn a_body_lifted_in_a_top_reads_the_tops_let_as_it_is_when_it_runs() {
+    let js = "const log=[],later=[];const lv=(e,w,b)=>b();const f=g=>g(0);\
+        lv(0,\"open\",()=>{¦let n=1;f((p)=>{«n=2;f((p)=>{«log.push(n);later.push(()=>n);»});\
+        n=3;f((p)=>{«log.push(n);later.push(()=>n);»});»});n=4;},1);\
+        console.log(JSON.stringify([log,later.map(g=>g())]));";
+    let out = lifted(js);
+    let at = out.find("const $h0=").unwrap_or_else(|| panic!("{out}"));
+    assert!(
+        out.find("lv(0").unwrap() < at && at < out.find("let n").unwrap(),
+        "{out}"
+    );
+    let run = |code: &str| {
+        let bun_bin = std::env::var_os("BUN").unwrap_or_else(|| "bun".into());
+        let bun = std::process::Command::new(bun_bin)
+            .env("BUN_RUNTIME_TRANSPILER_CACHE_PATH", "0")
+            .args(["-e", code])
+            .output()
+            .expect("bun");
+        assert!(
+            bun.status.success(),
+            "{code}\n{}",
+            String::from_utf8_lossy(&bun.stderr)
+        );
+        String::from_utf8(bun.stdout).unwrap().trim().to_string()
+    };
+    assert_eq!(
+        run(&marked(js).replace([OPEN, CLOSE, TOP], "")),
+        "[[2,3],[4,4]]"
+    );
+    assert_eq!(run(&out), "[[2,3],[4,4]]", "{out}");
+}
+
+/// A top inside a top: each declares what is lifted inside it.
+#[test]
+fn a_top_inside_a_top_keeps_its_own() {
+    assert_eq!(
+        lifted(
+            "lv(e1,\"open\",()=>{¦w((p)=>{«g((p)=>{«h((p)=>{«a();»});\
+             lv(e2,\"open\",()=>{¦k((p)=>{«m((p)=>{«b();»});»});},2);»});»});},1);"
+        ),
+        "lv(e1,\"open\",()=>{const $h0=(p)=>{a();};\
+         const $h2=(p)=>{h($h0);lv(e2,\"open\",()=>{const $h1=(p)=>{b();};k((p)=>{m($h1);});},2);};\
+         w((p)=>{g($h2);});},1);"
+    );
+}
+
+/// A view with a top and no marked body loses the top's marker; one where it starts no block is refused.
+#[test]
+fn a_top_is_a_blocks_start() {
+    let js = emitted(
+        "component App\n  view\n    column\n      button popovertarget=\"m\" \"open\"\n      column id=\"m\" popover=\"auto\" defer=\"open\"\n        text \"item\"\n",
+    );
+    assert!(js.contains(",\"open\",()=>{") && !js.contains(TOP), "{js}");
+    assert_eq!(
+        lifted("lv(e1,\"open\",()=>{¦a();},1);"),
+        "lv(e1,\"open\",()=>{a();},1);"
+    );
+    assert!(lift(&marked("f((p)=>{«g(¦1);»});"), 1).is_err());
+}
+
+/// The closure of each deferred body `lv(e<node>, when, () => {…}, <node>)` in emitted JavaScript.
+fn deferred_bodies(js: &str) -> Vec<(usize, usize)> {
+    js.match_indices("lv(e")
+        .filter_map(|(at, _)| {
+            let node: String = js[at + 4..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            let open = at + js[at..].find("()=>{")? + 5;
+            let (mut depth, mut l) = (0usize, Lexer::new(&js[open..]));
+            let close = loop {
+                match l.next_code()? {
+                    (b'{', _) => depth += 1,
+                    (b'}', i) if depth == 0 => break open + i,
+                    (b'}', _) => depth -= 1,
+                    _ => {}
+                }
+            };
+            assert!(js[close..].starts_with(&format!("}},{node});")), "{js}");
+            Some((open, close))
+        })
+        .collect()
+}
+
+/// A deferred body's arms of 4 KB or more stay in its closure, lifted to its start.
+#[test]
+fn a_deferred_bodys_large_arms_stay_in_its_closure() {
+    let source = format!(
+        "component App\n  state n = 0\n  state xs = [0, 1, 2]\n  view\n    column\n      column defer=\"shown\"\n        for x in xs key=x\n          column\n            if n > x\n              column\n{}      for x in xs key=x\n        column\n          if n > x\n            column\n{}",
+        page("                ", "deferred", 120),
+        page("              ", "eager", 120),
+    );
+    let js = emitted(&source);
+    let [(open, close)] = deferred_bodies(&js)[..] else {
+        panic!("{js}")
+    };
+    let inside = &js[open..close];
+    assert!(
+        inside.contains("deferred row 0") && inside.contains("const $h"),
+        "{js}"
+    );
+    assert!(
+        !js[..open].contains("deferred row") && !js[close..].contains("deferred row"),
+        "{js}"
+    );
+    assert!(js.find("eager row 0").unwrap() < open, "{js}");
+    assert_eq!(
+        function_depth(&js, "deferred row 0"),
+        function_depth(&js, "eager row 0") + 1,
+        "{js}"
+    );
+}
+
+/// A deferred node inside a shared mount keeps its large arms in its closure.
+#[test]
+fn a_deferred_body_in_a_shared_mount_keeps_its_arms() {
+    let source = format!(
+        "component App\n  state n = 0\n  state on = true\n  state xs = [0, 1, 2]\n  view\n    column\n      for x in xs key=x\n        column\n          if on\n            column\n              column defer=\"shown\"\n                for y in xs key=y\n                  column\n                    if n > x\n                      column\n                        text `held ${{x}}`\n{}{}",
+        page("                        ", "held", 120),
+        page("            ", "around", 120),
+    );
+    let js = emitted(&source);
+    let [(open, close)] = deferred_bodies(&js)[..] else {
+        panic!("{js}")
+    };
+    let inside = &js[open..close];
+    assert!(
+        inside.contains("held row 0") && inside.contains("const $h"),
+        "{js}"
+    );
+    assert!(
+        !js[..open].contains("held row") && !js[close..].contains("held row"),
+        "{js}"
+    );
+    let (around, view) = (
+        js.find("around row 0").unwrap(),
+        js.find("const e0=").unwrap(),
+    );
+    assert!(close < around && around < view, "{js}");
+}
+
+/// A deferred node inside a deferred node keeps each body's large arms in its own closure.
+#[test]
+fn a_deferred_body_inside_a_deferred_body_keeps_its_own_arms() {
+    let source = format!(
+        "component App\n  state n = 0\n  state xs = [0, 1, 2]\n  view\n    column\n      column defer=\"shown\"\n        for x in xs key=x\n          column\n            if n > x\n              column\n{}        column defer=\"shown\"\n          for y in xs key=y\n            column\n              if n > y\n                column\n{}",
+        page("                ", "outer", 120),
+        page("                  ", "inner", 120),
+    );
+    let js = emitted(&source);
+    let [(outer_open, outer_close), (inner_open, inner_close)] = deferred_bodies(&js)[..] else {
+        panic!("{js}")
+    };
+    assert!(outer_open < inner_open && inner_close < outer_close, "{js}");
+    let inner = &js[inner_open..inner_close];
+    assert!(
+        inner.contains("inner row 0") && inner.contains("const $h"),
+        "{js}"
+    );
+    let mut outer = js[outer_open..outer_close].to_string();
+    outer.replace_range(inner_open - outer_open..inner_close - outer_open, "");
+    assert!(
+        outer.contains("outer row 0") && outer.contains("const $h"),
+        "{js}"
+    );
+    assert!(!outer.contains("inner row"), "{js}");
+    assert!(
+        !js[..outer_open].contains(" row ") && !js[outer_close..].contains(" row "),
+        "{js}"
+    );
+}
+
+/// A shared mount used by two deferred bodies is written in each body so the app module holds none.
+#[test]
+fn a_shared_mount_two_deferred_bodies_use_is_in_each() {
+    let source = format!(
+        "component App\n  state xs = [0, 1, 2]\n  view\n    column\n      button popovertarget=\"a\" \"a\"\n      column id=\"a\" popover=\"auto\" defer=\"open\"\n        Tile()\n      button popovertarget=\"b\" \"b\"\n      column id=\"b\" popover=\"auto\" defer=\"open\"\n        Tile()\ncomponent Tile\n  state n = 0\n  view\n    column\n      for x in [0, 1, 2] key=x\n        column\n          if n > x\n            column\n{}",
+        page("              ", "tile", 120),
+    );
+    let js = emitted(&source);
+    let bodies = deferred_bodies(&js);
+    assert_eq!(bodies.len(), 2, "{js}");
+    let mut outside = js.clone();
+    for &(open, close) in bodies.iter().rev() {
+        let inside = &js[open..close];
+        assert!(
+            inside.contains("tile row 0") && inside.contains("const $h"),
+            "{js}"
+        );
+        outside.replace_range(open..close, "");
+    }
+    assert!(!outside.contains("tile row"), "{js}");
 }

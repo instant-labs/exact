@@ -23,6 +23,7 @@ thread_local! {
 pub(crate) struct KernelSource<'k> {
     pub(crate) kernel: &'k exact_kernel::Kernel,
     pub(crate) row_themed: &'k dyn Fn(ViewId, StyleId) -> bool,
+    pub(crate) site: &'k dyn Fn(ViewId) -> Option<exact_plan::NodesId>,
     pub(crate) bare: bool,
 }
 
@@ -92,6 +93,9 @@ impl Source for KernelSource<'_> {
     fn row_themed(&self, id: ViewId, style: StyleId) -> bool {
         (self.row_themed)(id, style)
     }
+    fn site(&self, id: ViewId) -> Option<exact_plan::NodesId> {
+        (self.site)(id)
+    }
 }
 
 impl Source for DocTree {
@@ -111,6 +115,9 @@ impl Source for DocTree {
         keep: &dyn Fn(ViewId) -> bool,
     ) -> Option<ViewId> {
         self.resolve_id_among_cached(from, id, keep)
+    }
+    fn site(&self, id: ViewId) -> Option<exact_plan::NodesId> {
+        self.node(id).and_then(|n| n.site)
     }
     fn row_themed(&self, id: ViewId, style: StyleId) -> bool {
         DocTree::row_themed(self, id, style)
@@ -712,6 +719,7 @@ mod tests {
             let src = KernelSource {
                 kernel: &k,
                 row_themed: &themed,
+                site: &|_| None,
                 bare: false,
             };
             for i in 0..n {

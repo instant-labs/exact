@@ -2618,6 +2618,81 @@ that paint their own (`contract vocab button`). This adds no tag or new
 expression grammar. Platform looks and stand-ins are documented in
 LLP 1069.011.
 
+### A body built when it is first needed: `defer`
+
+`defer="open"` on a `dialog` or on a node with a literal `popover` builds the
+node's children the first time it opens, and `defer="idle"` once the page is
+idle; anything else, a bound value or another node, is `lower-defer`. The
+element itself is drawn as before, with its id, role and attributes, so its
+invoker, its `toggle=` action and its placement work unchanged.
+
+- The page a server writes holds the element without its children, and the
+  runtime adopts it with nothing inside to match. A body that must be readable
+  with no script, or by a crawler, is no body to defer.
+- The web's production build moves each such body into a module of its own
+  beside the app's (`host/web-js/defer-split.mjs`), which the head never
+  preloads: the app's first script holds only a loader. What only the body
+  uses moves with it: an action only its presses run, and a helper or a
+  constant table nothing else reads. A table is still made once; an action
+  is made each time the body is built, where it was made once a page. The
+  module is fetched once the page is idle after the runtime starts, or when the
+  body's invoker (`popovertarget`, `commandfor`) is pressed or focused before
+  then; an opening that arrives before it is held until it has, then shown with
+  the same source (a dialog with `showModal()`), and a `showModal(id)` likewise.
+  The page hears only the opening that shows the body: the held one is stopped
+  at the window. What would have closed the element had it opened at once drops
+  a held opening: Escape, a press outside it and its invoker, another popover's
+  opening, or its toggling invoker pressed again, as the element's kind of
+  popover or dialog (`closedby`) allows. A module that fails to load is said in
+  the journal and the element stays closed. A development build keeps the body
+  in the app's module and builds it the same way.
+- What the element shows meanwhile is the view's to say, with strings on the
+  node, each optional. With `data-loading` (a label), an opening that arrives
+  before the module opens the element at once, showing a
+  `data-exact-loading-state` box of a `role="status"` paragraph, which says the
+  label once it is in the page, until the body takes its place; the element is
+  not marked `aria-busy`, under which a screen reader may hold the status back.
+  With `data-retry` (a button's label) and `data-retry-note`, a module that
+  fails shows the box `defer="shown"` shows (below), in the open element, and
+  is fetched again as a shown body is; a held opening opens on it, and a later
+  opening opens on it at once and fetches the module again. Its button takes
+  the focus while the focus is on nothing, on the element or in it, or on what
+  opened it, and a button that has the focus when the body arrives hands it to
+  the body's first item. With `data-loading` and no `data-retry`, a module that
+  fails closes the element, as a held opening's element stays shut, and its
+  next opening shows the loading box again. While either box shows, an element
+  whose role holds only its own kind of item (`menu`, `listbox` and the like)
+  is a `group`, labelled as it is, and has its role back with its body. An
+  element the reader opened before the runtime ran (a popover's invoker needs
+  no script) shows the same. With neither string, nothing changes. Under
+  `saveData`, or offline, no body is fetched once the page is idle, only on its
+  invoker or its opening. For example:
+
+  ```text
+  column id="menu" popover="auto" defer="open" data-loading=m_loading() data-retry=m_try_again() data-retry-note=m_something_went_wrong()
+  ```
+- The body is built in the scope its element was drawn in, so it reads the same
+  slots, derives and row as the rest of the view, in a commit of its own after
+  the tree update, before the paint. A body inside a row that has gone is not
+  built.
+- Hosts that build the whole tree (the runner, the agent, Apple's and Linux's)
+  build it at once, so tests and `querySelectorAll` see it as before.
+
+`defer="shown"`, on any node, keeps a body that is drawn at once out of the
+first script of the pages that do not show it, such as a mode's view in an app
+of several modes. A page a server writes holds the body, as it holds any other,
+and preloads its module (`<link rel="modulepreload">`, at the runtime's
+priority), and the runtime adopts it once both have arrived, building it afresh
+alone if it does not match. A body the runtime draws later is built when its
+module arrives. A module that fails to load is said in the journal and fetched
+again, at a URL of its own (`?retry=<n>`), whenever the browser is back online,
+after 1, 2, 4, 8, 16 and 32 seconds, and when the reader asks. Until it loads,
+the node is `data-exact-unloaded`, for the app's sheet; a node with
+`data-retry` (the label of a button) also holds, first, a
+`data-exact-unloaded-state` box of a `role="alert"` paragraph with its
+`data-retry-note` and a button that fetches it again at once, both gone
+when the body is built. An app with no deferred body carries none of this.
+
 ### Plain textarea decorations
 
 `decorations` colours ranges of a plain `textarea`'s text that the app computes, as a

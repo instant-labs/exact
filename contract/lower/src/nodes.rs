@@ -336,6 +336,7 @@ impl Lowerer<'_> {
             crate::anchor_inset::filter_element(expanded, class_len, parent_tag, &mut self.errors);
         let expanded = anchored.as_deref().unwrap_or(expanded);
         values::check_position_area(expanded)?;
+        crate::defer::check(tag, expanded)?;
         menus::check_invoker(tag, expanded)?;
         crate::tips::check(expanded, *span)?;
         crate::alert_parts::check_authored(expanded)?;

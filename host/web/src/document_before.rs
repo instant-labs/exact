@@ -53,6 +53,8 @@ pub(super) struct Before {
     pub bars: SortedSet<ViewId>,
     pub page: SortedSet<ViewId>,
     pub hero: Option<(ViewId, HeroImage)>,
+    /// [`super::Document::shown_views`].
+    pub shown_views: Vec<u32>,
     hero_seen: bool,
 }
 
@@ -76,6 +78,7 @@ impl Before {
                 false,
                 false,
                 exact_kernel::Visibility::Visible,
+                false,
                 &mut Vec::new(),
                 &mut live,
             );
@@ -88,7 +91,9 @@ impl Before {
 
     /// Each path from the roots to an element that is a page scroller on the
     /// page, not in a hidden route, as the walk will find them: found
-    /// before any opening tag streams, marking the routes as it goes.
+    /// before any opening tag streams, marking the routes and the shown
+    /// deferred bodies as it goes. `unwritten`: inside a body the walk leaves
+    /// out (`defer="open"` or `"idle"`).
     #[allow(clippy::too_many_arguments)]
     fn scan<S: Source>(
         &mut self,
@@ -100,6 +105,7 @@ impl Before {
         hidden: bool,
         covered: bool,
         mut visibility: exact_kernel::Visibility,
+        unwritten: bool,
         path: &mut Vec<ViewId>,
         live: &mut Vec<Vec<ViewId>>,
     ) {
@@ -162,12 +168,23 @@ impl Before {
                 }
             }
         }
+        let defer = node.props.str(PropId::Defer);
+        if !unwritten && defer == Some("shown") {
+            if let Some(site) = src
+                .site(id)
+                .filter(|site| !self.shown_views.contains(&site.0))
+            {
+                self.shown_views.push(site.0);
+            }
+        }
+        let unwritten = unwritten || defer.is_some_and(|when| when != "shown");
         let children = src.children(id);
         self.route_children(src, handlers, &node, &children);
         path.push(id);
         for child in children.iter().copied() {
             self.scan(
-                src, handlers, lazy, assets, child, hidden, covered, visibility, path, live,
+                src, handlers, lazy, assets, child, hidden, covered, visibility, unwritten, path,
+                live,
             );
         }
         path.pop();

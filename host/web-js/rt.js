@@ -42,8 +42,8 @@ function pageLocation() {
 export const launchLocation = pageLocation;
 export { fontFamily } from './font-family.js';
 export { cssNames, hasCssFunction } from './regions.js';
-import { Head, Tabs, unopened, tp, rc } from './document.js';
-export { Head, unopened, tp, rc };
+import { Head, Tabs, unopened, tp, rc, lv } from './document.js';
+export { Head, unopened, tp, rc, lv };
 export { canSetStatus, statusSubject, fitViewport, panelBuildsNow } from './document.js';
 export { navigationRoots, pageHistory, navigateTo, navigateRoot } from './document.js';
 export { locationOf, segmentOf } from './route-pattern.js';
