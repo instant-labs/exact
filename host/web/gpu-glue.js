@@ -93,9 +93,9 @@ function deliverPosts(name) {
   for (const json of queued) if (!gpu.gpu_input(entry.id, json)) console.error("exact gpu:", gpu.gpu_error());
   messages(entry); schedule();
 }
-const glueStyle = document.createElement("style");
-glueStyle.textContent = "[data-gpu-input]:focus{outline:none}" + placementStyle;
-document.head.append(glueStyle);
+const glueCss = "[data-gpu-input]:focus{outline:none}" + placementStyle;
+if (typeof CSSStyleSheet === "function" && "adoptedStyleSheets" in document) { const s = new CSSStyleSheet(); s.replaceSync(glueCss); document.adoptedStyleSheets = [...document.adoptedStyleSheets, s]; }
+else document.head.append(Object.assign(document.createElement("style"), { textContent: glueCss }));
 let loaded = false, loadMs, moduleGen = 0, booting = null, swapping = false, retryAfterSwap = false, initialBooting = false, loadFailedTransient = false;
 let glueModule, glueImportTries = 0; const onlineSlot = {};
 let recoveringDevice, recovering = false, recoveryTimer, recoveryFailures = 0;

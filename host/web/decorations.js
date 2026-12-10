@@ -78,8 +78,18 @@ export function install(textarea, log = () => {}) {
       CSS.highlights.set(name, new Highlight(textarea.createValueRange(span.start, span.end)));
       names.push(name); rules.push(`::highlight(${name}){${table[span.name]}}`);
     });
-    if (rules.length && !sheet) { sheet = document.createElement('style'); document.head.append(sheet); }
-    if (sheet) sheet.textContent = rules.join('\n');
+    if (rules.length && !sheet) {
+      if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in document) {
+        const s = new CSSStyleSheet();
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, s];
+        sheet = { set: css => s.replaceSync(css), remove: () => { document.adoptedStyleSheets = document.adoptedStyleSheets.filter(x => x !== s); } };
+      } else {
+        const el = document.createElement('style');
+        document.head.append(el);
+        sheet = { set: css => { el.textContent = css; }, remove: () => el.remove() };
+      }
+    }
+    if (sheet) sheet.set(rules.join('\n'));
   }
   function destroy() {
     if (gone) return;

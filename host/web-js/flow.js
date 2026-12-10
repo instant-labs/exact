@@ -24,7 +24,7 @@ export function classHeightOf(el, rules) {
   if (!rules.has(c)) {
     let h = '';
     const own = new Set(c.split(/\s+/).map(n => '.' + n)), walk = list => { for (const r of list ?? []) { if (r.style && own.has(r.selectorText?.replace(/^&\s*/, ''))) h = r.style.height || h; walk(r.cssRules); } };
-    for (const sheet of document.styleSheets) walk(sheet.cssRules);
+    for (const sheet of [...document.styleSheets, ...(document.adoptedStyleSheets ?? [])]) walk(sheet.cssRules);
     rules.set(c, h);
   }
   return rules.get(c);

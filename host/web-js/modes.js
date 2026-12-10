@@ -304,10 +304,19 @@ function design(frame) {
  * on, with nothing left to move. */
 function still(apply) {
   const root = document.documentElement;
-  if (!document.getElementById("x-scrub-still")) {
+  const scrubCss = "[data-x-scrub],[data-x-scrub] *,[data-x-scrub] *::before,[data-x-scrub] *::after{transition:none!important}";
+  const scrubSym = Symbol.for("exact.scrub-still");
+  if (typeof CSSStyleSheet === "function" && "adoptedStyleSheets" in document) {
+    if (!document[scrubSym]) {
+      const s = new CSSStyleSheet();
+      s.replaceSync(scrubCss);
+      document[scrubSym] = s;
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, s];
+    }
+  } else if (!document.getElementById("x-scrub-still")) {
     const sheet = document.createElement("style");
     sheet.setAttribute("id", "x-scrub-still");
-    sheet.textContent = "[data-x-scrub],[data-x-scrub] *,[data-x-scrub] *::before,[data-x-scrub] *::after{transition:none!important}";
+    sheet.textContent = scrubCss;
     document.head.append(sheet);
   }
   // Off through the drag (one style change of the whole page as it starts

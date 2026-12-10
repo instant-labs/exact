@@ -777,7 +777,10 @@ export function createInputHandlers(opts) {
   }
   // Paint looks snap; a scale look uses the author's transition and its transformed hit box. (A hold snaps through
   // them too, `stillThrough`.)
-  if ((STATE_LOOKS || AGENT_ADMITTED) && !document.getElementById("exact-snap")) document.head.append(Object.assign(document.createElement("style"), { id: "exact-snap", textContent: "[data-exact-snap]{transition:var(--exact-look-transition,none)!important}" }));
+  if (STATE_LOOKS || AGENT_ADMITTED) {
+    const snapCss = "[data-exact-snap]{transition:var(--exact-look-transition,none)!important}", snapSym = Symbol.for("exact.snap");
+    if (typeof CSSStyleSheet === "function" && "adoptedStyleSheets" in document) { if (!document[snapSym]) { const s = new CSSStyleSheet(); s.replaceSync(snapCss); document[snapSym] = s; document.adoptedStyleSheets = [...document.adoptedStyleSheets, s]; } } else if (!document.getElementById("exact-snap")) document.head.append(Object.assign(document.createElement("style"), { id: "exact-snap", textContent: snapCss }));
+  }
   // A JS-target look's states, by its attribute's value, from its rules; read again when a sheet comes or goes.
   const lookStates = new Map();
   if (STATE_LOOKS || AGENT_ADMITTED) new MutationObserver(() => lookStates.clear()).observe(document.head, { childList: true, subtree: true, characterData: true });
@@ -788,7 +791,7 @@ export function createInputHandlers(opts) {
     if (!lookStates.has(at)) {
       let text = "";
       const sel = `[data-exact-looks="${at}"]`, walk = (rules) => { for (const r of rules) { if (r.selectorText?.includes(sel)) text += r.cssText; if (r.cssRules) walk(r.cssRules); } };
-      for (const s of document.styleSheets) { try { walk(s.cssRules); } catch { /* another origin's */ } }
+      for (const s of [...document.styleSheets, ...(document.adoptedStyleSheets ?? [])]) { try { walk(s.cssRules); } catch { /* another origin's */ } }
       if (!text) return "";
       lookStates.set(at, text);
     }

@@ -6,6 +6,7 @@
 // That DOM work is once a site an arm, never an instance; after it the node's write is its class alone, cached.
 import { adopting, css, cssText, dynRuleFor, effect, normal, invalidStyle, GPU_PLACEMENT } from "./rt.js";
 
+const ARMS_SHEET = Symbol.for("exact.arms");
 let Arms = null;
 // What builds a rule's text besides the recipe: a host whose runtime changed (a reload under a kept document) starts the
 // sheet over, since the names cover only the recipe, its literals and its constants. The build stamps `RUNTIME` with a
@@ -14,20 +15,45 @@ let Arms = null;
 // generation is a host of its own.
 const RUNTIME = "exact-runtime-unstamped";
 const HOST = RUNTIME !== "exact-runtime-unstamped" ? RUNTIME : `unstamped ${Math.random()} ${Date.now()}`;
+/** Acquire the CSP-safe stylesheet for lowered arm rules (`CSSStyleSheet` via `document.adoptedStyleSheets`,
+ * falling back to `<style id="exact-arms">` only where Constructable Stylesheets are unavailable). */
+function armsSheet() {
+  if (Arms) return Arms;
+  if (typeof CSSStyleSheet === "function" && "adoptedStyleSheets" in document) {
+    let sheet = document[ARMS_SHEET];
+    if (!sheet) {
+      sheet = new CSSStyleSheet();
+      document[ARMS_SHEET] = sheet;
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    }
+    if (sheet.$host !== HOST) {
+      sheet.$host = HOST;
+      sheet.$built = new Map();
+      while (sheet.cssRules.length) sheet.deleteRule(0);
+    }
+    return (Arms = sheet);
+  }
+  let el = document.getElementById("exact-arms");
+  if (!el) { el = document.createElement("style"); el.id = "exact-arms"; document.head.append(el); }
+  const sheet = el.sheet;
+  if (el.$host !== HOST) {
+    el.$host = HOST;
+    el.$built = new Map();
+    while (sheet.cssRules.length) sheet.deleteRule(0);
+  }
+  sheet.$built = el.$built;
+  return (Arms = sheet);
+}
 /** The rule `name` (`xa<digest>-<arm>`), built once: the arms sheet keeps what it holds across module reloads of the
  * same host. A test page (`__exactArmsCheck`) also checks that a name already built stood for the same content. */
 function rule(name, recipe, b, e) {
-  if (!Arms) {
-    Arms = document.getElementById("exact-arms");
-    if (!Arms) { Arms = document.createElement("style"); Arms.id = "exact-arms"; document.head.append(Arms); }
-    if (Arms.$host !== HOST) { Arms.$host = HOST; Arms.$built = new Map(); while (Arms.sheet.cssRules.length) Arms.sheet.deleteRule(0); }
-  }
-  const built = Arms.$built, check = globalThis.__exactArmsCheck;
+  const sheet = armsSheet();
+  const built = sheet.$built, check = globalThis.__exactArmsCheck;
   if (built.has(name)) {
     if (check && built.get(name) !== `${recipe}\0${JSON.stringify(b)}`) throw new Error(`exact-arms: ${name} stands for other declarations`);
     return;
   }
-  const sheet = Arms.sheet, at = sheet.insertRule(`#exact-root#exact-root#exact-root{& .${name}{}}`, sheet.cssRules.length), st = sheet.cssRules[at].cssRules[0].style;
+  const at = sheet.insertRule(`#exact-root#exact-root#exact-root{& .${name}{}}`, sheet.cssRules.length), st = sheet.cssRules[at].cssRules[0].style;
   recipe((_, prop, unit, f) => {
     const v = f(), t = cssText(prop, unit, v);
     if (t == null) return st.removeProperty(prop);
