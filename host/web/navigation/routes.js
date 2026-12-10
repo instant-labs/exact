@@ -494,7 +494,40 @@ export const backControl = (nav, route = selectedRoute(nav), name = nav?.getAttr
   return own ?? named.find((control) => [null, nav].includes(control.closest("[navigationKey]"))) ?? null;
 };
 // LLP 1116.000 D4: Back belongs to the header shadow root; bar items proxy the authored controls.
-const BACK = `<style>button{all:unset;display:inline-flex;align-items:center;gap:6px;flex:none;vertical-align:middle;margin-inline:-6px 6px;padding:4px 8px 4px 4px;border-radius:8px;cursor:pointer;white-space:nowrap;-webkit-user-select:none;user-select:none}button[hidden],span[hidden]{display:none}button:focus-visible{outline:2px solid var(--exact-accent,AccentColor);outline-offset:1px}button:active>*{opacity:var(--exact-back-press,.5)}svg{width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}button[data-rtl] svg{scale:-1 1}</style><button part="back" type="button"><svg viewBox="4 4 16 16" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6"/></svg><span></span></button><slot></slot>`;
+const SVG_NS = "http://www.w3.org/2000/svg";
+const BACK_CSS = "button{all:unset;display:inline-flex;align-items:center;gap:6px;flex:none;vertical-align:middle;margin-inline:-6px 6px;padding:4px 8px 4px 4px;border-radius:8px;cursor:pointer;white-space:nowrap;-webkit-user-select:none;user-select:none}button[hidden],span[hidden]{display:none}button:focus-visible{outline:2px solid var(--exact-accent,AccentColor);outline-offset:1px}button:active>*{opacity:var(--exact-back-press,.5)}svg{width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}button[data-rtl] svg{scale:-1 1}";
+let backSheet = null;
+export function mountBackShadow(header) {
+  const doc = header.ownerDocument ?? document;
+  const shadow = header.attachShadow({ mode: "open" });
+  if (typeof CSSStyleSheet === "function" && "adoptedStyleSheets" in shadow) {
+    if (!backSheet) {
+      backSheet = new CSSStyleSheet();
+      backSheet.replaceSync(BACK_CSS);
+    }
+    shadow.adoptedStyleSheets = [backSheet];
+  } else {
+    const style = doc.createElement("style");
+    style.textContent = BACK_CSS;
+    shadow.appendChild(style);
+  }
+  const button = doc.createElement("button");
+  button.setAttribute("part", "back");
+  button.setAttribute("type", "button");
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "4 4 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  const path = doc.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", "M19 12H5m6-6-6 6 6 6");
+  svg.appendChild(path);
+  const label = doc.createElement("span");
+  button.appendChild(svg);
+  button.appendChild(label);
+  const slot = doc.createElement("slot");
+  shadow.appendChild(button);
+  shadow.appendChild(slot);
+  return button;
+}
 const headerOf = (route) => liveChildren(route).find((child) => child.localName === "header");
 const authored = "[data-exact-said~=\"appearance\"]";
 // a header or a node in one whose author wrote `appearance: none` (element.rs)
@@ -891,8 +924,7 @@ function appBarBack(nav, routes, index, shown, headerFact, bar) {
   let button = header.shadowRoot?.querySelector("button[part=\"back\"]");
   if (drawn && !button && !header.shadowRoot && header.attachShadow) {
     // not a shadow root of someone else's
-    header.attachShadow({ mode: "open" }).innerHTML = BACK;
-    button = header.shadowRoot.querySelector("button");
+    button = mountBackShadow(header);
     button.addEventListener("click", (event) => {
       event.stopPropagation();
       barBack(viewParent(header));
