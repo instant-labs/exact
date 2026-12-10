@@ -1,0 +1,14 @@
+# Pure web compiler passes (`host/web-js/src/reads.rs` and
+# `runner/src/instance/deps_core.rs`), as shipped, for Charon and Aeneas
+# to translate to Lean (README.md). Its own workspace: zero external
+# dependencies, and nothing in the workspace build depends on it.
+[package]
+name = "web-extract"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[workspace]
