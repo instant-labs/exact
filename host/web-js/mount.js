@@ -6,7 +6,7 @@ import { servedKeyText } from './served-keys.js';
 import { reloadOnGone } from './generation-reload.js';
 import { viewChildren, listRow, listOwner, unwrapListItem, sheetLeaves, refreshPreparedLinkHrefs, liveById } from './navigation.js';
 import { head, syncHead } from './document.js';
-import { BOOT_AUTOFOCUS, EARLY_FOCUS, autofocus, bootAutofocus, resumeAutofocus, waitRows } from './focus.js';
+import { BOOT_AUTOFOCUS, EARLY_FOCUS, autofocus, bootAutofocus, mayFocus, resumeAutofocus, waitRows } from './focus.js';
 import {
   Owner,
   onEnd,
@@ -53,6 +53,7 @@ import { at, mark, passed, isBoundary, Mismatch, adoptUnmarked } from './tree.js
 import { Leave, exiting } from './pieces.js';
 import { Resources } from './resources.js';
 import { conforms } from './shape.js';
+import { scheduleSlice, postTask, yieldToMain, inputPending } from './yield.js';
 export const TASK_REGIONS = true;
 const DOCUMENTS = true, LISTS = true;
 // `Booting`: while the boot builds the view (`mount`); `start`: the page's time when it mounted, from which its wall
@@ -283,9 +284,9 @@ function armRegion(p, subject, a0, a1, matched, sh) {
         if (a.data !== expected) throw new Mismatch(`adoption: expected region arm ${expected}, found ${a.data}`);
       }
       const view = viewFor(want);
-      if (marked && view && !Portals && (AdoptArms > 0 || Lazy.length > LazyAt) && overBudget()) {
+      if (marked && view && !Portals && (AdoptTarget || ((AdoptArms > 0 || Lazy.length > LazyAt) && overBudget()))) {
         const [endMark, els] = scanArmEnd(a);
-        if (els.length > 1 || els[0]?.firstElementChild) {
+        if ((els.length > 1 || els[0]?.firstElementChild) && (!AdoptTarget || !containsTarget(els))) {
           b = endMark;
           p.$n = b.nextSibling;
           waitingArm = {
@@ -438,17 +439,22 @@ export function each(p, list, key, row, pure, _region, sh, sync) {
         } else if (DOCUMENTS && !b) {
           // Adopting: the row's elements are in place, in item order.
           r = { k, item: sig(item), index: sig(i) };
-          if (single && i && !sync && overBudget()) {
-            // Past the adoption's budget, a row of one element waits for a
-            // slice (`lazy`); a press on it or a change to its list adopts it first.
+          let lazyRow = null;
+          if (single && i && !sync && (AdoptTarget || overBudget())) {
+            // Past the adoption's budget (or during targeted adoption for a sibling row),
+            // a row of one element waits for a slice (`lazy`); a press on it or a change
+            // to its list adopts it first.
             let e = at(p);
             while (e && (e.nodeType !== 1 || passed(e))) {
               if (isBoundary(e)) throw new Mismatch(`adoption: expected a row, found <!--${e.data}-->`);
               e = e.nextSibling;
             }
             if (!e) throw new Mismatch(`adoption: expected a row, found nothing`);
-            p.$n = e.nextSibling;
-            r.start = r.end = e;
+            if (!AdoptTarget || !containsTarget(e)) lazyRow = e;
+          }
+          if (lazyRow) {
+            p.$n = lazyRow.nextSibling;
+            r.start = r.end = lazyRow;
             lazy([p, r, row, own, (waiting ??= new Set())]);
           } else {
             let next = at(p);
@@ -622,34 +628,47 @@ export function each(p, list, key, row, pure, _region, sh, sync) {
 // waiting unit adopts synchronously as soon as the reader's pointer, focus,
 // early act or file drop reaches it, or its enclosing list changes; a waiting
 // `when`/`match` arm cancels cleanly if its arm switches before its slice runs.
-const ADOPT_MS = 16,
+const ADOPT_MS = 8,
   SLICE_MS = 8;
 let AdoptStart = Infinity,
   AdoptBy = Infinity,
-  AdoptArms = 0;
+  AdoptArms = 0,
+  AdoptTarget = null;
+function containsTarget(node) {
+  if (!AdoptTarget || !node) return false;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) {
+      if (node[i] === AdoptTarget || node[i].contains?.(AdoptTarget)) return true;
+    }
+    return false;
+  }
+  return node === AdoptTarget || !!node.contains?.(AdoptTarget);
+}
 const overBudget = () => {
   if (AdoptBy === Infinity) return false;
   const t = performance.now();
-  return t > AdoptBy || (t > AdoptStart && !!globalThis.navigator?.scheduling?.isInputPending?.());
+  return t > AdoptBy || (t >= AdoptStart && inputPending());
 };
 // `LazyLists` (each list's waiting rows), `LazyUnits` (waiting arms and `sl` subtrees), and `AdoptingLazy` are the
 // boot's autofocus's (focus.js `waitRows`), kept only where the plan can carry autofocus on a rendered document.
 const Lazy = DOCUMENTS ? [] : null,
   LazyRows = DOCUMENTS ? new Map() : null,
   LazyLists = DOCUMENTS && BOOT_AUTOFOCUS ? new Set() : null,
-  LazyUnits = DOCUMENTS && BOOT_AUTOFOCUS ? new Set() : null;
+  LazyUnits = DOCUMENTS && BOOT_AUTOFOCUS ? new Set() : null,
+  FirstSliceHooks = DOCUMENTS ? [] : null;
 let LazyAt = 0,
   LazyTask = null,
   AdoptingLazy = 0;
 /** Adopt a single-element subtree in a later slice once the adoption budget is spent (LLP 1048.001 D5). */
 export function sl(p, f) {
-  if (!DOCUMENTS || !Adopt || Portals || !overBudget()) return f(p);
+  if (!DOCUMENTS || !Adopt || Portals || (!AdoptTarget && !overBudget())) return f(p);
   let e = at(p);
   while (e && (e.nodeType !== 1 || passed(e))) {
     if (isBoundary(e)) throw new Mismatch(`adoption: expected an element, found <!--${e.data}-->`);
     e = e.nextSibling;
   }
   if (!e) throw new Mismatch('adoption: expected an element, found nothing');
+  if (AdoptTarget && containsTarget(e)) return f(p);
   p.$n = e.nextSibling;
   lazyUnit({ k: 2, p, e, f, own: Owner, done: false });
 }
@@ -897,6 +916,7 @@ function lazyDone() {
   if (LazyAt < Lazy.length || !Lazy.length) return;
   Lazy.length = LazyAt = 0;
   LazyRows.clear();
+  FirstSliceHooks.length = 0;
   if (BOOT_AUTOFOCUS) LazyUnits.clear();
   Hooks.adoptCommand = null;
   inflight.n--;
@@ -912,10 +932,35 @@ const Waiting = {
       if (x) return x;
     }
   },
-  adopt(x, defer) {
-    const rebuilt = adoptLazy(x, defer);
+  adopt(x, defer, target = null) {
+    const prevTarget = AdoptTarget,
+      prevStart = AdoptStart,
+      prevBy = AdoptBy,
+      prevArms = AdoptArms;
+    const outsideSlice = AdoptBy === Infinity;
+    AdoptTarget = target ?? null;
+    if (outsideSlice) {
+      AdoptStart = performance.now();
+      AdoptBy = AdoptStart + SLICE_MS;
+      AdoptArms = 0;
+    }
+    let rebuilt;
+    try {
+      rebuilt = adoptLazy(x, defer);
+    } finally {
+      AdoptTarget = prevTarget;
+      if (outsideSlice) {
+        AdoptStart = prevStart;
+        AdoptBy = prevBy;
+        AdoptArms = prevArms;
+      }
+    }
     settleSlice();
+    if (!LazyTask && LazyAt < Lazy.length && !Booting) LazyTask = scheduleSlice(slice);
     return rebuilt;
+  },
+  onFirstSlice(fn) {
+    if (DOCUMENTS && Lazy.length && LazyAt < Lazy.length) FirstSliceHooks.push(fn);
   },
   done: lazyDone,
 };
@@ -926,7 +971,7 @@ export function adoptDropTarget(path) {
   for (const node of path) {
     const row = node.nodeType === 1 && LazyRows.get(node);
     if (!row) continue;
-    const rebuilt = Waiting.adopt(row, true);
+    const rebuilt = Waiting.adopt(row, true, path[0] ?? node);
     Waiting.done();
     return !!rebuilt;
   }
@@ -969,9 +1014,11 @@ export function adoptId(id) {
   if (!DOCUMENTS || !LazyRows.size || typeof id !== 'string' || !id) return;
   const el = liveById(id);
   if (!el) return;
-  const row = Waiting.at(el);
-  if (!row) return;
-  Waiting.adopt(row);
+  let prev, row;
+  while ((row = Waiting.at(el)) && row !== prev) {
+    prev = row;
+    Waiting.adopt(row, false, el);
+  }
   Waiting.done();
 }
 function adoptCommand(name, args) {
@@ -981,6 +1028,10 @@ function adoptCommand(name, args) {
 }
 function slice() {
   LazyTask = null;
+  if (FirstSliceHooks.length) {
+    const hooks = FirstSliceHooks.splice(0);
+    for (const h of hooks) h();
+  }
   const start = performance.now(),
     end = start + SLICE_MS;
   // A waiting unit adopting here adopts its own children until the slice ends; the rest wait for later slices.
@@ -991,7 +1042,7 @@ function slice() {
     let ran = 0;
     while (LazyAt < Lazy.length && !Poisoned) {
       const t = performance.now();
-      if (t >= end || (ran && t > start && globalThis.navigator?.scheduling?.isInputPending?.())) break;
+      if (t >= end || (ran && t >= start && inputPending())) break;
       adoptLazy(Lazy[LazyAt++]);
       ran++;
     }
@@ -1005,22 +1056,9 @@ function slice() {
   else settleSlice();
   if (LazyAt < Lazy.length) {
     if (BOOT_AUTOFOCUS) resumeAutofocus();
-    LazyTask = post(slice);
+    LazyTask = scheduleSlice(slice);
   } else lazyDone();
 }
-const post = f => {
-  if (globalThis.scheduler?.postTask) return scheduler.postTask(f, { priority: 'user-visible' });
-  if (typeof MessageChannel === 'function') {
-    const { port1, port2 } = new MessageChannel();
-    port1.onmessage = () => {
-      port1.close();
-      f();
-    };
-    port2.postMessage(0);
-    return;
-  }
-  return setTimeout(f);
-};
 // ---------------------------------------------------------------- boot
 /** What a page does once whatever its state (`work`, which the entry names: build.mjs), in a task of its own after
  * `waits`; the promise settles in the next task, where the entry starts the first render. A reader's press made
@@ -1037,8 +1075,26 @@ export const ahead = (work, waits) =>
             say(`ahead of the first render: ${e?.message ?? e}`);
           }
         }
-        post(next);
+        postTask(next);
       }));
+/** Async-capable boot wrapper for live browser boots: yields once before mount's adoption
+ * commit so module setup and adoption do not share one long task, while keeping `mount()`
+ * synchronous for callers that rely on synchronous return (SSR, difftest, agent mode). */
+export function mountAsync(f, after, defer) {
+  if (typeof document === 'object' && !agentMode() && !globalThis.__exactRender) {
+    const deferBoot = data.deferBoot;
+    return yieldToMain().then(() => {
+      const prev = data.deferBoot;
+      if (deferBoot) data.deferBoot = true;
+      try {
+        return mount(f, after, defer);
+      } finally {
+        data.deferBoot = prev;
+      }
+    });
+  }
+  return mount(f, after, defer);
+}
 let PendingReplay = null;
 /** Run buffered activation replay once the router has written the served page's initial entry. */
 export function flushReplay() {
@@ -1047,7 +1103,8 @@ export function flushReplay() {
   f?.();
 }
 /** Build the view into `#exact-root` and start the clock. */
-export function mount(f, after, defer) {
+export function mount(f, after, defer, opts) {
+  if (opts?.asyncBoot) return mountAsync(f, after, defer);
   PendingReplay = null;
   const root = document.getElementById('exact-root');
   // A press on a `retainFocus` node keeps the focus where it is (an
@@ -1138,6 +1195,7 @@ export function mount(f, after, defer) {
       if (!built || booted === false) {
         Lazy.length = LazyAt = 0;
         LazyRows.clear();
+        FirstSliceHooks.length = 0;
         if (BOOT_AUTOFOCUS) {
           LazyLists.clear();
           LazyUnits.clear();
@@ -1167,15 +1225,16 @@ export function mount(f, after, defer) {
     return built && booted !== false;
   };
   const finishMount = () => {
-    // the runner's journal line (LLP 1012 logs)
-    say(`boot: ${root.getElementsByTagName('*').length} nodes, epoch ${clock.epoch}`);
+    // the runner's journal line (LLP 1012 logs); skip the full-DOM walk on production live boots
+    if (!globalThis.__exactProduction || clock.agent)
+      say(`boot: ${root.getElementsByTagName('*').length} nodes, epoch ${clock.epoch}`);
     if (DOCUMENTS && Adopted) say('adopted the document');
     // Rows waiting are in flight, for the agent's `clock settle`.
     if (DOCUMENTS && Lazy.length) {
       inflight.n++;
       Hooks.adoptCommand = adoptCommand;
       Documents?.hear(root, Waiting);
-      LazyTask = post(slice);
+      LazyTask = scheduleSlice(slice);
     }
     root.dataset.bootMs = String(Math.round(performance.now()));
     // The document's autofocus (LLP 1035.000 D9), then each commit's mounts (`commit`, focus.js). A rendered page offers
@@ -1188,6 +1247,7 @@ export function mount(f, after, defer) {
       try {
         if (DOCUMENTS && BOOT_AUTOFOCUS && replay) replay(bootAutofocus, Adopted);
         else {
+          mayFocus();
           autofocus(root);
           if (DOCUMENTS) replay?.();
         }
