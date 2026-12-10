@@ -60,3 +60,5 @@ import Contract.CommitPhases
 import Contract.WebExtractSpec
 import Contract.ServeEquiv
 import Contract.StaticSubtree
+import Contract.DeferredViewBase
+import Contract.DeferredView
