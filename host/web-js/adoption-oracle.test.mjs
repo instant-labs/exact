@@ -5,6 +5,7 @@ import { suiteBrowser } from '../../scripts/agent-launch.mjs';
 import { engineTests } from '../../scripts/coverage.mjs';
 import { hostFixtureFile } from '../web/tests/glue-fixture.mjs';
 import { installBrowserRunner } from './adoption-oracle-browser.mjs';
+import { runBrowserDifftest } from './browser-difftest.mjs';
 
 // L2 of expo/exact#3068. Each case uses separate serve, adopt and fresh documents.
 const ROOT = resolve(import.meta.dir, '../..');
@@ -35,10 +36,6 @@ const CASE_COUNTS = {
 // probe, what fails today, and which landing removes it from this skip list.
 // Set ORACLE_ENABLE=<name>[,<name>...] or ORACLE_ENABLE=all to run skipped classes.
 const SKIPPED_CLASSES = {
-  'O4-rebuild-region': {
-    landing: '6',
-    description: 'Invariant O4 on mismatched states: main abandons the whole page instead of rebuilding only the differing region, losing sibling identity and drafts.',
-  },
   'markdown-children': {
     landing: 'Markdown children fix before 5',
     description: 'Markdown with children mounts pieces alongside the authored children.',
@@ -1063,3 +1060,16 @@ classTest('markdown-children', CASE_COUNTS.skipped, 112);
 classTest('bound-text-anchors', CASE_COUNTS.skipped, 113);
 classTest('stale-virtual-window', CASE_COUNTS.skipped, 114);
 classTest('virtual-window-shells', CASE_COUNTS.skipped, 116);
+
+// Contract property oracle hook: verify `always` and `expect` invariants agree across adopted and fresh renders.
+for (const engine of ['chromium', 'webkit']) {
+  engineTest[engine](`${engine} [contract-properties] adopted vs fresh property bridge`, async () => {
+    const res = await runBrowserDifftest({
+      engine,
+      propertySource: 'always "oracle bounds"\n  count >= 0\n  count is whole\n  itemCount >= 2\nexpect slots.count == 2\n',
+    });
+    if (!res.passed) {
+      throw new Error(`contract-properties failed on ${engine}: ${JSON.stringify({ parityDiffs: res.parityDiffs, adopted: res.adoptedReport.failures, fresh: res.freshReport.failures })}`);
+    }
+  }, 60_000);
+}
