@@ -88,10 +88,20 @@ export const usePortals = p => (Portals = p);
  * one that isn't this plan's projection is built afresh, alone. On a page whose plan says `portal` the whole page is
  * (LLP 1013.002 D7): a row cannot give back the elements it claimed, and one built afresh would show its mover beside
  * the element the page served for it. */
-export function adoptRow(w, f) {
+export function adoptRow(w, f, budgeted = false) {
   if (!DOCUMENTS) return f();
-  const a = Adopt;
+  const a = Adopt,
+    prevStart = AdoptStart,
+    prevBy = AdoptBy,
+    prevArms = AdoptArms,
+    setBudget = budgeted && AdoptBy === Infinity,
+    lazyMark = Lazy.length;
   Adopt = true;
+  if (setBudget) {
+    AdoptStart = performance.now();
+    AdoptBy = AdoptStart + SLICE_MS;
+    AdoptArms = 0;
+  }
   const endStage = !globalThis.__exactProduction ? stageConsole?.() : null;
   let mismatch = false,
     adopted = false;
@@ -101,6 +111,7 @@ export function adoptRow(w, f) {
     return out;
   } catch (e) {
     if (!(e instanceof Mismatch)) throw e;
+    rollbackLazy(lazyMark);
     if (!globalThis.__exactProduction) mismatch = true;
     if (Portals) throw e;
     say(`list: a row built afresh: ${e.message}`);
@@ -109,6 +120,12 @@ export function adoptRow(w, f) {
   } finally {
     if (!globalThis.__exactProduction) endStage?.(!mismatch);
     Adopt = a;
+    if (setBudget) {
+      AdoptStart = prevStart;
+      AdoptBy = prevBy;
+      AdoptArms = prevArms;
+    }
+    if (adopted && LazyAt < Lazy.length && !Booting) startLazy();
     if (!a && !Replaying) Hooks.adopted?.(adopted);
   }
   return unadopted(f);
@@ -640,7 +657,17 @@ const Lazy = DOCUMENTS ? [] : null,
   LazyUnits = DOCUMENTS && BOOT_AUTOFOCUS ? new Set() : null;
 let LazyAt = 0,
   LazyTask = null,
+  LazyActive = false,
   AdoptingLazy = 0;
+function startLazy(root) {
+  if (!LazyActive) {
+    LazyActive = true;
+    inflight.n++;
+    Hooks.adoptCommand = adoptCommand;
+    Documents?.hear(root ?? document.getElementById('exact-root'), Waiting);
+  }
+  if (!LazyTask && LazyAt < Lazy.length && !Booting) LazyTask = post(slice);
+}
 /** Adopt a single-element subtree in a later slice once the adoption budget is spent (LLP 1048.001 D5). */
 export function sl(p, f) {
   if (!DOCUMENTS || !Adopt || Portals || !overBudget()) return f(p);
@@ -899,7 +926,9 @@ function lazyDone() {
   LazyRows.clear();
   if (BOOT_AUTOFOCUS) LazyUnits.clear();
   Hooks.adoptCommand = null;
-  inflight.n--;
+  const wasActive = LazyActive;
+  LazyActive = false;
+  if (wasActive) inflight.n--;
   Documents?.hear(document.getElementById('exact-root'));
   if (BOOT_AUTOFOCUS && !Poisoned) resumeAutofocus();
 }
@@ -1017,7 +1046,7 @@ const post = f => {
       f();
     };
     port2.postMessage(0);
-    return;
+    return port1;
   }
   return setTimeout(f);
 };
@@ -1171,12 +1200,7 @@ export function mount(f, after, defer) {
     say(`boot: ${root.getElementsByTagName('*').length} nodes, epoch ${clock.epoch}`);
     if (DOCUMENTS && Adopted) say('adopted the document');
     // Rows waiting are in flight, for the agent's `clock settle`.
-    if (DOCUMENTS && Lazy.length) {
-      inflight.n++;
-      Hooks.adoptCommand = adoptCommand;
-      Documents?.hear(root, Waiting);
-      LazyTask = post(slice);
-    }
+    if (DOCUMENTS && Lazy.length) startLazy(root);
     root.dataset.bootMs = String(Math.round(performance.now()));
     // The document's autofocus (LLP 1035.000 D9), then each commit's mounts (`commit`, focus.js). A rendered page offers
     // it once the rows the reader reached are adopted and before the reader's early acts replay (page-checkpoint.js).

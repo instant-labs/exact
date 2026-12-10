@@ -9,7 +9,12 @@ use exact_plan::{Opcode, Stdlib, TypeKind, Value};
 use exact_runner::vm::{eval, instructions, intern, Env, Trap};
 
 fn bun_command() -> std::process::Command {
-    std::process::Command::new(std::env::var_os("BUN").unwrap_or_else(|| "bun".into()))
+    let mut cmd =
+        std::process::Command::new(std::env::var_os("BUN").unwrap_or_else(|| "bun".into()));
+    // Disable Bun's runtime transpiler cache so `exact-test:` plugin rewrites never
+    // poison cached bytecode read by subsequent `bun test` runs.
+    cmd.env("BUN_RUNTIME_TRANSPILER_CACHE_PATH", "0");
+    cmd
 }
 
 #[test]

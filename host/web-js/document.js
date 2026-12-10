@@ -630,7 +630,7 @@ function openViews() {
     if (!d.adopt) make();
     else {
       d.e.$n = undefined;
-      adoptRow(d.e, make);
+      adoptRow(d.e, make, d.when === "shown");
     }
     if (handed) queueMicrotask(() => focusIsOwn(d) && d.e.querySelector?.(ITEMS)?.focus?.({ preventScroll: true }));
   }
