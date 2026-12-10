@@ -25,7 +25,7 @@ const FITS = "data-exact-page-fits";
 const offers = new Map();
 /** The runtime's marker, which a projection that changed an offer runs again (`projected`), since a projection follows
  * a resize, a fold or a transition's end as well as a commit; and whether one changed since. */
-let marker = null, changed = false;
+let marker = null, changed = false, markQueued = false;
 /** The offer whose boxes are held, what places them and keeps their room, the room it keeps, the observer that
  * places them again as they resize, and the queued frame that writes the mark and room outside its delivery. */
 let holding = null, place = null, room = 0, resized = null, resizeFrame = 0;
@@ -52,10 +52,20 @@ export function onPageOffer(mark) {
 
 /** The projection has ended. */
 export function projected() {
-  if (changed) {
-    changed = false;
-    marker?.();
+  if (!changed) return;
+  changed = false;
+  const cp = globalThis.__exactCommitPhase;
+  if (cp && cp.getPhase() >= cp.PHASE_PRE_READ && cp.getPhase() <= cp.PHASE_WRITE) {
+    if (!markQueued) {
+      markQueued = true;
+      cp.enqueuePostLayoutWrite(() => {
+        markQueued = false;
+        marker?.();
+      });
+    }
+    return;
   }
+  marker?.();
 }
 
 /** Whether `el` is an authored `scroll document`, and whether it is off the page. */
@@ -348,7 +358,12 @@ function hold(offer) {
     route.style.setProperty("--exact-page-room", `${room}px`);
   } else {
     route.style.setProperty("--exact-page-room", "0px");
-    place(false);
+    const cp = globalThis.__exactCommitPhase;
+    if (cp && cp.getPhase() === cp.PHASE_POST_LAYOUT_WRITE) {
+      cp.enqueuePostMeasure(() => { if (holding === offer) place?.(false); });
+    } else {
+      place(false);
+    }
   }
   for (const { el } of held.boxes) {
     resized?.observe(el);

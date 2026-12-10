@@ -12,6 +12,7 @@ export { canvasColor } from './said.js';
 export { syncThemeColor } from './theme-color.js';
 import { rt as Link, createAlerts } from './rt-link.js';
 import { addBit, bitMask, commitWriteMask } from './read-mask.js';
+import { PHASE_POST_LAYOUT_WRITE, PHASE_POST_MEASURE, commitPhase, runCommitPhases, runPhase } from './commit-phase.js';
 export { addBit, bitMask };
 import { revealRow } from './served-keys.js';
 import { resolveShortcuts, formatShortcut as x_formatShortcut } from './navigation.js';
@@ -200,6 +201,7 @@ function dispose(n) {
 function onEnd(f) {
   if (Owner) (Owner.ends ??= []).push(f);
 }
+let EffectRuns = 0, DomMounts = 0;
 function run(n) {
   if (n.busy) throw new Refusal('a cycle: a derive or resource reads itself');
   drop(n);
@@ -208,6 +210,7 @@ function run(n) {
   n.busy = 1;
   let v;
   try {
+    if (n.effect) EffectRuns++;
     v = n.fn(n.v);
   } finally {
     Listener = l;
@@ -487,6 +490,7 @@ function scope(f, parent = Owner, deferMount = false, detached = deferMount) {
   const n = node(null);
   if (TASK_REGIONS && deferMount) n.deferMount = true;
   if (detached) n.$u = 1;
+  else DomMounts++;
   Owner = n;
   try {
     f();
@@ -524,6 +528,7 @@ function onMount(f, key) {
 }
 export function ins(s) {
   if (!s?.$u) return;
+  DomMounts++;
   s.$u = 0;
   if (s.$tr) Link.ins?.(s);
 }
@@ -532,6 +537,7 @@ export function ins(s) {
 export function mounted(s) {
   ins(s);
   if (!TASK_REGIONS || !s?.deferMount) return;
+  DomMounts++;
   s.deferMount = false;
   const q = s.mounts;
   s.mounts = null;
@@ -785,6 +791,7 @@ export function commit(f, what = 'commit', finished, presenceSnap = false, recor
   for (const n of Unasked.splice(0)) if (!n.gone) stale(n, DIRTY);
   time();
   const was = Now.v,
+    beforeDomMounts = DomMounts,
     wasFrozen = Sounds.frozen === true,
     undo = [],
     saved = Resources.map(r => r.save()),
@@ -985,82 +992,97 @@ export function commit(f, what = 'commit', finished, presenceSnap = false, recor
       say(`refused ${what}: ${POISONED}`);
       return false;
     }
-    for (const f of Before) f();
-    // presence measures what it tracks, and what may gain the row, before the tree changes (LLP 1063); when the flush
-    // will run no effect it writes nothing, and presence measures nothing (`still`)
-    if (Pres) {
-      const ops = Probes?.gains() ?? [], still = !due();
-      const regions = !still && Queue.some(n => !n.gone && (n.$r || n.$listRows));
-      Pres.before({ ops, still, presenceSnap }, Views, regions ? Probes?.departures?.() : undefined);
-    }
-    const prevActions = globalThis.__exactCommitTraps !== false ? UpdateActions : null;
-    if (globalThis.__exactCommitTraps !== false) UpdateActions = attempt.actions ?? null;
-    if (!globalThis.__exactProduction && DEVELOPMENT_STORE && quiet === 2) SilentPoison++;
-    Publishing++;
+    const beforeEffects = EffectRuns;
+    let publishing = false;
+    const stopPublishing = () => { if (publishing) { publishing = false; Publishing--; } };
     try {
-      try {
-        if (globalThis.__exactCommitTraps !== false) { Tabs.seq = ++TabFlush; Tabs.by ??= () => UpdateActions; }
-        flush();
-        if (!Poisoned) globalThis.__exactCommitTraps !== false ? Tabs.open?.(TabFlush, withUpdateActions) : Tabs.open?.();
-        if (!Poisoned) Sched?.made();
-      } catch (e) {
-        Hooks.treeInPlace?.(true);
-        poison(e);
-        finish(false);
-        return false;
-      } finally {
-        if (globalThis.__exactCommitTraps !== false) UpdateActions = prevActions;
-        if (!globalThis.__exactProduction && DEVELOPMENT_STORE && quiet === 2) SilentPoison--;
-      }
-      // A nested commit inside a mount hook or tab open may have poisoned the runner
-      // and caught its own error; abort before finishing or running outer commands.
-      if (Poisoned) {
-        Hooks.treeInPlace?.(true);
-        finish(false);
-        return false;
-      }
-      finish(ok);
-      if (Poisoned) {
-        settled(false);
-        return false;
-      }
-      settled(true);
-      globalThis.__exactHttpChanged?.();
-      if (Poisoned) return false;
-      if (!ok) {
-        for (const f of LetGo) f();
-        Sched?.scan(false);
-      } else {
-        clock.epoch++;
-        if (STORE_WRITES) Store.persist();
-        if (!globalThis.__exactProduction) for (const r of Resources) retainedAnswer(r, say);
-        while (sent < out.length) out[sent++]();
-        if (Open.size) closeLetGo(inflight, say);
-        for (const f of LetGo) f();
-        Mut?.settleLanded(landed, true, cause);
-      }
-    } finally {
-      Publishing--;
-    }
-    if (!drainPublishedFocus() || !ok) return false;
-    if (Output && Sounds.frozen === true && !wasFrozen) Output.freeze(cmds, sound);
-    else Sounds.committed?.(sound);
-    deliverEvents(cmds, command);
-    const complete = afterCommands;
-    afterCommands = null;
-    const result = runCommands(cmds, globalThis.__exactCommitTraps !== false ? (...args) => {
-      const actions = UpdateActions;
-      UpdateActions = attempt.actions ?? null;
-      try { command(...args); } finally { UpdateActions = actions; }
-    } : command, applied => Origin.as(cause, () => {
-      try { return applied && afterHostCommands(); }
-      finally {
-        try { for (const done of complete ?? []) done(applied && !Poisoned); }
-        finally { if (commandsSuspended) unrun('its tree update failed'); }
-      }
-    }));
-    commandsSuspended = result === null;
-    return commandsSuspended || result;
+      return runCommitPhases({
+        domDirty: false,
+        preRead() {
+          for (const f of Before) f();
+          if (Pres) {
+            const ops = Probes?.gains() ?? [], still = !due();
+            const regions = !still && Queue.some(n => !n.gone && (n.$r || n.$listRows));
+            Pres.before({ ops, still, presenceSnap }, Views, regions ? Probes?.departures?.() : undefined);
+          }
+        },
+        write(frame) {
+          const prevActions = globalThis.__exactCommitTraps !== false ? UpdateActions : null;
+          if (globalThis.__exactCommitTraps !== false) UpdateActions = attempt.actions ?? null;
+          if (!globalThis.__exactProduction && DEVELOPMENT_STORE && quiet === 2) SilentPoison++;
+          Publishing++;
+          publishing = true;
+          try {
+            if (globalThis.__exactCommitTraps !== false) { Tabs.seq = ++TabFlush; Tabs.by ??= () => UpdateActions; }
+            flush();
+            if (!Poisoned) globalThis.__exactCommitTraps !== false ? Tabs.open?.(TabFlush, withUpdateActions) : Tabs.open?.();
+            if (!Poisoned) Sched?.made();
+          } catch (e) {
+            Hooks.treeInPlace?.(true);
+            poison(e);
+            finish(false);
+            return false;
+          } finally {
+            if (globalThis.__exactCommitTraps !== false) UpdateActions = prevActions;
+            if (!globalThis.__exactProduction && DEVELOPMENT_STORE && quiet === 2) SilentPoison--;
+          }
+          if (Poisoned) { Hooks.treeInPlace?.(true); finish(false); return false; }
+          finish(ok);
+          if (Poisoned) { settled(false); return false; }
+          frame.domDirty ||= Booting || EffectRuns !== beforeEffects || DomMounts !== beforeDomMounts || Scrolls.size > 0 || Selects.size > 0 || !!Paint?.dirty?.();
+        },
+        postLayoutWrite() {
+          Hooks.treeInPlace?.();
+          Portals?.place();
+          Hooks.documentScroll?.mark();
+          drain();
+          Paint?.flush();
+        },
+        postMeasure() { Present?.(); },
+        afterSettle(frame) {
+          try {
+            if (!frame.ranLayout) Present?.();
+            for (const f of After) f();
+            if (frame.ranLayout) globalThis.exact?.documents?.refreshDrag?.();
+            globalThis.__exactHttpChanged?.();
+            if (Poisoned) return false;
+            if (!ok) {
+              for (const f of LetGo) f();
+              Sched?.scan(false);
+            } else {
+              clock.epoch++;
+              if (STORE_WRITES) Store.persist();
+              if (!globalThis.__exactProduction) for (const r of Resources) retainedAnswer(r, say);
+              while (sent < out.length) out[sent++]();
+              if (Open.size) closeLetGo(inflight, say);
+              for (const f of LetGo) f();
+              Mut?.settleLanded(landed, true, cause);
+            }
+          } finally { stopPublishing(); }
+        },
+        focusAndCommands() {
+          if (!drainPublishedFocus() || !ok) return false;
+          if (Output && Sounds.frozen === true && !wasFrozen) Output.freeze(cmds, sound);
+          else Sounds.committed?.(sound);
+          deliverEvents(cmds, command);
+          const complete = afterCommands;
+          afterCommands = null;
+          const result = runCommands(cmds, globalThis.__exactCommitTraps !== false ? (...args) => {
+            const actions = UpdateActions;
+            UpdateActions = attempt.actions ?? null;
+            try { command(...args); } finally { UpdateActions = actions; }
+          } : command, applied => Origin.as(cause, () => {
+            try { return applied && afterHostCommands(); }
+            finally {
+              try { for (const done of complete ?? []) done(applied && !Poisoned); }
+              finally { if (commandsSuspended) unrun('its tree update failed'); }
+            }
+          }));
+          commandsSuspended = result === null;
+          return commandsSuspended || result;
+        },
+      });
+    } finally { stopPublishing(); }
   };
   const afterHostCommands = () => {
     if (!Output?.settled(cmds)) {
@@ -1165,16 +1187,14 @@ export const Scrolls = new Map(),
   Selects = new Set();
 /** What a commit does once its tree is in place: authored scrolls, then the
  * loaded pieces' publications (also after a list's report, list.js). */
-export function settled(inCommit) {
-  // First, before any read here: what a list kept through its update goes (list.js `hold`)
-  Hooks.treeInPlace?.();
-  Portals?.place();
-  Hooks.documentScroll?.mark();
-  drain();
-  Paint?.flush();
-  Present?.();
+export function settled(inCommit, domDirty = true) {
+  const needsLayout = domDirty || Scrolls.size > 0 || Selects.size > 0;
+  if (needsLayout) {
+    runPhase(PHASE_POST_LAYOUT_WRITE, () => { Hooks.treeInPlace?.(); Portals?.place(); Hooks.documentScroll?.mark(); drain(); Paint?.flush(); });
+    runPhase(PHASE_POST_MEASURE, () => { Present?.(); });
+  } else Present?.();
   for (const f of After) f();
-  globalThis.exact?.documents?.refreshDrag?.();
+  if (needsLayout) globalThis.exact?.documents?.refreshDrag?.();
   // a list's own mounts (list.js); a commit's scan follows its commands
   if (!inCommit && !Booting) autofocus();
 }
@@ -1359,13 +1379,7 @@ export function tick() {
 // The runtime's objects for lazy chunks (rt-link.js).
 Object.assign(Link, {
   ...(globalThis.__exactRender && { renderHttp }),
-  clock,
-  commit,
-  journal,
-  drive,
-  poisoned: () => Poisoned,
-  untracked,
-  LetGo,
+  clock, commit, recommit, commitPhase, journal, drive, poisoned: () => Poisoned, untracked, LetGo,
 });
 const wireTimers = () => {
   Link.advance ??= advance;
