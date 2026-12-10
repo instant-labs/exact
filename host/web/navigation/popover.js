@@ -185,8 +185,13 @@ export function modalCommand(element, id, method, say) {
     } else if (closingDialogs.has(element)) clearDialogExit(element);
     else if (!element.open) {
       watchAuthoredAlertDialog(element);
-      element.showModal();
-      syncDocumentScrollLock();
+      // A dialog whose body is built when it is first needed (`defer`) shows once it is (host/web-js/document.js `lv`).
+      const show = () => {
+        if (!element.isConnected || element.open) return;
+        element.showModal();
+        syncDocumentScrollLock();
+      };
+      if (element.$deferred?.(show) ?? true) show();
     } else say(`showModal "${id}" ignored: dialog is already open`);
   } else if (popoverMode(element) != null && Element.prototype.getAttribute.call(element, "role") === "alertdialog") {
     if (method === "close") {

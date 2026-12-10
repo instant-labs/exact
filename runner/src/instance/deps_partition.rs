@@ -88,9 +88,13 @@ impl Deps {
                                 }
                             }
                         } else if let Some((plan, scope)) = within {
-                            let inside = plan.slots.get(i).and_then(|s| s.owner).is_some_and(
-                                |owner| arm_depth_within(plan, owner, scope).is_some(),
-                            );
+                            let inside =
+                                plan.slots
+                                    .get(i)
+                                    .and_then(|s| s.owner)
+                                    .is_some_and(|owner| {
+                                        arm_depth_within(plan, owner, scope).is_some()
+                                    });
                             if !inside {
                                 out.opaque = true;
                                 return out;
@@ -152,9 +156,13 @@ impl Deps {
                         if let Some(bit) = self.mutation_root_bit.get(mi).copied().flatten() {
                             out.bits.set(bit);
                         } else if let Some((plan, scope)) = within {
-                            let inside = plan.mutations.get(mi).and_then(|m| m.owner).is_some_and(
-                                |owner| arm_depth_within(plan, owner, scope).is_some(),
-                            );
+                            let inside =
+                                plan.mutations
+                                    .get(mi)
+                                    .and_then(|m| m.owner)
+                                    .is_some_and(|owner| {
+                                        arm_depth_within(plan, owner, scope).is_some()
+                                    });
                             if !inside {
                                 out.opaque = true;
                                 return out;
@@ -457,6 +465,7 @@ fn node_has_runtime_hook(plan: &Plan, n: exact_plan::NodesId) -> bool {
         if matches!(
             prop,
             exact_kernel::PropId::Portal
+                | exact_kernel::PropId::Defer
                 | exact_kernel::PropId::ScrollDocument
                 | exact_kernel::PropId::ScrollTop
                 | exact_kernel::PropId::ScrollLeft
@@ -520,11 +529,7 @@ impl crate::instance::SiteIndex {
 
     /// Transitive root-input read mask for `node` packed as 31-bit SMI words (`None` means opaque,
     /// `Some(empty)` means zero dynamic reads).
-    pub fn node_transitive_mask(
-        &self,
-        plan: &Plan,
-        node: exact_plan::NodesId,
-    ) -> Option<Vec<u32>> {
+    pub fn node_transitive_mask(&self, plan: &Plan, node: exact_plan::NodesId) -> Option<Vec<u32>> {
         let deps = self.deps();
         let tr = deps.node_transitive_inputs(plan, node);
         pack_smi_words(&tr, deps.root_bit_count)

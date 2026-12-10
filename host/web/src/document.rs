@@ -106,6 +106,8 @@ pub struct Document {
     pub scroll_document: bool,
     /// The first shown, eager image, preloaded on JavaScript pages (LLP 1048.007 D5).
     pub hero_image: Option<HeroImage>,
+    /// Plan nodes of `defer="shown"` bodies written into the page, once each in document order.
+    pub shown_views: Vec<u32>,
     /// The views whose elements carry `data-exact-on`, in document order: a
     /// boot document's swap moves a queued event by them (LLP 1048.005).
     pub controls: Vec<ViewId>,
@@ -246,6 +248,10 @@ pub trait Source {
     fn row_themed(&self, _id: ViewId, _style: exact_kernel::StyleId) -> bool {
         false
     }
+    /// The plan node that view `id` realizes, when known.
+    fn site(&self, _id: ViewId) -> Option<exact_plan::NodesId> {
+        None
+    }
 }
 
 /// How a document is written beyond its tree: in which form, and to whom
@@ -315,20 +321,21 @@ pub fn project_tree<D: DataSource>(
     let site_of = |id: ViewId| tree.node(id).and_then(|n| n.site);
     let anchors = (writing.js_target || writing.tables.is_some()).then(|| runner.anchors());
     let writing = Writing { anchors, ..writing };
-    let (out, held, keyframes, scroll_document, _, sent, hero_image, controls) = write(
-        tree,
-        tree.roots(),
-        handlers,
-        presses,
-        runner.plan(),
-        &site_of,
-        runner.waiting_routes(),
-        &runner.declared_parents(),
-        font_names_for_runner(runner),
-        SymbolStyle::new(runner.direction()),
-        None,
-        writing,
-    )?;
+    let (out, held, keyframes, scroll_document, _, sent, hero_image, shown_views, controls) =
+        write(
+            tree,
+            tree.roots(),
+            handlers,
+            presses,
+            runner.plan(),
+            &site_of,
+            runner.waiting_routes(),
+            &runner.declared_parents(),
+            font_names_for_runner(runner),
+            SymbolStyle::new(runner.direction()),
+            None,
+            writing,
+        )?;
     let document = Document {
         lang: runner.page_lang().into(),
         dir: runner.direction().into(),
@@ -339,6 +346,7 @@ pub fn project_tree<D: DataSource>(
         keyframes,
         scroll_document,
         hero_image,
+        shown_views,
         root: out,
         held,
         controls,
@@ -349,8 +357,11 @@ pub fn project_tree<D: DataSource>(
 /// What a document's head and body need before its root is written, from
 /// its tree alone (a streamed page sends them first): the `@keyframes`
 /// rules its elements' animations name, whether an element is the page's
-/// scroller, and the first eager image — as the walk finds them.
-pub fn before_root(tree: &DocTree, plan: &exact_plan::Plan) -> (String, bool, Option<HeroImage>) {
+/// scroller, the first eager image and [`Document::shown_views`] — as the walk finds them.
+pub fn before_root(
+    tree: &DocTree,
+    plan: &exact_plan::Plan,
+) -> (String, bool, Option<HeroImage>, Vec<u32>) {
     before_root_with(tree, plan, None)
 }
 
@@ -359,7 +370,7 @@ pub fn before_root_with(
     tree: &DocTree,
     plan: &exact_plan::Plan,
     tables: Option<&NodeTables>,
-) -> (String, bool, Option<HeroImage>) {
+) -> (String, bool, Option<HeroImage>, Vec<u32>) {
     let mut keyframes = SortedMap::new();
     let mut scroll = false;
     for node in tree.nodes() {
@@ -389,6 +400,7 @@ pub fn before_root_with(
         keyframes.values().map(String::as_str).collect(),
         scroll,
         before.hero.map(|(_, hero)| hero),
+        before.shown_views,
     )
 }
 
@@ -402,9 +414,11 @@ fn walk<D: DataSource>(
 ) -> Result<(Document, Option<Computed>), DocumentError> {
     let _roles = runner.bind_roles(); // Its own (LLP 1121 stage 5).
     let row_themed = |id: ViewId, style: exact_kernel::StyleId| runner.row_themed(id, style);
+    let site = |id: ViewId| runner.site_of(id).map(|(site, _)| site);
     let src = KernelSource {
         kernel: runner.kernel(),
         row_themed: &row_themed,
+        site: &site,
         bare,
     };
     let roots = runner.roots();
@@ -414,27 +428,28 @@ fn walk<D: DataSource>(
         .filter_map(|id| runner.press_writes_router(*id).map(|writes| (*id, writes)))
         .collect();
     let site_of = |id: ViewId| runner.plan_site_of(id);
-    let (out, held, keyframes, scroll_document, computed, _, hero_image, controls) = write(
-        &src,
-        &roots,
-        handlers,
-        presses,
-        runner.plan(),
-        &site_of,
-        runner.waiting_routes(),
-        &runner.declared_parents(),
-        font_names_for_runner(runner),
-        SymbolStyle::new(runner.direction()),
-        computed,
-        Writing {
-            origin,
-            js_target: !bare,
-            prioritize_image: !bare,
-            tables,
-            anchors: (!bare).then(|| runner.anchors()),
-            ..Writing::at(location)
-        },
-    )?;
+    let (out, held, keyframes, scroll_document, computed, _, hero_image, shown_views, controls) =
+        write(
+            &src,
+            &roots,
+            handlers,
+            presses,
+            runner.plan(),
+            &site_of,
+            runner.waiting_routes(),
+            &runner.declared_parents(),
+            font_names_for_runner(runner),
+            SymbolStyle::new(runner.direction()),
+            computed,
+            Writing {
+                origin,
+                js_target: !bare,
+                prioritize_image: !bare,
+                tables,
+                anchors: (!bare).then(|| runner.anchors()),
+                ..Writing::at(location)
+            },
+        )?;
     let document = Document {
         lang: runner.page_lang().into(),
         dir: runner.direction().into(),
@@ -447,6 +462,7 @@ fn walk<D: DataSource>(
         keyframes,
         scroll_document,
         hero_image,
+        shown_views,
         controls,
     };
     Ok((document, computed))
@@ -478,6 +494,7 @@ fn write<S: Source>(
         Option<Computed>,
         String,
         Option<HeroImage>,
+        Vec<u32>,
         Vec<ViewId>,
     ),
     DocumentError,
@@ -556,6 +573,7 @@ fn write<S: Source>(
             priority_at: walk.image_priority_at,
             ..hero
         }),
+        before.shown_views,
         walk.controls,
     ))
 }
@@ -1222,7 +1240,13 @@ impl<S: Source> Walk<'_, '_, S> {
         let list = node.node_type == exact_kernel::NodeType::List
             && node.props.bool(PropId::Virtualized) != Some(true);
         let child_menu = menu_for_children(&node, tag, in_menu, self.protocol);
-        let (declared, arriving) = self.placed_children(id, &children);
+        // `defer="open"|"idle"` leaves children out of the served page; `defer="shown"` writes them.
+        let deferred = node.props.str(PropId::Defer).is_some_and(|w| w != "shown");
+        let (declared, arriving) = if deferred {
+            Default::default()
+        } else {
+            self.placed_children(id, &children)
+        };
         for child in declared.iter().copied() {
             self.anchor(|anchors| anchors.before(child));
             let item = if list {
@@ -1262,7 +1286,9 @@ impl<S: Source> Walk<'_, '_, S> {
                 self.out.push_str("</div>");
             }
         }
-        self.anchor(|anchors| anchors.after(id));
+        if !deferred {
+            self.anchor(|anchors| anchors.after(id));
+        }
         for child in arriving {
             self.moved(child, Some(id), symbol_style, row, child_menu)?;
         }

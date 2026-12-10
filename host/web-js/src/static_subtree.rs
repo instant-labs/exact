@@ -386,11 +386,9 @@ impl Em<'_> {
                 Site::Node(n) => {
                     let row = em.plan.node(NodesId(n));
                     let nt = NodeType::from_wire(row.node_type);
-                    let is_svg = in_svg
-                        || nt.is_some_and(|t| t == NodeType::Svg || t.is_svg_element());
-                    let tag = em.parts[n as usize]
-                        .as_ref()
-                        .map_or("", |p| p.tag.as_str());
+                    let is_svg =
+                        in_svg || nt.is_some_and(|t| t == NodeType::Svg || t.is_svg_element());
+                    let tag = em.parts[n as usize].as_ref().map_or("", |p| p.tag.as_str());
                     if !is_svg
                         && !parent_blocked
                         && n != em.sites.root
@@ -497,6 +495,11 @@ impl Em<'_> {
         if self.panels.binary_search(&NodesId(i)).is_ok()
             || self.routes.binary_search(&NodesId(i)).is_ok()
             || self.answers.status_owner(i)
+            || self
+                .deferred_nodes
+                .get(i as usize)
+                .copied()
+                .unwrap_or(false)
             || self.is_motion_node(i)
             || self.reorder_handle(i)
             || commands::keeps_link_role(plan, &row, parts)
@@ -533,6 +536,7 @@ impl Em<'_> {
                     if matches!(
                         prop,
                         PropId::Portal
+                            | PropId::Defer
                             | PropId::Dataset
                             | PropId::ContextPopover
                             | PropId::ScrollFollowEnd
@@ -720,7 +724,8 @@ mod tests {
         );
         assert!(out.js.contains("\"tiny\""), "{}", out.js);
         assert!(
-            !out.js.contains("\"hero-title\",0") && out.js.contains("data-testid=\\\"hero-title\\\""),
+            !out.js.contains("\"hero-title\",0")
+                && out.js.contains("data-testid=\\\"hero-title\\\""),
             "hero descendants should live inside st() HTML string:\n{}",
             out.js
         );

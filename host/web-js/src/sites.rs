@@ -389,6 +389,52 @@ pub(super) fn sliceable_nodes(
     slice
 }
 
+/// The deferred nodes (`defer`), and the nodes that are or hold one. A node that holds one takes no
+/// repeated mount, and a deferred node keeps its own element name (`e<node>`) in a shared mount
+/// function, so each deferred body is written once under its own plan node.
+pub(super) struct DeferredNodes {
+    pub nodes: Vec<bool>,
+    pub holders: Vec<bool>,
+}
+
+pub(super) fn deferred_nodes(plan: &Plan, sites: &Sites) -> DeferredNodes {
+    fn visit(plan: &Plan, sites: &Sites, site: Site, out: &mut DeferredNodes) -> bool {
+        let children = match site {
+            Site::Node(i) => {
+                let deferred = plan
+                    .node(exact_plan::NodesId(i))
+                    .bindings
+                    .iter()
+                    .map(|b| plan.binding(b))
+                    .any(|b| b.kind == BindingKind::Prop && b.id == PropId::Defer as u16);
+                out.nodes[i as usize] = deferred;
+                let mut holds = deferred;
+                for &child in sites.of_node(i) {
+                    holds |= visit(plan, sites, child, out);
+                }
+                out.holders[i as usize] = holds;
+                return holds;
+            }
+            Site::Region(r) => plan
+                .region(exact_plan::RegionsId(r))
+                .arms
+                .iter()
+                .flat_map(|arm| sites.of_arm(arm.0)),
+        };
+        let mut holds = false;
+        for &child in children {
+            holds |= visit(plan, sites, child, out);
+        }
+        holds
+    }
+    let mut out = DeferredNodes {
+        nodes: vec![false; plan.nodes.len()],
+        holders: vec![false; plan.nodes.len()],
+    };
+    visit(plan, sites, Site::Node(sites.root), &mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use crate::emit::emit;

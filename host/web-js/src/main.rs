@@ -20,6 +20,8 @@ mod calls;
 mod canvas;
 mod code;
 mod compile_serve;
+#[cfg(test)]
+mod defer_tests;
 mod emit;
 #[cfg(test)]
 mod emit_tests;

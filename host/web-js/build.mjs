@@ -26,6 +26,7 @@ import { brotliCompressSync, constants } from 'node:zlib';
 import '../../scripts/installed.mjs';
 import { transformSync, parseSync, Visitor } from 'rolldown/utils';
 import { copyGpuCache } from './gpu-cache.mjs';
+import { deferredViewsPlugin, writeDeferredViews } from './defer-split.mjs';
 import { absent, analyze, planRules, rootOf, tokens as pageTokens, written } from './page-style.mjs';
 import { writers } from './writers.mjs';
 import { namesFetchOptions } from './stream-names.mjs';
@@ -888,7 +889,7 @@ vgen.write('main-server.js', [
   "import { viewportFacts } from './facts.js'; import { answers } from './checkpoint.js';",
   ...(production ? [] : ["import { sourceFaultSpec, hasSourceRule } from './faults.js';"]),
   `import { markBars, ${dialogs ? 'markMenuItems, ' : ''}routeTitle } from './navigation.js';`,
-  "import { markRoutes } from './document.js';",
+  "import { markRoutes, shownViews } from './document.js';",
   ...(ts ? ["import './ts-link.js';", "import { unfinishedIO } from './ts-fetch.js';"] : []),
   ...(rustHost.clock ? ["import './rust-link.js';"] : []),
   ...(rustLinked ? [`import { install } from './${rustHost.loader}';`] : []),
@@ -960,7 +961,7 @@ vgen.write('main-server.js', [
   ...(dialogs ? ['  markMenuItems(document.getElementById("exact-root"));'] : []),
   '  const hero = document.heroPreload(); // before the root is written: it marks the hero <img>',
   '  const root = document.getElementById("exact-root");',
-  '  return { root: document.rootHTML(resolvedLanguage()?.[1]), held: document.heldHTML(resolvedLanguage()?.[1]), hero, title: Head.headTitle ?? routeTitle(root), description: Head.headDescription, image: Head.headImage, canonical: Head.headCanonical, robots: Head.headRobots, themeColor: Head.headThemeColor,',
+  '  return { root: document.rootHTML(resolvedLanguage()?.[1]), held: document.heldHTML(resolvedLanguage()?.[1]), hero, views: shownViews(), title: Head.headTitle ?? routeTitle(root), description: Head.headDescription, image: Head.headImage, canonical: Head.headCanonical, robots: Head.headRobots, themeColor: Head.headThemeColor,',
   // The manifest's origin, against which a crawler's URLs are made absolute (page.rs `page_head`).
   `    origin: ${JSON.stringify(manifest.app?.origin ?? null)}, status: Head.headStatus ?? null, time: clock.now, ...answers(planResources, types[2], sourceTypes${production ? '' : ', sourceFaultSpec, hasSourceRule'}),`,
   // Each resource whose source failed, with its message: the server's log names it (render.mjs), as the page cannot.
@@ -1200,8 +1201,9 @@ let seamChunk = null, storeKeyChunk = null, symbolsChunk = null, preparedChunks 
 // import, never chunks reached only from authored `import()`s (LLP 1047.003 D3, expo/exact#2314). Their names, and
 // the sheet's, are written into the entry as Rolldown renders it, before it is minified and named, so the entry's
 // bytes, and any name made from them, cover them. Rolldown has rendered every chunk's modules by then.
+const pageEntry = chunk => chunk.isEntry && chunk.facadeModuleId === resolve(gen, 'main.js');
 const prepareChunks = { name: 'exact-prepare-chunks', renderChunk(code, chunk, _options, meta) {
-  if (!chunk.isEntry) return null;
+  if (!pageEntry(chunk)) return null;
   const deferred = deferredChunks(chunk.fileName, meta.chunks, ownGeneratedModule, id => this.getModuleInfo(id));
   deferredCount = deferred.length;
   const edits = new RolldownMagicString(code), sheetName = cutSheet(Object.values(meta.chunks)); // cut either way; named only by a rendered page's entry
@@ -1214,31 +1216,32 @@ const prepareChunks = { name: 'exact-prepare-chunks', renderChunk(code, chunk, _
 }, generateBundle(_, bundle) {
   if (!production) return;
   const emitted = Object.fromEntries(Object.entries(bundle).filter(([, file]) => file.type === 'chunk'));
-  const entry = Object.values(emitted).find(chunk => chunk.isEntry);
+  const entry = Object.values(emitted).find(pageEntry);
   preparedChunks = entry ? deferredChunks(entry.fileName, emitted, ownGeneratedModule, id => this.getModuleInfo(id)) : [];
 } };
 {
   const b = await rolldown({ ...bundleOptions, input: resolve(gen, 'main.js'), tsconfig: ts ? resolve(tsStage, '__exact_tsconfig.json') : false, transform: { ...bundleOptions.transform, define: { ...bundleOptions.transform.define, ...versionDefines, 'import.meta.exactPageAdmits': 'undefined', 'globalThis.__exactRender': 'false' } },
-    plugins: [...scopedPlugins(), ...filteredContentNames(), prepareChunks, ...(args.includes('--inline') ? [inlineScript()] : [])], logLevel: 'warn', onLog });
+    plugins: [...(production && !devReload && !args.includes('--inline') ? [deferredViewsPlugin(gen, generatedRoots)] : []), ...scopedPlugins(), ...filteredContentNames(), prepareChunks, ...(args.includes('--inline') ? [inlineScript()] : [])], logLevel: 'warn', onLog });
   let sizeReport = null;
   const built = await b.write({ dir: out, format: 'esm', minify: true,
     ...(sizes ? { sourcemap: 'hidden', sourcemapExcludeSources: true, plugins: [{ name: 'exact-launch-sizes', generateBundle(_, bundle) {
       for (const chunk of Object.values(bundle)) if (chunk.type === 'chunk') {
-        if (chunk.isEntry) sizeReport = entrySizeReport(chunk, out);
+        if (pageEntry(chunk)) sizeReport = entrySizeReport(chunk, out);
         delete bundle[chunk.sourcemapFileName];
       }
     } }] } : {}), comments: false, entryFileNames: 'app-[hash].js', chunkFileNames: '[name]-[hash].js',
     // The seam's chunk and split runtime chunk too (LLP 1047.003 D6, LLP 1213 D1): a page loads them at once.
-    postBanner: (chunk) => chunk.isEntry || chunk.name === 'runtime' || chunk.moduleIds.includes(resolve(gen, 'ts-data.js')) ? '//# allFunctionsCalledOnLoad' : undefined,
+    postBanner: (chunk) => pageEntry(chunk) || chunk.name === 'runtime' || chunk.moduleIds.includes(resolve(gen, 'ts-data.js')) ? '//# allFunctionsCalledOnLoad' : undefined,
     // An `--inline` build is one bundle; non-inline builds split the stable runtime into its own chunk (LLP 1213 D1).
     ...runtimeManualChunks({ inline: args.includes('--inline'), devReload, ts, pageAppTs, planLength: plan.length, ownGeneratedModule, gen }) });
+  writeDeferredViews(gen, built.output);
   if (sheetNote) await outLine(sheetNote);
   if (sizeReport) await outLine(sizeReport);
   if (devReload && ts) for (const chunk of built.output.filter(file => file.type === 'chunk' && Object.keys(file.modules).includes(pageAppTs))) {
     devLogic.push(['typescript', createHash('sha256').update(readFileSync(resolve(out, chunk.fileName))).digest('hex')]);
   }
   const chunks = new Map(built.output.filter(file => file.type === 'chunk').map(file => [file.fileName, file]));
-  const entry = built.output.find(file => file.type === 'chunk' && file.isEntry);
+  const entry = built.output.find(file => file.type === 'chunk' && pageEntry(file));
   preloadModules.push(...reachableChunks([entry.fileName], name => chunks.get(name)?.imports));
   // The shell, which cannot paint before the seam answers, preloads it too, marked so a page made from the shell does not (LLP 1047.003 D6,
   // page.rs `ASKS`), and symbols.js alike, fetched for a source that names a symbol and run when one does (`symbolsFirst`). The store's key is in a chunk of its own, which a file grant's head names.

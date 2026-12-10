@@ -135,6 +135,8 @@ struct Em<'a> {
     static_subtrees: Vec<bool>,
     /// Content-addressed `s_<hash>` ids allocated for `st()` payloads (`id -> html`).
     static_ids: HashMap<String, String>,
+    /// Deferred nodes, which keep their own names (`e<node>`) in a shared mount function.
+    deferred_nodes: Vec<bool>,
     classes: Vec<String>,
     /// Each distinct set of state looks (LLP 1121 D8), `data-exact-looks` index plus one.
     looks: Vec<Vec<(u8, String)>>,
@@ -257,6 +259,7 @@ pub fn emit_with_answers(
     // route's scroller (LLP 1047.002 D1).
     let document_scroll = roots || commands::has_prop(plan, PropId::ScrollDocument);
     let use_targets = crate::svg_use::UseTargets::new(plan);
+    let deferred = sites::deferred_nodes(plan, &sites);
     let mut em = Em {
         plan,
         sites: &sites,
@@ -267,10 +270,19 @@ pub fn emit_with_answers(
         out: String::new(),
         mount_templates: Default::default(),
         next_local_element: None,
-        repeated_nodes: sites::repeated_nodes(plan, &sites),
+        repeated_nodes: {
+            let mut shapes = sites::repeated_nodes(plan, &sites);
+            for (shape, holds) in shapes.iter_mut().zip(&deferred.holders) {
+                if *holds {
+                    *shape = sites::MountShape::default();
+                }
+            }
+            shapes
+        },
         slice_nodes: Vec::new(),
         static_subtrees: Vec::new(),
         static_ids: HashMap::new(),
+        deferred_nodes: deferred.nodes,
         classes: Vec::new(),
         looks: Vec::new(),
         media_rules: Default::default(),
@@ -315,6 +327,11 @@ pub fn emit_with_answers(
     em.heights = em.drag_targets(PropId::HeightDragFor);
     em.transforms = em.drag_targets(PropId::TransformDragFor);
     em.init_slice_nodes();
+    for (slice, deferred) in em.slice_nodes.iter_mut().zip(&em.deferred_nodes) {
+        if *deferred {
+            *slice = false;
+        }
+    }
     em.init_static_subtrees();
     let top = Scope::default();
     let mut body = String::new();
@@ -893,7 +910,12 @@ impl Em<'_> {
     }
 
     fn node(&mut self, i: u32, parent: &str, scope: &Scope) -> Result<Option<String>, String> {
-        if self.static_subtrees.get(i as usize).copied().unwrap_or(false) {
+        if self
+            .static_subtrees
+            .get(i as usize)
+            .copied()
+            .unwrap_or(false)
+        {
             self.emit_static_subtree(i, parent)?;
             return Ok(None);
         }
@@ -931,6 +953,23 @@ impl Em<'_> {
         // `filterInput`'s third argument, which says the node is such a control.
         let mut control = "";
         let virtualized = self.virtualized(i)?;
+        // A view body built when first needed (`defer`): emitted as an `lv` closure whose body a
+        // production build extracts into its own module (`defer-split.mjs`).
+        let mut deferred: Option<String> = None;
+        for b in row.bindings.iter().map(|b| plan.binding(b)) {
+            if b.kind == BindingKind::Prop && b.id == PropId::Defer as u16 {
+                match style::literal(plan, plan.code(b.expr)) {
+                    Some(when @ exact_plan::str_value!()) => {
+                        deferred = Some(when.text().to_string())
+                    }
+                    _ => {
+                        return Err(format!(
+                            "node {i}: a dynamic `defer` is not in the JS target"
+                        ))
+                    }
+                }
+            }
+        }
         let element = if parts.tag == "canvas" {
             "div"
         } else {
@@ -1060,7 +1099,11 @@ impl Em<'_> {
         // Keep a unique element name for dev-reload lazy containers so inner `v0`
         // declarations do not shadow the `tp`/`rc` carry parameter.
         let e = match &mut self.next_local_element {
-            Some(next) if !status_owner && !((panel || route) && self.dev_reload) => {
+            Some(next)
+                if !status_owner
+                    && !((panel || route) && self.dev_reload)
+                    && !self.deferred_nodes[i as usize] =>
+            {
                 let name = format!("v{next}");
                 *next += 1;
                 name
@@ -1343,12 +1386,25 @@ impl Em<'_> {
             let wrap = self.uses.rt(if panel { "tp" } else { "rc" });
             let _ = write!(self.out, "{wrap}({e},{e}=>{{");
         }
+        if let Some(when) = &deferred {
+            let lv = self.uses.rt("lv");
+            let _ = write!(
+                self.out,
+                "{lv}({e},{},()=>{{",
+                serde_json::to_string(when).unwrap()
+            );
+        }
+        // A deferred body takes its own template scope when no outer binder is open, and acts as
+        // a hoist top so arms inside it lift to its closure start rather than out of its module.
+        let body = self.out.len();
         let mut slot = None;
         self.status_scope(
             i,
             &e,
             status_owner,
-            (panel || route) && self.dev_reload,
+            (panel || route) && self.dev_reload
+                || deferred.is_some()
+                    && self.mount_templates.scope_depth == self.mount_templates.declaration_depth(),
             scope,
             |em, sc, same_scope| {
                 if virtualized {
@@ -1359,6 +1415,11 @@ impl Em<'_> {
                 }
             },
         )?;
+        if deferred.is_some() {
+            let built = self.out.split_off(body);
+            self.out.push_str(&crate::hoist::top(&built));
+            let _ = write!(self.out, "}},{i});");
+        }
         self.live_time(i, element, &e, scope)?;
         if panel || route {
             if let Some(sh) = self.shared_node_js(i, scope) {
