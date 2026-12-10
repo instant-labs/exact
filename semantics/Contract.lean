@@ -55,3 +55,5 @@ import Contract.ExpandInstance
 import Contract.ExpandMap
 import Contract.BootSound
 import Contract.StaticSubtree
+import Contract.DeferredViewBase
+import Contract.DeferredView
