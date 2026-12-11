@@ -18,8 +18,9 @@ let Routes = [];
 export let Names = [];
 let ExtDefault = false, ExtFallback = -1;
 const names = p => p.split("/").filter(s => s[0] === ":").map(s => s.slice(1));
-const parseRoutes = table => table.map(([name, pattern, parent, tab, notfound, external = 0, fb = -1]) => ({ name, pattern, parent, tab, notfound, ext: !!external, fb }));
-/** The plan's route table: [name, pattern, parent, tab, notfound, ext?, fb?] rows. */
+const parseRoutes = table => table.map(([name, pattern, parent, tab, notfound, external = 0, fb = -1, links]) => ({ name, pattern, parent, tab, notfound, ext: !!external, fb, links }));
+/** The plan's route table: [name, pattern, parent, tab, notfound, ext?, fb?] rows. EXACT: and `links`, the values of
+ * the route's parameter that a link reaches in place, where the route lists them (`links=`). */
 export function routes(table, ext = null) {
   Routes = parseRoutes(table);
   Valid = null;
@@ -76,6 +77,17 @@ function matchRoute(url) {
   return nf < 0 ? null : [nf, empty()];
 }
 const roots = () => { const r = Routes.map((x, i) => x.tab ? i : -1).filter(i => i >= 0); return r.length || !Routes.length ? r : [0]; };
+/** EXACT: whether a link to `location` (a path and query) is followed in place: a declared route matches it, never only
+ * the notfound fallback, and where the route lists its links (`links=`) its parameter's value is one of them. A link to
+ * another value under the pattern is the browser's to load, fragment and all: the server says what is there, another
+ * app's page or none. The path `shown` (the visit on top's location) is followed whatever its value, since the document
+ * is already this app's there, as a fragment or query link names it (`linkDestination`). Only a link asks this: a
+ * launch, Back, Forward, the app's own verbs and the development page's `navigate` take every value the pattern does. */
+export function follows(location, shown = "") {
+  const url = canonical(location), m = matchRoute(url), route = m && Routes[m[0]], path = u => u.split("?")[0];
+  if (!route || route.notfound) return false;
+  return !route.links || route.links.includes(m[1][Names.indexOf(names(route.pattern)[0])]) || path(url) === path(shown);
+}
 function rootFor(i) {
   const rs = roots();
   if (!Routes[i].notfound) for (let c = i, k = 0; c != null && c >= 0 && k <= Routes.length; c = Routes[c].parent, k++) if (rs.includes(c)) return c;
@@ -318,6 +330,7 @@ export const x_path = (name, ...values) => path(Routes.find(r => r.name === name
  * the web host's own), and a popstate back as the navigation root's
  * `navigate` (LLP 1038 D7, D11). */
 let RouterSlot = null, Shown = null, Early = null, Again = null;
+const shownUrl = () => { const r = RouterSlot?.n?.v; return r && isValid(r) ? top_(r)[2] : ""; };
 /** The platform's own Back from the selected visit `id`, with no `navigate` handler (LLP 1115 D5): the router's `back`
  * as a commit of its own, the runner's `host_back`, for the Back or Forward `t` when one delivers it. */
 function hostBack(id, t) { const r = RouterSlot?.n.v; if (r && isValid(r) && top_(r)[0] === id && depth_(r) > 1) { const next = back_(r); if (t) Delivered.set(next, t); Origin.as(Origin.person(), () => commit(() => W(RouterSlot, next), "host back")); } }
@@ -444,7 +457,7 @@ const splitOracle = {
 export function router(slot, history) {
   RouterSlot = slot; Assigned.n = slot.n; useRouterValidation(routerValid);
   history.setSplitOracle?.(splitOracle);
-  navigationRoots(history, traversal, hostBack, hostGo, routeMatches); After.push(afterCommit); waitFor(arrived); project(slot.n?.v);
+  navigationRoots(history, traversal, hostBack, hostGo, href => follows(href, shownUrl())); After.push(afterCommit); waitFor(arrived); project(slot.n?.v);
   // The page's place as it shows another visit, taken before the tree changes (document-scroll.js `sampleBefore`), read only
   // when the router has a new value, which its commit has checked (rt.js `routerValid`)
   let seen;
@@ -473,9 +486,9 @@ export function router(slot, history) {
     if (!shown) return;
     const url = linkDestination(a, shown[2]);
     if (!url) return;
-    const to = url.pathname + url.search, m = matchRoute(canonical(to));
+    const to = url.pathname + url.search;
     const here = canonical(stripShareIdParam(to)) === shown?.[2];
-    if (url.origin !== location.origin || !m || Routes[m[0]].notfound) return;
+    if (url.origin !== location.origin || !follows(to, shown?.[2])) return;
     ev.preventDefault();
     if (!press && here) closeAutoPopoversAt(a);
     if (press || (here && !url.hash && !shown?.[5])) return;

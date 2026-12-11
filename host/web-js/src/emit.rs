@@ -1493,6 +1493,57 @@ mod tests {
         }
     }
 
+
+    /// EXACT: a route that lists its links (`links=`) carries the values in
+    /// its row of the route table, after its external policy and fallback,
+    /// written in the route or as the body of a `fn` with no parameters, an
+    /// empty list included; a route with no list keeps the row it had
+    /// (router.js `routes`, `follows`).
+    #[test]
+    fn a_route_that_lists_its_links_carries_them_in_its_row() {
+        let emit = |source: &str| super::emit(&contract::compile(source).unwrap(), false, false).unwrap().js;
+        let app = "\ncomponent Root\n  view\n    text \"a\"\n";
+        let written = emit(&format!(
+            "routes nav\n  home \"/\"\n  item \"/items/:id\" links=[\"ai\", \"com\"]\n  doc \"/docs/:page\"\n{app}"
+        ));
+        assert!(
+            written.contains(
+                "([[\"home\",\"/\",-1,0,0],[\"item\",\"/items/:id\",-1,0,0,0,-1,[\"ai\",\"com\"]],[\"doc\",\"/docs/:page\",-1,0,0]])"
+            ),
+            "{written}"
+        );
+        let named = emit(&format!(
+            "fn ids(): string[] = [\"ai\", \"com\"]\n\nroutes nav\n  home \"/\"\n  item \"/items/:id\" links=ids()\n{app}"
+        ));
+        assert!(named.contains("[\"item\",\"/items/:id\",-1,0,0,0,-1,[\"ai\",\"com\"]]"), "{named}");
+        let none = emit(&format!("routes nav\n  home \"/\"\n  item \"/items/:id\" links=[]\n{app}"));
+        assert!(none.contains("[\"item\",\"/items/:id\",-1,0,0,0,-1,[]]"), "{none}");
+    }
+
+    /// EXACT: `links=` lists one parameter's values as strings the compiler
+    /// reads as written: a route with no parameter or with two, a list that
+    /// holds another value, a `fn` whose body is no written list and a call
+    /// of anything else are each refused.
+    #[test]
+    fn a_routes_links_are_one_parameters_written_strings() {
+        let refused = |routes: &str| {
+            contract::compile(&format!(
+                "fn ids(): string[] = [\"ai\"].filter(v => v != \"\")\n\nroutes nav\n  home \"/\"\n{routes}\ncomponent Root\n  view\n    text \"a\"\n"
+            ))
+            .unwrap_err()
+            .to_string()
+        };
+        let one = "`links=` lists the values of one parameter";
+        let error = refused("  about \"/about\" links=[\"ai\"]\n");
+        assert!(error.contains(one) && error.contains("route `about` has 0"), "{error}");
+        let error = refused("  pair \"/items/:id/:part\" links=[\"ai\"]\n");
+        assert!(error.contains(one) && error.contains("route `pair` has 2"), "{error}");
+        let written = "`links=` is a list of strings the compiler reads as written";
+        for value in ["[\"ai\", 1]", "ids()", "missing()", "\"ai\""] {
+            let error = refused(&format!("  item \"/items/:id\" links={value}\n"));
+            assert!(error.contains(written) && error.contains("route `item`"), "{value}: {error}");
+        }
+    }
     /// A page's `rem` and `em` lengths and text styles are written without a
     /// kernel as a kernel writes them: each `em` against the font size the
     /// kernel resolves around it (`em` font sizes nested in a `rem` one, a

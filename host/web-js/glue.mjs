@@ -377,7 +377,9 @@ export { canonical };`],
     ['router.js', 'projected(top[0], top[5] ? `${top[2]}#${top[5]}` : top[2])', 'projected(top[0], siteLocation(top[5] ? `${top[2]}#${top[5]}` : top[2]))'],
     ['router.js', 'sampleBefore(top_(r)[0], top_(r)[2])', 'sampleBefore(top_(r)[0], siteLocation(top_(r)[2]))'],
     ['router.js', 'linkDestination(a, shown[2])', 'linkDestination(a, siteLocation(shown[2]))'],
-    ['router.js', 'm = matchRoute(canonical(to))', 'm = matchRoute(canonical(appLocation(to)))'],
+    // EXACT: a link asks `follows` at both of its entries, the router's click listener and navigation/routes.js through
+    // `projectRoots` (router.js passes it as `routeMatches`), each with the page's address.
+    ['router.js', '!follows(to, shown?.[2])', '!follows(appLocation(to), shown?.[2])'],
     ['router.js', 'canonical(stripShareIdParam(to)) === shown?.[2]', 'canonical(stripShareIdParam(appLocation(to))) === shown?.[2]'],
     ['router.js', 'const target = to + url.hash;', 'const target = appLocation(to + url.hash);'],
     ['elements.js', readFileSync(resolve(here, 'elements.js'), 'utf8').match(/let Release;[\s\S]*? : v;/)[0], `export { siteAsset as releaseAsset } from './site.js';`],

@@ -1051,6 +1051,11 @@
           "name": "external_fallback",
           "codec": "opt:routes",
           "_comment": "@ref LLP 1038 D2/D8 (expo/exact#2250): the literal `external=link` route a refused external entry redirects to, or none."
+        },
+        {
+          "name": "links",
+          "codec": "bytes",
+          "_comment": "EXACT: the values of the route's one parameter that a link reaches in place, a list<string> in the plan's value encoding, as `links=` lists them; a link to another value under the pattern is the browser's to load. Empty bytes: undeclared, so a link to any value is followed in place."
         }
       ]
     },

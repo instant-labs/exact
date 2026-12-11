@@ -70,6 +70,12 @@ impl Lowerer<'_> {
                     .collect();
                 self.b.set_route_pages(id, source, &args);
             }
+            // EXACT: the values `links=` lists, which types checked.
+            if let Some(field) = row.fields.iter().find(|f| f.name == "links") {
+                if let Ok(values) = contract_types::routes::links_values(row, field, &file.fns) {
+                    self.b.set_route_links(id, &values);
+                }
+            }
         }
         let has_restricted = table_external == exact_plan::ExternalPolicy::None
             || effective.contains(&exact_plan::ExternalPolicy::None);
@@ -366,6 +372,8 @@ fn route_policy(
             }
             // Its source call is types' and `declare_routes`'.
             ("pages", _) => continue,
+            // EXACT: as its list is.
+            ("links", _) => continue,
             ("render", _) => "`render` is a word: client, build, cached or request".to_owned(),
             ("activate", _) => "`activate` is a word: idle, never, interaction or eager".to_owned(),
             ("paint", _) => "`paint` is a word: settled or boot".to_owned(),
@@ -378,7 +386,7 @@ fn route_policy(
                     .to_owned()
             }
             (other, _) => format!(
-                "a route has no field `{other}`: it takes `render=`, `activate=`, `paint=`, `pages=`, `external=` and `fallback=`"
+                "a route has no field `{other}`: it takes `render=`, `activate=`, `paint=`, `pages=`, `links=`, `external=` and `fallback=`"
             ),
         };
         return err(

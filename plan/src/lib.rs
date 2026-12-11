@@ -498,6 +498,13 @@ impl Plan {
             {
                 return Err(bad("pages_args"));
             }
+            // EXACT: a route's listed links are strings.
+            let links = Value::from_bytes(self.bytes(route.links));
+            if route.links.len > 0
+                && !matches!(&links, Ok(Value::List(values)) if values.iter().all(|v| v.as_str().is_some()))
+            {
+                return Err(bad("links"));
+            }
         }
         if let Some(id) = self.router {
             let slot = self.slot(id);

@@ -572,3 +572,57 @@ pub(super) fn launch(
     }
     Ok(())
 }
+
+/// A route's `links=`: the values of its one parameter that a link
+/// reaches in place, which the compiler reads as written, since the router
+/// holds them before any source answers: a list of strings, or a call of a
+/// `fn` with no parameters whose body is one.
+pub fn links_values(
+    row: &contract_syntax::RouteDecl,
+    field: &contract_syntax::Attr,
+    fns: &[contract_syntax::FnDecl],
+) -> Result<Vec<String>, TypeError> {
+    let params = row
+        .pattern
+        .split('/')
+        .filter(|s| s.starts_with(':'))
+        .count();
+    if params != 1 {
+        return err(
+            "type-route-links",
+            format!(
+                "`links=` lists the values of one parameter; route `{}` has {params}",
+                row.name
+            ),
+            field.span,
+        );
+    }
+    let written = match &field.value {
+        Expr::Call(name, args, _) if args.is_empty() => fns
+            .iter()
+            .find(|f| &f.name == name && f.params.is_empty())
+            .map(|f| &f.body),
+        value => Some(value),
+    };
+    let values = match written {
+        Some(Expr::List(items, _)) => items
+            .iter()
+            .map(|item| match item {
+                Expr::Str(value, _) => Some(value.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    };
+    match values {
+        Some(values) => Ok(values),
+        None => err(
+            "type-route-links",
+            format!(
+                "`links=` is a list of strings the compiler reads as written: `links=[\"a\", \"b\"]`, or a call of a `fn` with no parameters whose body is one (route `{}`)",
+                row.name
+            ),
+            field.span,
+        ),
+    }
+}
