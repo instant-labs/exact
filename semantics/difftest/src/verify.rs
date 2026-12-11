@@ -29,6 +29,11 @@ pub struct Options {
     pub confirm: usize,
     /// Where to write the receipt as JSON too, for a tool to read.
     pub receipt_json: Option<PathBuf>,
+    /// The files whose `test` blocks and properties run, in place of the
+    /// program and the test files beside it (`test_files`); the program's
+    /// own run only when it is named. A caller that splits an app's test
+    /// files between runs names each run's share.
+    pub tests: Option<Vec<PathBuf>>,
 }
 
 impl Default for Options {
@@ -43,6 +48,7 @@ impl Default for Options {
             walk_seed: None,
             confirm: 2,
             receipt_json: None,
+            tests: None,
         }
     }
 }
@@ -105,10 +111,25 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
     let mut property_files = Vec::new();
     let mut properties = Vec::new();
     let mut authored = Vec::new();
-    let files = test_files(&file);
+    let files = match &options.tests {
+        Some(named) => named
+            .iter()
+            .map(|p| {
+                p.canonicalize()
+                    .map_err(|e| format!("{}: {e}", p.display()))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        None => test_files(&file),
+    };
     for path in &files {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            continue;
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            // The files beside the program include its own test file whether it exists or not; a
+            // file the caller names must be read.
+            Err(e) if options.tests.is_none() && e.kind() == std::io::ErrorKind::NotFound => {
+                continue
+            }
+            Err(e) => return Err(format!("{}: {e}", path.display())),
         };
         match contract_syntax::parse(&text) {
             Ok(parsed) => {

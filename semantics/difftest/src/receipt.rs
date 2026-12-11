@@ -317,14 +317,15 @@ impl Receipt<'_> {
     }
     fn command(&self) -> String {
         let o = self.options;
-        let mut command = format!(
-            "contract verify {} --walks {} --steps {} --walk-seed 0x{:016x} --confirm {}",
-            shell(self.file),
-            o.walks,
-            o.steps,
-            self.seed,
-            o.confirm
-        );
+        let mut command = format!("contract verify {}", shell(self.file));
+        for test in o.tests.iter().flatten() {
+            command.push(' ');
+            command.push_str(&shell(&crate::verify::show(test)));
+        }
+        command.push_str(&format!(
+            " --walks {} --steps {} --walk-seed 0x{:016x} --confirm {}",
+            o.walks, o.steps, self.seed, o.confirm
+        ));
         if o.runner_only {
             command.push_str(" --runner-only");
         }

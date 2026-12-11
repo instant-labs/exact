@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-pub(crate) const USAGE: &str = "usage: contract verify <file.contract> [--runner-only] [--js] [--walks N] [--steps M] [--walk-seed N] [--confirm N] [--types] [--prove <Module>] [--receipt-json <path>]
+pub(crate) const USAGE: &str = "usage: contract verify <file.contract> [<file.test.contract>…] [--runner-only] [--js] [--walks N] [--steps M] [--walk-seed N] [--confirm N] [--types] [--prove <Module>] [--receipt-json <path>]
 
 Runs delivered test prefixes, an explore script and adaptive walks on the runner,
 including seeded stores. Shrinks findings before Lean confirms the tests, explore,
@@ -17,7 +17,9 @@ Without Lean or with --runner-only, the receipt says the semantics did not run.
 --js also compares every search script on the web JS target and checks always lines.
 --types runs the Lean type checker; --prove <Module> regenerates the embedding
 and builds semantics/Apps/Proofs/<Module>.lean.
---receipt-json <path> also writes the receipt to <path> as JSON, with why verification failed.";
+--receipt-json <path> also writes the receipt to <path> as JSON, with why verification failed.
+Test files named after the program run in place of the program and the test files
+beside it; name the program too for its own test blocks.";
 
 pub fn run(args: &[String]) -> ExitCode {
     let mut file = None;
@@ -40,6 +42,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
             }
             f if !f.starts_with('-') && file.is_none() => file = Some(f.to_string()),
+            f if !f.starts_with('-') => rest.push(f.to_string()),
             _ => {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);
