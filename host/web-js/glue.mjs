@@ -176,6 +176,20 @@ export function copyBytes(from, to, stat = statSync(from)) {
   }
 }
 
+/** Copy the directory `from` into `to` as `copyBytes` copies it, each file by its bytes and each link as written, keeping
+ * the paths under `from` that `filter` takes: for a test that stages the runtime as the build lays it out, without the
+ * tests and the Rust sources beside it. */
+export function copyTree(from, to, filter = () => true) {
+  mkdirSync(to, { recursive: true });
+  for (const name of readdirSync(from)) {
+    const source = resolve(from, name);
+    if (!filter(source)) continue;
+    const stat = lstatSync(source);
+    if (stat.isDirectory()) copyTree(source, resolve(to, name), filter);
+    else copyBytes(source, resolve(to, name), stat);
+  }
+}
+
 /** Copy the host/web glue from the repository at `root` into `dir`, the input piece without the wasm host's paths
  * (input-glue.js `WASM_HOST`, LLP 1047.002 D4.1): this runtime hears its own pointers and routes its own links. Nor
  * has it the behaviours `unused` names (input.flag, LLP 1047.002 D4.2), including `menu-rows.js`'s `ROVING` cut. */
