@@ -444,6 +444,24 @@ check('Enter and Space in a pointer-opened quiet menu press nothing until a row 
   expect(await evaluate('window.menuClicks')).toEqual(['m-1']);
 }), 60000);
 
+check('blurring the invoker right after hidePopover is not undone by deferred menu close cleanup', () => inChrome(async (evaluate, press) => {
+  await evaluate(`import('./menu-rows.js').then(() => exact.menuRows())`);
+  await press('menu-open');
+  await evaluate(`new Promise(resolve => document.getElementById('menu').matches(':popover-open') && document.activeElement.id === 'm-1' ? resolve() : document.getElementById('menu').addEventListener('toggle', resolve, { once: true }))`);
+  expect(await evaluate('document.activeElement.id')).toBe('m-1');
+  // Hide the menu (browser returns focus to #menu-open), then explicitly blur #menu-open before rAF/toggle runs.
+  const active = await evaluate(`(async () => {
+    const menu = document.getElementById('menu'), open = document.getElementById('menu-open');
+    const closed = new Promise(resolve => menu.addEventListener('toggle', e => e.newState === 'closed' && resolve(), { once: true }));
+    menu.hidePopover();
+    if (document.activeElement === open) open.blur();
+    await closed;
+    await new Promise(requestAnimationFrame);
+    return document.activeElement?.id || document.activeElement?.localName || '';
+  })()`);
+  expect(active).toBe('body');
+}), 60000);
+
 check('a tablist\'s tabs and a menu\'s items move by the arrow keys', () => inChrome(async (evaluate, press, key, move) => {
   const arrow = name => key(name, name, { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35 }[name]);
   const after = async (name) => { await arrow(name); return evaluate('document.activeElement.id + " " + nav.getAttribute("navigationKey")'); };
