@@ -377,11 +377,19 @@ pub fn activation(plan: &Plan) -> String {
     // The primary input, which a request says only by its device class: a page is kept apart for a phone only when
     // the plan reads it, in code or in a `media` block.
     let reads = exact_runner::viewport_reads::Reads::of(plan);
+    let code_reads = exact_runner::viewport_reads::Reads::of_code(plan);
+    let mut viewport_fields: Vec<&str> = exact_runner::viewport::FIELDS
+        .iter()
+        .copied()
+        .filter(|field| code_reads.reads(field))
+        .collect();
+    viewport_fields.sort_unstable();
     format!(
-        "{{waits:{},kept:{},viewport:{},input:{},tools:{}}}",
+        "{{waits:{},kept:{},viewport:{},viewportFields:{},input:{},tools:{}}}",
         serde_json::to_string(&waits).unwrap(),
         runtime_kept(plan) || exact_runner::activation::wake_code(plan).is_none(),
-        exact_runner::viewport_reads::Reads::of_code(plan).any(),
+        code_reads.any(),
+        serde_json::to_string(&viewport_fields).unwrap(),
         reads.reads("pointer")
             || reads.reads("hover")
             || reads.reads("anyPointer")
@@ -474,6 +482,7 @@ component App
     .unwrap();
     assert_eq!(viewport_media(&media_only), "[]");
     assert!(activation(&media_only).contains("viewport:false"));
+    assert!(activation(&media_only).contains("viewportFields:[]"));
 
     let with_code = contract::compile(
         r#"shape Viewport
@@ -492,6 +501,7 @@ component App
     assert!(media.contains("(width >= 640px)"), "{media}");
     assert!(!media.contains("900px"), "{media}");
     assert!(activation(&with_code).contains("viewport:true"));
+    assert!(activation(&with_code).contains(r#"viewportFields:["width"]"#));
     assert!(activation(&with_code).contains("input:false"));
 
     let with_pointer = contract::compile(
@@ -499,6 +509,7 @@ component App
     )
     .unwrap();
     assert!(activation(&with_pointer).contains("input:true"));
+    assert!(activation(&with_pointer).contains(r#"viewportFields:["pointer"]"#));
 
     let with_fullscreen = contract::compile(
         "shape Viewport\n  fullscreen: bool\ncomponent App\n  resource viewport = exactViewport() as shape Viewport\n  view\n    text (viewport.fullscreen ? \"full\" : \"window\")\n",
@@ -538,6 +549,7 @@ component App
         r#"[["fullscreen",v=>v.fullscreen===true]]"#
     );
     assert!(activation(&width_and_fullscreen).contains("kept:true"));
+    assert!(activation(&width_and_fullscreen).contains(r#"viewportFields:["fullscreen","width"]"#));
 
     // `gpuTier: enum<"low", "mid", "high">` validates against `Page::default().gpu_tier()`.
     let gpu_enum = contract::compile(

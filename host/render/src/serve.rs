@@ -304,6 +304,9 @@ impl Shared {
             .map_err(std::io::Error::other)?;
         let csp = csp_policy.header_lines();
         let (can_set_status, route_can_set_status) = plan_head_flags(&plan);
+        for warning in crate::viewport::check_cache_vary(&plan) {
+            eprintln!("render: warning: {warning}");
+        }
         let permissions = exact_runner::device::permissions_policy(grants);
         let js = page::is_js(&shell);
         let reads = if js {

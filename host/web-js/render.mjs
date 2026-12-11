@@ -686,7 +686,7 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
         // A complete page marks html and names the preloads in its head; a streamed head has gone already, so the rest
         // marks it before the body and names them after the head's fields, as page.rs does.
         const pageFull = activate === 'interaction' && out.wake.some(([q]) => q === 'fullscreen');
-        const pagePreload = activate !== 'interaction';
+        const pagePreload = activate !== 'interaction' && activate !== 'never';
         const pageHead = pagePreload !== eager || pageFull !== wakeFull ? headOf(pagePreload, info.language, pageFull) : head;
         const whole = headTheme.length && shellHasManifestTheme ? disableManifestThemeColors(pageHead) : pageHead;
         const htmlAttrs = out.scrollDocument ? 'data-scrolldocument ' : '';
@@ -773,8 +773,54 @@ export function viewportOf(header) {
   return { width: size(get('sec-ch-viewport-width') ?? get('viewport-width')) ?? at.width, height: size(get('sec-ch-viewport-height')) ?? at.height,
     dark: get('sec-ch-prefers-color-scheme') === 'dark', reducedMotion: get('sec-ch-prefers-reduced-motion') === 'reduce', reducedTransparency: get('sec-ch-prefers-reduced-transparency') === 'reduce', touch: mobile === true };
 }
-// What a page laid out by the viewport asks for and varies by (LLP 1048.006 D3).
-const HINTS = 'Sec-CH-Viewport-Width, Sec-CH-Viewport-Height, Sec-CH-Prefers-Color-Scheme, Sec-CH-Prefers-Reduced-Motion, Sec-CH-Prefers-Reduced-Transparency';
+// Per-field Client Hints and Vary mapping, matching host/render/src/viewport.rs (LLP 1048.006 D3).
+const HINTED = [
+  ['width', 'Sec-CH-Viewport-Width'],
+  ['height', 'Sec-CH-Viewport-Height'],
+  ['prefersReducedMotion', 'Sec-CH-Prefers-Reduced-Motion'],
+  ['prefersReducedTransparency', 'Sec-CH-Prefers-Reduced-Transparency'],
+  ['prefersContrast', null],
+  ['prefersColorScheme', 'Sec-CH-Prefers-Color-Scheme'],
+  ['pointer', null],
+  ['hover', null],
+  ['anyPointer', null],
+  ['anyHover', null],
+];
+const DEVICE_FIELDS = ['width', 'height', 'pointer', 'hover', 'anyPointer', 'anyHover'];
+const ALL_HINTED_FIELDS = HINTED.map(([field]) => field);
+
+/** Compute per-field `Accept-CH` and `Vary` viewport header values matching host/render/src/viewport.rs. */
+export function viewportHeaders(fields, readsInput = false) {
+  const read = new Set(fields ?? []);
+  const hints = [];
+  for (const [fact, hint] of HINTED) {
+    if (hint && read.has(fact)) hints.push(hint);
+  }
+  const vary = [...hints];
+  if (read.has('width')) vary.push('Viewport-Width');
+  if (readsInput || DEVICE_FIELDS.some(f => read.has(f))) {
+    vary.push('Sec-CH-UA-Mobile', 'User-Agent');
+  }
+  return {
+    acceptCH: hints.length ? hints.join(', ') : undefined,
+    vary: vary.length ? vary.join(', ') : undefined,
+  };
+}
+
+/** Build the viewport portion of the in-memory page cache key restricted to read fields only. */
+export function viewportCacheKey(viewport, fields, readsInput = false) {
+  const read = new Set(fields ?? []);
+  const picked = {};
+  if (read.has('width')) picked.width = viewport.width;
+  if (read.has('height')) picked.height = viewport.height;
+  if (read.has('prefersColorScheme')) picked.dark = viewport.dark;
+  if (read.has('prefersReducedMotion')) picked.reducedMotion = viewport.reducedMotion;
+  if (read.has('prefersReducedTransparency')) picked.reducedTransparency = viewport.reducedTransparency;
+  if (readsInput || read.has('pointer') || read.has('hover') || read.has('anyPointer') || read.has('anyHover')) {
+    picked.touch = viewport.touch;
+  }
+  return Object.keys(picked).length ? JSON.stringify(picked) : '';
+}
 // The request headers `serve`'s page is made from: laid out for the viewport the request tells (`viewportOf`, LLP
 // 1048.006), a navigation's head sent before the render (`sec-fetch-dest`), and uncompressed (no `accept-encoding`),
 // since `serve` compresses what it sends.
@@ -783,11 +829,17 @@ const PAGE_HEADERS = ['x-exact-faults', 'cache-control', 'user-agent', 'sec-fetc
 
 export function pageServer(dist, render = renderer(dist), log = console.log) {
   const cache = new Map();
-  // Whether the plan reads the viewport, from its first render: then a page asks for the hints and varies by them.
-  // And whether it reads the primary input (`pointer`, `hover`): only then is a phone's page kept apart for it.
-  let reads = false, input = false;
+  // Exact viewport fields the plan reads, from its first render: only those fields enter Accept-CH, Vary, and cache keys.
+  let viewportFields = [], input = false;
   const brotli = header => /\bbr\b/.test(header('accept-encoding') ?? '');
-  const varies = extra => ({ vary: `Accept-Encoding${reads ? `, ${HINTS}, Viewport-Width, Sec-CH-UA-Mobile, User-Agent` : ''}`, ...(reads ? { 'accept-ch': HINTS } : {}), ...extra });
+  const varies = extra => {
+    const vh = viewportHeaders(viewportFields, input);
+    return {
+      vary: vh.vary ? `Accept-Encoding, ${vh.vary}` : 'Accept-Encoding',
+      ...(vh.acceptCH ? { 'accept-ch': vh.acceptCH } : {}),
+      ...extra,
+    };
+  };
   const send = (header, html, status, cacheControl, contentType = 'text/html; charset=utf-8') => {
     const headers = varies({ 'content-type': contentType, 'cache-control': cacheControl, ...(status === 503 ? { 'retry-after': '1' } : {}) });
     if (!brotli(header)) return { status, headers, body: html };
@@ -796,8 +848,12 @@ export function pageServer(dist, render = renderer(dist), log = console.log) {
   };
   const shared = page => page.policy === 'cached' && !page.drew && !page.clocked;
   return async function page(location, header) {
-    // Laid out for the reader's viewport (LLP 1048.006), and kept per viewport.
-    const viewport = viewportOf(header), key = () => `${location} ${JSON.stringify({ ...viewport, touch: input && viewport.touch })}`;
+    // Laid out for the reader's viewport (LLP 1048.006), keyed only by the fields the plan reads.
+    const viewport = viewportOf(header);
+    const key = () => {
+      const vp = viewportCacheKey(viewport, viewportFields, input);
+      return vp ? `${location} ${vp}` : location;
+    };
     const query = (URL.canParse(location) ? new URL(location) : renderPathURL(location)).searchParams;
     const driven = render.production === false && ['', '1'].includes(query.get('agent')) && query.get('failFetch') === '1';
     let faults;
@@ -816,7 +872,9 @@ export function pageServer(dist, render = renderer(dist), log = console.log) {
     const asked = directives(header('cache-control')), revalidate = asked.has('no-cache') || asked.has('no-store') || Number(asked.get('max-age')) === 0;
     if (hit && hit.until > Date.now() && !revalidate) return send(header, hit.html, hit.status, hit.cacheControl);
     const begun = await render.begin(location, viewport, faults);
-    reads = !!begun.readsViewport;
+    viewportFields = Array.isArray(begun.viewportFields)
+      ? begun.viewportFields
+      : (begun.readsViewport ? ALL_HINTED_FIELDS : []);
     input = !!begun.readsInput;
     const keep = page => {
       // Keep a `cached` route's page 60 s and share it, unless its render drew randomness: a draw is the device's (LLP

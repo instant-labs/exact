@@ -58,6 +58,7 @@ pub use serve::{
 };
 use page_url::render_ctx;
 pub use source::Anonymous;
+pub use viewport::check_cache_vary;
 
 // The render never lays out (the projection is style rows, not boxes): its
 // kernels keep no layout engine tree unless something asks for a layout.

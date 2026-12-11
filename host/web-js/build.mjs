@@ -955,7 +955,7 @@ vgen.write('main-server.js', [
   siteBase === '/' ? '  route = routeAt(location.pathname + location.search);' : '  route = routeAt(appLocation(location.pathname + location.search));',
   '  const [render, activate] = pages[route] ?? ["build", "inferred"];',
   // `language`: the resolved table's `lang` and `dir`, else the plan's `manifest_lang()` and `ltr`, which the page's head carries (render.mjs `headOf`).
-  `  return { activate: ["idle", "interaction", "never", "eager"].includes(activate) ? activate : "inferred", policy: render, notfound: !!pages[route]?.[2], readsViewport: activation.viewport, readsInput: activation.input, canSetStatus: canSetStatus(), language: resolvedLanguage() ?? [${JSON.stringify(planLang || webManifest.lang)}, "ltr"], wakeFullscreen: viewportMedia.some(([q]) => q === "fullscreen") };`,
+  `  return { activate: ["idle", "interaction", "never", "eager"].includes(activate) ? activate : "inferred", policy: render, notfound: !!pages[route]?.[2], readsViewport: activation.viewport, viewportFields: activation.viewportFields ?? [], readsInput: activation.input, canSetStatus: canSetStatus(), language: resolvedLanguage() ?? [${JSON.stringify(planLang || webManifest.lang)}, "ltr"], wakeFullscreen: viewportMedia.some(([q]) => q === "fullscreen") };`,
   '};',
   // A render waits for work in flight, as the render host settles (host/render/src/lib.rs `settle`, LLP 1048.000 D9):
   // requests and streams before their first message (`inflight`), a source not ready yet, an answer's I/O and timers
