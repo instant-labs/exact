@@ -657,7 +657,7 @@ pub(crate) fn settle_at<D: DataSource + 'static, F: Fn() -> D>(
             .unwrap_or_else(|| Executor::start(&grants))
     };
     // The page this render draws (`page_url`): its origin's requests are the render's own.
-    executor.set_page_origin(ctx.page_origin.as_deref());
+    executor.set_render_page(ctx.page_origin.as_deref(), page_url::draw());
     let until = Instant::now() + deadline;
     let watchdog = Watchdog::arm(settling.interrupt(), until);
     let kernel = || {
