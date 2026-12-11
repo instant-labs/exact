@@ -110,8 +110,10 @@ impl<D: DataSource> Anonymous<D> {
     }
 }
 
-/// The lines of `spec` a render holds (module doc): only exact-origin and
-/// subdomain `net.fetch` grants, never `self`, scheme-wide, or host-class lines.
+/// The lines of `spec` a render holds (module doc): exact-origin,
+/// subdomain, and `self` `net.fetch` grants (`--own-server` answers `self` on
+/// loopback, and `Grant::FetchSelf` admits nothing on a native host without
+/// it), never scheme-wide or host-class lines.
 fn held(spec: &str) -> String {
     use ibex2::grant::{Grant, GrantSet};
     spec.lines()
@@ -119,9 +121,12 @@ fn held(spec: &str) -> String {
         .filter(|line| {
             GrantSet::parse(line).is_ok_and(|set| {
                 !set.is_empty()
-                    && set
-                        .iter()
-                        .all(|g| matches!(g, Grant::Fetch(_) | Grant::FetchSubdomains(_)))
+                    && set.iter().all(|g| {
+                        matches!(
+                            g,
+                            Grant::Fetch(_) | Grant::FetchSelf | Grant::FetchSubdomains(_)
+                        )
+                    })
             })
         })
         .collect::<Vec<_>>()
@@ -154,7 +159,7 @@ fn a_render_holds_only_origin_and_subdomain_fetch_lines() {
                 net.websocket loopback\nfs.read /x";
     assert_eq!(
         held(spec),
-        "net.fetch https://api.test\nnet.fetch https://*.cdn.test"
+        "net.fetch https://api.test\nnet.fetch https://*.cdn.test\nnet.fetch self"
     );
 }
 

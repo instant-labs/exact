@@ -1,11 +1,11 @@
-//! A render's fetch of the app's own server: a data module's plain GET of
-//! `/api/`, `/services/` or `/user/` at the page's origin (its relative
-//! fetch resolved against the page, as the browser resolves it), forwarded
-//! to the server that started this host at a loopback origin
-//! (`--own-server`), as the browser's page sends it to the site that served
-//! it. No cookie goes along, no redirect is followed and no other origin is
-//! taken; anything else goes to the executor's core, which admits only what
-//! a named line does.
+//! A render's fetch of the app's own server: a data module's plain GET at the
+//! page's origin under `net.fetch self` (its relative fetch resolved against
+//! the page, as the browser's admission.js admits it), forwarded to the
+//! server that started this host at a loopback origin (`--own-server`), as
+//! the browser's page sends it to the site that served it. No cookie goes
+//! along, no redirect is followed and no other origin is taken; anything
+//! else goes to the executor's core, which admits only what a named line
+//! does.
 use exact_runner::{Outcome, Request, Response};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -49,19 +49,29 @@ pub(crate) fn address() -> Option<&'static str> {
     OWN_SERVER.get().map(String::as_str)
 }
 
-/// The path and query of a plain GET (no body, stream or file) of
-/// `/api/`, `/services/` or `/user/` at `origin`, the page's: an absolute URL,
-/// as the data module's prelude resolves every relative one against the page,
-/// whose scheme, host and port are the page's, with no credentials. Anything
-/// else, a string no URL parser reads among them, is no request to the app's
-/// own server.
+/// The grant line for the page's own origin. The grant set admits nothing
+/// under it on a native host, which serves no page (exact_grants
+/// `Grant::FetchSelf`); a render answers it here.
+const OWN_ORIGIN: &str = "net.fetch self";
+
+/// Whether a render's `grants` hold `net.fetch self`, under which its plain
+/// GETs at the page's origin go to the own server.
+pub(crate) fn own_origin(grants: &str) -> bool {
+    grants.lines().any(|line| line.trim() == OWN_ORIGIN)
+}
+
+/// The path and query of a plain GET (no body, stream or file) at `origin`,
+/// the page's: an absolute URL, as the data module's prelude resolves every
+/// relative one against the page, whose scheme, host and port are the page's,
+/// with no credentials. Anything else, a string no URL parser reads among
+/// them, is no request to the page's own server. The executor asks only for a
+/// render whose grants hold `net.fetch self`.
 pub(crate) fn own_path(request: &Request, origin: &str) -> Option<String> {
     let url = url::Url::parse(&request.url).ok()?;
     let own = url.origin().ascii_serialization() == origin
         && matches!(url.scheme(), "http" | "https")
         && url.username().is_empty()
-        && url.password().is_none()
-        && ["/api/", "/services/", "/user/"].iter().any(|p| url.path().starts_with(p));
+        && url.password().is_none();
     (crate::executor::plain_get(request) && own)
         .then(|| url[url::Position::BeforePath..url::Position::AfterQuery].to_owned())
 }
@@ -128,7 +138,7 @@ pub(crate) fn forward(address: &str, path: &str, headers: &[(String, String)], l
 
 #[cfg(test)]
 mod tests {
-    use super::{forward, own_path, serve_own_server};
+    use super::{forward, own_origin, own_path, serve_own_server};
     use crate::executor::answered;
     use exact_runner::{FailureKind, Outcome, Request};
     use std::io::{Read, Write};
@@ -240,27 +250,41 @@ mod tests {
         assert!(r.headers.iter().any(|(n, v)| n == "location" && v == "/elsewhere"));
     }
 
+    #[test]
+    fn only_a_render_granted_its_own_origin_forwards() {
+        assert!(own_origin("net.fetch https://api.example.com\n  net.fetch self\n"));
+        assert!(!own_origin("net.fetch https://api.example.com"));
+        assert!(!own_origin("net.fetch selfish.example"));
+    }
+
     /// What the prelude hands the host for a fetch from a page at
     /// `https://site.test/a/b` (js/src/fetch-base.test.mjs), and what of it goes
-    /// to the own server: a plain GET of its paths at the page's origin.
+    /// to the own server: a plain GET at the page's origin, by its path and query.
     #[test]
-    fn only_a_plain_get_of_an_own_server_path_at_the_pages_origin_is_forwarded() {
+    fn only_a_plain_get_at_the_pages_origin_is_forwarded() {
         const PAGE: &str = "https://site.test";
         let own = |url: &str| own_path(&Request::get(url), PAGE);
-        assert_eq!(own("https://site.test/api/lists").as_deref(), Some("/api/lists"));
-        assert_eq!(own("https://site.test/services/rpc/x?y=1#part").as_deref(), Some("/services/rpc/x?y=1"));
-        assert_eq!(own("https://SITE.test:443/user/me").as_deref(), Some("/user/me"));
-        assert_eq!(own("https://site.test/assets/x.json"), None);
+        // A rooted path, a relative one (`data.json`), and an absolute URL at the page's origin.
+        assert_eq!(own("https://site.test/services/rpc/x").as_deref(), Some("/services/rpc/x"));
+        assert_eq!(own("https://site.test/a/data.json").as_deref(), Some("/a/data.json"));
+        assert_eq!(own("https://site.test/get/acme.com?x=1#part").as_deref(), Some("/get/acme.com?x=1"));
+        assert_eq!(own("https://SITE.test:443/api/lists").as_deref(), Some("/api/lists"));
+        assert_eq!(own("https://site.test/assets/x.json").as_deref(), Some("/assets/x.json"));
+        // Another origin, a scheme-relative URL resolved to one, another port or scheme, credentials.
         let credentials = ["https://", "user", ":", "pw", "@", "site.test/api/x"].concat();
         for url in [
             "https://elsewhere.example/api/x",
+            "https://sub.site.test/api/x",
             "https://site.test:8443/api/x",
             "http://site.test/api/x",
+            "https://site.test.elsewhere.example/api/x",
             credentials.as_str(),
-            "/api/lists",
-            "//site.test/api/x",
         ] {
             assert_eq!(own(url), None, "{url}");
+        }
+        // A string the prelude never hands a host with a page: no URL, so no request of the page's.
+        for url in ["/api/lists", "//site.test/api/x", "data.json", "", "https://"] {
+            assert_eq!(own(url), None, "{url:?}");
         }
         let mut post = Request::get("https://site.test/api/x");
         post.method = "POST".into();

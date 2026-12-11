@@ -94,6 +94,9 @@ pub(crate) fn answered(outcome: Outcome) -> exact_runner::Response {
 pub struct Executor {
     core: Core,
     wake: Arc<(Mutex<bool>, Condvar)>,
+    /// The grants hold `net.fetch self` (`own_server::own_origin`), so a plain GET at the page's origin goes
+    /// to the own server.
+    own_origin: bool,
     /// The origin of the page this executor's render draws (`crate::page_url`), set before its requests run.
     page_origin: String,
 }
@@ -149,12 +152,13 @@ impl Executor {
             BUDGET,
         );
         core.set_shared_http_cache(cache);
+        let own_origin = crate::own_server::own_origin(grants);
         let page_origin = crate::page_url::NO_ORIGIN.to_owned();
-        Self { core, wake, page_origin }
+        Self { core, wake, own_origin, page_origin }
     }
 
-    /// The origin of the page the next render draws (`RenderWeb::page_origin`), whose plain GETs of the app's own
-    /// server go there (a pooled executor serves one render at a time); with none, [`crate::page_url::NO_ORIGIN`].
+    /// The origin of the page the next render draws (`RenderWeb::page_origin`), whose plain GETs go to the own server
+    /// under `net.fetch self` (a pooled executor serves one render at a time); with none, [`crate::page_url::NO_ORIGIN`].
     pub(crate) fn set_page_origin(&mut self, origin: Option<&str>) {
         origin.unwrap_or(crate::page_url::NO_ORIGIN).clone_into(&mut self.page_origin);
     }
@@ -184,11 +188,13 @@ impl Executor {
             }));
             return self.core.run_owned(request, Some(read));
         }
-        // A plain GET of the app's own server goes to the server that started this host (`--own-server`), on the
-        // request's lane as an asset read does.
+        // A plain GET of the page's own origin, under `net.fetch self`, goes to the server that started this host
+        // (`--own-server`), on the request's lane as an asset read does.
         let forwarded = match (&work, crate::own_server::address()) {
-            (None, Some(address)) => crate::own_server::own_path(&request.request, &self.page_origin)
-                .map(|path| (address, path, request.request.headers.clone())),
+            (None, Some(address)) if self.own_origin => {
+                crate::own_server::own_path(&request.request, &self.page_origin)
+                    .map(|path| (address, path, request.request.headers.clone()))
+            }
             _ => None,
         };
         if let Some((address, path, headers)) = forwarded {

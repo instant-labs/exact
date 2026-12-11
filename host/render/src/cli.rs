@@ -41,11 +41,10 @@ use super::*;
 ///
 /// `--own-server <origin>` is the server that started this host, an
 /// `http://` origin on loopback: a render forwards its data module's plain
-/// GET of `/api/`, `/services/` or `/user/` at the page's origin there,
-/// with no cookie ([`serve_own_server`]); without it such a fetch is
-/// refused. A page is at the URL its embedder names for it
-/// (`Exact-Page-Url`, served), else at its location on `--origin`, else at
-/// none of its own (`page_url`).
+/// GET at the page's origin there, under `net.fetch self`, with no cookie
+/// ([`serve_own_server`]); without it such a fetch is refused. A page is at
+/// the URL its embedder names for it (`Exact-Page-Url`, served), else at its
+/// location on `--origin`, else at none of its own (`page_url`).
 ///
 /// `--assets <dir>` is the app's `assets/` as its web build writes them:
 /// a render answers its data module's fetch of a rooted `/assets/<path>`
