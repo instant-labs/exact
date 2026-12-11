@@ -748,6 +748,7 @@ pub(super) fn compile_file(
             transient: false,
             keep: false,
             gate: None,
+            role: contract_syntax::ResourceRole::Primary,
             span: at,
         });
         wrapper.provides.push(Binding {

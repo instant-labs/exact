@@ -90,8 +90,9 @@ pub fn check_surface_arguments(
             related: Vec::new(),
         }
     }
-    fn walk(nodes: &[Node], declared: &BTreeMap<String, Vec<String>>, out: &mut Vec<AnalyzeError>) {
-        for node in Node::walk(nodes) {
+    let mut out = Vec::new();
+    for component in &file.components {
+        for node in Node::walk(&component.view) {
             let Node::Element { tag, attrs, .. } = node else {
                 continue;
             };
@@ -110,9 +111,9 @@ pub fn check_surface_arguments(
                     if let Expr::NamedArg(field, _, span) = arg {
                         if !fields.contains(field) {
                             out.push(finding(
-                                        format!("unknown surface argument `{field}` for `{name}`; the game declares: {} (.shells/surfaces.json, from its last GPU build)", fields.join(", ")),
-                                        *span,
-                                    ));
+                                format!("unknown surface argument `{field}` for `{name}`; the game declares: {} (.shells/surfaces.json, from its last GPU build)", fields.join(", ")),
+                                *span,
+                            ));
                         }
                     }
                 }
@@ -131,10 +132,6 @@ pub fn check_surface_arguments(
                 }
             }
         }
-    }
-    let mut out = Vec::new();
-    for component in &file.components {
-        walk(&component.view, declared, &mut out);
     }
     if out.is_empty() {
         Ok(())

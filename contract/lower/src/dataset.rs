@@ -274,30 +274,13 @@ pub fn hatch_words(file: &File) -> Vec<(String, Span)> {
 }
 
 fn attr_words(file: &File, pick: impl Fn(&Attr) -> Option<String> + Copy) -> Vec<(String, Span)> {
-    fn walk(
-        nodes: &[Node],
-        out: &mut Vec<(String, Span)>,
-        pick: impl Fn(&Attr) -> Option<String> + Copy,
-    ) {
-        for n in nodes {
-            match n {
-                Node::Element {
-                    attrs, children, ..
-                } => {
-                    out.extend(attrs.iter().filter_map(|a| pick(a).map(|w| (w, a.span))));
-                    walk(children, out, pick);
-                }
-                node => {
-                    for list in node.child_lists() {
-                        walk(list, out, pick);
-                    }
-                }
-            }
-        }
-    }
     let mut out = Vec::new();
     for c in &file.components {
-        walk(&c.view, &mut out, pick);
+        for n in Node::walk(&c.view) {
+            if let Node::Element { attrs, .. } = n {
+                out.extend(attrs.iter().filter_map(|a| pick(a).map(|w| (w, a.span))));
+            }
+        }
     }
     out
 }

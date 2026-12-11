@@ -239,6 +239,16 @@ pub(crate) fn refuse_bare_outline(
 pub fn row_name(name: &str) -> &str {
     if state_target(name).is_some() {
         name
+    } else if let Some((query, row)) = contract_syntax::media::media_of(name) {
+        if query.ends_with(" :focus-visible") {
+            match row {
+                "outline" => ":focus-visible outline",
+                "outline-offset" => ":focus-visible outline-offset",
+                _ => row,
+            }
+        } else {
+            row
+        }
     } else {
         contract_syntax::media::base_attr(name)
     }

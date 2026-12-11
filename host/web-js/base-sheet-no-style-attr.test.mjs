@@ -34,6 +34,7 @@ test('companion runtime JS modules contain zero [style*= or [style$= selectors',
     'host/web/navigation/type.js',
     'host/web/gpu-children.js',
     'host/web/menu-rows.js',
+    'host/web/look.mjs',
     'host/web-js/agent.js',
     'host/web-js/conform-cut.mjs',
   ];
