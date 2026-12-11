@@ -381,6 +381,9 @@ flagFalse('focus.js', [['AUTOFOCUS', hasAutofocus], ['BOOT_AUTOFOCUS', bootAutof
 // Canvas 2D surfaces (a loaded chunk: this runtime's engine over the web host's own replayer) are drawn by the Rust
 // data module, or by a TypeScript source's `draw` in the page (ts-draw.js, in the same chunk).
 const canvas2d = existsSync(resolve(gen, 'canvas2d.flag'));
+// The generated modules name what they import by a path relative to themselves, so the build's output does not
+// depend on the directory it was built in.
+const fromGen = (path) => `./${relative(realpathSync(gen), path).split(sep).join('/')}`;
 // `exactTime`: the runner's reserved source (runner/src/time.rs), answered before the app's, as the web host tells the
 // wasm runner (navigation.js). The whole map: its type strings hold braces, so a source sorted before it (`advance`, a
 // nested shape) once hid `exactTime` and its app could not boot.
@@ -519,7 +522,7 @@ if (canvas2d && !rust && !tsDraws && gpuSurfaces) {
   const names = readFileSync(resolve(gen, 'canvas2d.flag'), 'utf8').split('\n').filter(Boolean);
   await fail(`${app}: nothing draws the canvas surface${names.length === 1 ? '' : 's'} ${names.join(', ')}: ${hasOwnGpu ? `the GPU module registers ${gpuSurfaces.join(', ') || 'no surface'}` : 'the app has no GPU module'}, and ${ts ? 'app.ts exports no `draw`' : 'it has no data source to draw on Canvas 2D'}`, 1);
 }
-if (tsDraws) vgen.write('ts-draw.js', hostSrc(resolve(here, 'ts-draw.js')).replace('__APP_TS__', pageAppTs).replace('__RECORDER__', resolve(root, 'canvas/recorder.js')));
+if (tsDraws) vgen.write('ts-draw.js', hostSrc(resolve(here, 'ts-draw.js')).replace('__APP_TS__', fromGen(pageAppTs)).replace('__RECORDER__', fromGen(resolve(root, 'canvas/recorder.js'))));
 if (tsDraws) vgen.write('path2d.js', 'export const browserPath2D = globalThis.Path2D;\n');
 vgen.write('draw.js', tsDraws ? "export { drawer } from './ts-draw.js';\n" : 'export const drawer = null;\n');
 const normalizeGrants = async (label, spec, stem) => {
@@ -834,7 +837,7 @@ const storageGrants = tsGrantSet.entries.some(([, , grant]) => ['fs-read', 'fs-w
 const storageFlag = 'const STORAGE_GRANTED = true;';
 const tsData = localImports(hostSrc(resolve(here, 'ts-data.js')));
 for (const line of [uploadsImport, storageFlag, streamImport]) if (!tsData.includes(line)) throw new Error(`host/web-js/ts-data.js: build.mjs replaces a line it no longer has: ${line}`);
-if (ts) vgen.write('ts-data.js', localImports((seamLazy ? "import './held-hooks.js';\n" : '') + tsData.replace("'__APP_TS__'", () => JSON.stringify(pageAppTs))
+if (ts) vgen.write('ts-data.js', localImports((seamLazy ? "import './held-hooks.js';\n" : '') + tsData.replace("'__APP_TS__'", () => JSON.stringify(fromGen(pageAppTs)))
   .replace(uploadsImport, streams ? uploadsImport : "import { data as runtime } from './rt.js'; const ledger = runtime.uploads, requestKey = () => undefined;")
   .replace(streamImport, streams ? streamImport : 'Promise.reject(new Error("this page was built without the stream reader"))')
   .replace(storageFlag, production && !storageGrants ? 'const STORAGE_GRANTED = false;' : storageFlag)
@@ -1223,7 +1226,7 @@ const prepareChunks = { name: 'exact-prepare-chunks', renderChunk(code, chunk, _
   const b = await rolldown({ ...bundleOptions, input: resolve(gen, 'main.js'), tsconfig: ts ? resolve(tsStage, '__exact_tsconfig.json') : false, transform: { ...bundleOptions.transform, define: { ...bundleOptions.transform.define, ...versionDefines, 'import.meta.exactPageAdmits': 'undefined', 'globalThis.__exactRender': 'false' } },
     plugins: [...(production && !devReload && !args.includes('--inline') ? [deferredViewsPlugin(gen, generatedRoots)] : []), ...scopedPlugins(), ...filteredContentNames(), prepareChunks, ...(args.includes('--inline') ? [inlineScript()] : [])], logLevel: 'warn', onLog });
   let sizeReport = null;
-  const built = await b.write({ dir: out, format: 'esm', minify: true,
+  const built = await b.write({ dir: out, format: 'esm', minify: process.env.EXACT_NO_MINIFY !== '1',
     ...(sizes ? { sourcemap: 'hidden', sourcemapExcludeSources: true, plugins: [{ name: 'exact-launch-sizes', generateBundle(_, bundle) {
       for (const chunk of Object.values(bundle)) if (chunk.type === 'chunk') {
         if (pageEntry(chunk)) sizeReport = entrySizeReport(chunk, out);
