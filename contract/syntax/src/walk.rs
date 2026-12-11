@@ -427,6 +427,42 @@ impl Node {
         }
     }
 
+    /// [`Node::exprs`], mutably.
+    pub fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        let (first, second, positional, attrs): (_, _, &mut [Expr], &mut [Attr]) = match self {
+            Node::Element {
+                positional, attrs, ..
+            } => (None, None, positional, attrs),
+            Node::Use { args, .. } => (None, None, &mut [], args),
+            Node::Children { .. } => (None, None, &mut [], &mut []),
+            Node::When { cond, .. } => (Some(cond), None, &mut [], &mut []),
+            Node::Each { list, key, .. } => (Some(list), Some(key), &mut [], &mut []),
+            Node::Match { subject, .. } => (Some(subject), None, &mut [], &mut []),
+        };
+        first
+            .into_iter()
+            .chain(second)
+            .chain(positional)
+            .chain(attrs.iter_mut().map(|a| &mut a.value))
+    }
+
+    /// Each node in `nodes` and under them, mutably, each before the nodes
+    /// under it: `visit_node` may rewrite a node in place, and the walk goes
+    /// on into the lists the node then holds. It recurses as deep as the
+    /// tree, which the parser bounds.
+    pub fn walk_mut<E>(
+        nodes: &mut [Node],
+        visit_node: &mut impl FnMut(&mut Node) -> Result<(), E>,
+    ) -> Result<(), E> {
+        for node in nodes {
+            visit_node(node)?;
+            for list in node.child_lists_mut() {
+                Node::walk_mut(list, visit_node)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Every node in `nodes` and under them, each before the nodes under it
     /// and in source order otherwise.
     pub fn walk(nodes: &[Node]) -> Walk<'_> {

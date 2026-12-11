@@ -267,6 +267,52 @@ literal such as `[1, 2]` holds its items, which share one type; a list the scree
 keeps for the session (a selection, open ids) is built in Contract, and a list the
 app keeps across launches comes from the data module.
 
+An `enum` is a value that is one of its variants, each with its own fields: a
+lifecycle's phases, each holding the data that phase has, rather than a phase
+string beside fields that only some phases fill.
+
+```contract
+enum Load
+  // Nothing asked yet.
+  Idle
+  Loading
+    generation: number
+  Loaded
+    items: string[]
+    generation: number
+  Refreshing
+    // What shows while the next answer comes.
+    items: string[]
+    generation: number
+
+fn shown(load: Load): string[] = match load {
+  case Idle => [],
+  case Loading => [],
+  case Loaded(l) => l.items,
+  case Refreshing(r) => r.items
+}
+
+fn refresh(load: Load): Load = match load {
+  case Idle => Loading(generation=1),
+  case Loading(l) => Loading(generation=l.generation + 1),
+  case Loaded(l) => Refreshing(items=l.items, generation=l.generation + 1),
+  case Refreshing(r) => Refreshing(r, generation=r.generation + 1)
+}
+```
+
+A variant is built by its name, as a record is: every field named
+(`Loading(generation=1)`), or another value of that variant and the fields it
+replaces (`Refreshing(r, generation=…)`); a variant with no fields is written
+bare (`Idle`). Each builds a `Load`. `match` takes an enum as it takes an
+option, in an expression, an action and a view: one `case` for every variant,
+each exactly once, so a variant added later is refused everywhere it is not yet
+handled. `case Loaded(l)` binds that variant's fields, and `l.items` is all a
+`case Loading(l)` could not read, since a loading value has none; `case Loading`
+leaves them unbound. The enum's own value has no fields to read, and there is
+no `case _`. A variant's name is also its fields' type, so a helper can take one
+(`fn settled(l: Loaded): Load`). Values of one enum compare with `==`. An enum
+crosses no data seam yet: a data module's sources take and answer records.
+
 ## State, derives, and actions
 
 A `state` is stored. A `derive` is a computed expression over its dependencies.
@@ -320,7 +366,7 @@ be read before its declaration. Separate branches may each declare their own
 local of the same name. Locals do not become application state.
 
 Actions support assignments to their own states and mutations, `let`, `send`,
-`refresh`, host commands, calls of actions, `if`/`else`, and option `match`
+`refresh`, host commands, calls of actions, `if`/`else`, and `match` on an option, a value or an enum
 blocks. They have no loops, `return`, or `await`. An action calls another action
 of its component, an `action` prop or an injected action as a statement:
 `arrive(path)` runs `arrive`'s statements right there, in the same commit, and

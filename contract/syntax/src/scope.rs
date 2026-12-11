@@ -238,6 +238,7 @@ fn walk(file: &mut File, scope: &Scope, seen: Option<&mut Seen>) -> Result<(), S
         sounds: _,
         shapes,
         enums,
+        sums,
         styles,
         decorations,
         decoration_scopes: _,
@@ -296,6 +297,18 @@ fn walk(file: &mut File, scope: &Scope, seen: Option<&mut Seen>) -> Result<(), S
     }
     for e in enums {
         r.scope.rename(Kind::Call, &mut e.name, e.span)?;
+    }
+    // An enum and each of its variants are shapes the file declares (the
+    // parser wrote them beside it), renamed with them.
+    for sum in sums {
+        r.scope.rename(Kind::Call, &mut sum.name, sum.span)?;
+        for variant in &mut sum.variants {
+            r.scope
+                .rename(Kind::Call, &mut variant.name, variant.span)?;
+            for field in &mut variant.fields {
+                r.ty(&mut field.ty)?;
+            }
+        }
     }
     for style in styles {
         r.rename_style(&mut style.name, style.span)?;
@@ -474,11 +487,12 @@ impl Rewriter<'_> {
                 None => None,
             };
             self.exprs(&mut res.args)?;
-            if let Some(inner) = inner {
-                self.unbind(inner);
-            }
+            // `when cond` reads what the arguments read (types: `each::gate`).
             if let Some(gate) = &mut res.gate {
                 self.expr(gate)?;
+            }
+            if let Some(inner) = inner {
+                self.unbind(inner);
             }
             self.ty(&mut res.shape)?;
             if let Some(p) = &mut res.placeholder {
@@ -785,10 +799,18 @@ impl Rewriter<'_> {
     fn element_attrs(&mut self, canvas: bool, attrs: &mut [Attr]) -> R {
         for a in attrs {
             match a.name.as_str() {
-                "class" => self.class(&mut a.value)?,
+                // A style's or a timeline's name is no value: a capitalised
+                // one read as a value would be a variant's (`expr`).
+                "class" => {
+                    self.class(&mut a.value)?;
+                    continue;
+                }
                 "animation" | "-exact-exit-animation" => self.animation(&mut a.value, true)?,
                 "animation-name" | "animationName" => self.animation(&mut a.value, false)?,
-                "animation-timeline" | "animationTimeline" => self.timeline(&mut a.value)?,
+                "animation-timeline" | "animationTimeline" => {
+                    self.timeline(&mut a.value)?;
+                    continue;
+                }
                 // `surface=name(args)`: the name is the drawing module's, not
                 // a function (types/checks.rs); only its arguments are Contract.
                 "surface" if canvas => {
@@ -813,15 +835,17 @@ impl Rewriter<'_> {
         Ok(())
     }
 
-    /// `class=Name` and `class=(c ? A : B)` name styles (LLP 1017 P6).
+    /// `class=Name` and `class=(c ? A : B)` name styles (LLP 1017 P6); a
+    /// ternary's condition, and any other value, are values.
     fn class(&mut self, value: &mut Expr) -> R {
         match value {
             Expr::Ident(name, span) => self.rename_style(name, *span),
-            Expr::Ternary(_, yes, no, _) => {
+            Expr::Ternary(cond, yes, no, _) => {
+                self.expr(cond)?;
                 self.class(yes)?;
                 self.class(no)
             }
-            _ => Ok(()),
+            _ => self.expr(value),
         }
     }
 
@@ -1005,26 +1029,38 @@ impl Rewriter<'_> {
                 }
                 Ok(())
             }
-            Expr::Ternary(_, yes, no, _) => {
+            // The condition and the subject are values; the arms name timelines.
+            Expr::Ternary(cond, yes, no, _) => {
+                self.expr(cond)?;
                 self.timeline(yes)?;
                 self.timeline(no)
             }
-            Expr::Match { some, none, .. } => {
+            Expr::Match {
+                subject,
+                var,
+                some,
+                none,
+                ..
+            } => {
+                self.expr(subject)?;
+                let mark = self.bind([var.clone()]);
                 self.timeline(some)?;
+                self.unbind(mark);
                 self.timeline(none)
             }
             // A template with no interpolation is a literal too.
-            Expr::Template(parts, span) => {
-                if let [TemplatePart::Text(text)] = parts.as_slice() {
-                    let mut literal = Expr::Str(text.clone(), *span);
-                    self.timeline(&mut literal)?;
-                    if let Expr::Str(to, _) = literal {
-                        parts[0] = TemplatePart::Text(to);
-                    }
+            Expr::Template(parts, span) if matches!(parts.as_slice(), [TemplatePart::Text(_)]) => {
+                let [TemplatePart::Text(text)] = parts.as_mut_slice() else {
+                    unreachable!("matched as one text part")
+                };
+                let mut literal = Expr::Str(text.clone(), *span);
+                self.timeline(&mut literal)?;
+                if let Expr::Str(to, _) = literal {
+                    *text = to;
                 }
                 Ok(())
             }
-            _ => Ok(()),
+            _ => self.expr(value),
         }
     }
 
@@ -1066,6 +1102,17 @@ impl Rewriter<'_> {
             Expr::Typed(inner, ty, _) => {
                 self.expr(inner)?;
                 self.ty(ty)
+            }
+            // A variant with no fields is written bare (`Local`): a shape's
+            // name as a value is no binding's, so it is the variant's.
+            Expr::Ident(name, span) if crate::parser::variant_word(name) && !self.local(name) => {
+                if let Some(seen) = self.seen.as_deref_mut() {
+                    seen.called.insert(name.clone());
+                }
+                match self.scope.get(Kind::Call, name) {
+                    Some(to) if !self.scope.shapes.contains(to) => Ok(()),
+                    _ => self.scope.rename(Kind::Call, name, *span),
+                }
             }
             _ => {
                 for (child, binds) in e.scoped_operands_mut() {

@@ -64,10 +64,14 @@ pub struct File {
     pub fonts: Vec<FontDecl>,
     /// `sound "assets/…wav"` declarations, in order (LLP 1096 D1).
     pub sounds: Vec<SoundDecl>,
-    /// `shape` declarations, in order.
+    /// `shape` declarations, in order. Each `enum` adds a shape of its own
+    /// name and one for each variant, which [`crate::sums::elaborate`] fills
+    /// once the files are merged.
     pub shapes: Vec<ShapeDecl>,
-    /// `enum` declarations, in order (#2290).
+    /// `enum` declarations of quoted strings, in order (#2290).
     pub enums: Vec<EnumDecl>,
+    /// `enum` declarations of variants, in order: tagged unions (sum types).
+    pub sums: Vec<SumDecl>,
     /// `style` declarations, in order (LLP 1017 P6).
     pub styles: Vec<StyleDecl>,
     /// Named textarea decoration rows (LLP 1114.007).
@@ -484,6 +488,32 @@ pub struct EnumDecl {
     /// Members in declaration order, each with its span.
     pub values: Vec<(String, Span)>,
     /// Where it was declared.
+    pub span: Span,
+}
+/// `enum Name` with its variants: a value is one variant, holding that
+/// variant's fields.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SumDecl {
+    /// The name, a shape's as the loader scopes it.
+    pub name: String,
+    /// Variants in declaration order.
+    pub variants: Vec<Variant>,
+    /// Where it was declared.
+    pub span: Span,
+    /// Whether [`crate::sums::elaborate`] has written it as shapes.
+    pub elaborated: bool,
+}
+/// One variant of an `enum`: a capitalized name and its fields, none for a
+/// variant that carries no data.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Variant {
+    /// The name, a shape's as the loader scopes it.
+    pub name: String,
+    /// The name as declared, which the enum's tag and field keep.
+    pub declared: String,
+    /// Fields in declaration order.
+    pub fields: Vec<Field>,
+    /// Where.
     pub span: Span,
 }
 /// One shape field.

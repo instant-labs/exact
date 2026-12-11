@@ -40,6 +40,8 @@ mod steps;
 mod steps_keyboard;
 mod steps_launch;
 mod steps_stream;
+mod sums;
+pub(crate) use sums::variant_word;
 mod tap_step;
 mod theme;
 mod ticket_step;
@@ -589,6 +591,8 @@ impl Parser {
                     file.routes = Some(self.routes_decl()?);
                 }
                 TokenKind::Ident(w) if w == "shape" => file.shapes.push(self.shape()?),
+                // `enum Name` of quoted strings is a named string enum (#2290); of variants, a sum type.
+                TokenKind::Ident(w) if w == "enum" && self.sum_ahead() => self.sum_decl(file)?,
                 TokenKind::Ident(w) if w == "enum" => file.enums.push(self.enum_decl()?),
                 TokenKind::Ident(w) if w == "style" => file.styles.push(self.style()?),
                 TokenKind::Ident(w) if w == "decoration" => {
@@ -666,7 +670,7 @@ impl Parser {
                     return self.err(
                         "syntax-expected-declaration",
                         format!(
-                        "expected `routes`, `font`, `sound`, `shape`, `style`, `decoration`, `atom`, `keyframes`, `timeline`, `color-profile`, `theme`, `fn`, `source`, `use`, `component`, or `members`, found {}",
+                        "expected `routes`, `font`, `sound`, `shape`, `enum`, `style`, `decoration`, `atom`, `keyframes`, `timeline`, `color-profile`, `theme`, `fn`, `source`, `use`, `component`, or `members`, found {}",
                         describe(other)
                     ),
                     );
@@ -894,6 +898,13 @@ impl Parser {
         let span = self.expect_word("shape")?;
         let name = self.named_ident(span)?;
         self.newline()?;
+        let fields = self.field_block("shape field")?;
+        Ok(ShapeDecl { name, fields, span })
+    }
+
+    /// The indented `name: type` lines of a shape or a variant, each name
+    /// once; `what` names the field in the refusal of a repeat.
+    fn field_block(&mut self, what: &str) -> R<Vec<Field>> {
         let fields = self.block(|p| {
             let (name, span) = p.field_name()?;
             p.expect_punct(":")?;
@@ -906,10 +917,10 @@ impl Parser {
                 .iter()
                 .find(|prior| prior.name == field.name)
             {
-                return duplicate("shape field", &field.name, field.span, first.span);
+                return duplicate(what, &field.name, field.span, first.span);
             }
         }
-        Ok(ShapeDecl { name, fields, span })
+        Ok(fields)
     }
 
     fn enum_decl(&mut self) -> R<EnumDecl> {
@@ -1046,6 +1057,22 @@ impl Parser {
             let span = self.expect_word("match")?;
             let subject = self.expr()?;
             self.newline()?;
+            if self.enum_arms_ahead() {
+                let arms = self.block(|p| {
+                    let (variant, binding, case_span) = p.enum_arm_case(span)?;
+                    p.case_end(binding.as_deref(), "statements")?;
+                    let body = p.block(|q| q.stmt())?;
+                    Ok(sums::Arm {
+                        variant,
+                        binding,
+                        body,
+                        span: case_span,
+                    })
+                })?;
+                return Ok(sums::chain::<Vec<Stmt>>(subject, arms, span)
+                    .pop()
+                    .expect("an enum match has a case"));
+            }
             if self.at_value_case_block() {
                 return self.stmt_value_match(subject, span);
             }

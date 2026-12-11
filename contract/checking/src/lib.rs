@@ -15,6 +15,8 @@ pub use values::{always_blank_text, always_empty_text, optional_value_leaves, va
 #[cfg(test)]
 mod census;
 #[cfg(test)]
+mod sums;
+#[cfg(test)]
 mod tests;
 
 /// A borrowed checking representation: type obligations and expansion stay

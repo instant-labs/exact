@@ -252,6 +252,7 @@ fn expanded_parameters(
         }),
         shapes: file.shapes.clone(),
         enums: file.enums.clone(),
+        sums: file.sums.clone(),
         fns: file.fns.clone(),
         ..File::default()
     };

@@ -331,6 +331,25 @@ impl Parser {
                     let subject = self.expr()?;
                     let below = self.last;
                     self.expect_punct("{")?;
+                    if matches!(self.peek_kind(), TokenKind::Ident(w) if w == "case")
+                        && matches!(self.peek2(), TokenKind::Ident(w) if super::sums::variant_word(w))
+                    {
+                        let mut arms = Vec::new();
+                        let mut below = below;
+                        loop {
+                            let (variant, binding, case_span) = self.enum_arm_case(span)?;
+                            self.expect_punct("=>")?;
+                            let body = self.expr()?;
+                            below = below.max(self.last);
+                            arms.push(super::sums::Arm { variant, binding, body, span: case_span });
+                            if !self.eat_punct(",") || self.at_punct("}") {
+                                break;
+                            }
+                        }
+                        self.built(below + arms.len(), span)?;
+                        self.expect_punct("}")?;
+                        return Ok(super::sums::chain::<Expr>(subject, arms, span));
+                    }
                     if self.at_value_case() {
                         return self.value_match(subject, below, span);
                     }

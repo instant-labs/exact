@@ -103,7 +103,7 @@ word.
 
 ```ebnf
 file          = { declaration } ;
-declaration   = use | shape | enum-decl | function | source | style | decoration | atom | keyframes
+declaration   = use | shape | enum-decl | sum-decl | function | source | style | decoration | atom | keyframes
               | font | sound | theme | timeline | color-profile | routes | component
               | members-block | test ;
 use           = "use" use-name { "," use-name } "from" STRING NL ;
@@ -111,6 +111,8 @@ use-name      = IDENT [ "as" IDENT ] ;
 shape         = "shape" IDENT block(field) ;
 enum-decl     = "enum" IDENT block(STRING NL) ;
 field         = FIELD ":" type NL ;
+sum-decl      = "enum" IDENT block(variant) ;      (* a sum type: one of its variants *)
+variant       = IDENT NL [ block(field) ] ;        (* capitalized; its fields, if it has any *)
 function      = "fn" IDENT "(" [ typed-params ] ")" ":" type "="
                 ( expr NL | NL INDENT expr NL DEDENT ) ;
 typed-params  = typed-param { "," typed-param } [ "," ] ;
@@ -166,6 +168,41 @@ fails, opens the start and journals one line. The place opens as a link's
 does: a folded split shows it, not the list. A state whose meaning a new
 version changed is migrated in the expression, which reads the states the
 installed version stored.
+
+An `enum` whose members are quoted strings is a named `enum<…>` (#2290); one whose
+members are capitalized names is a sum type: a value is exactly one of its
+variants, with that variant's fields. Its name and each variant's are
+capitalized, and a variant's name is a shape's, so no other shape, `fn` or component, and no binding, may
+have it (`contract-variant-name`); a `use` names each variant it writes, as it
+names a shape. A variant is built by its name as a record is, every field named
+or a base of that variant and the fields it replaces, and one with no fields is
+written bare: `Loading(generation=1)`, `Refreshing(r, generation=2)`, `Idle`, each
+a value of the enum (`type-variant-data` for a fieldless variant called or a
+data variant written bare; `type-sum-construct` for the enum's own name). A
+variant's field has a value to start from: a number, string, bool, enum, option,
+list, or a shape or enum the program declares (`type-variant-field`). The enum's
+value has no fields (`type-sum-field`); `==` compares two values of one enum.
+A `match` on one takes one `case` a variant, every variant exactly once
+(`type-match-missing`, `type-match-duplicate`, `type-match-variant`), a subject of
+that enum (`type-match-subject`), and no `_`; `case Loaded(l)` binds the
+variant's fields as a record of the variant's type (a variant's name is its
+fields' type, `fn settled(l: Loaded): Load`), `case Loaded` binds nothing, and a
+fieldless variant takes no binding (`type-match-binding`). No enum crosses the
+data seam: a source's arguments, its answer and a resource's or mutation's shape
+hold none (`type-sum-seam`).
+
+The compiler writes an enum as a shape before checking: `tag`, the variant's
+name, as an `enum<…>`, then an option per variant with fields, named as the
+variant and holding its fields' record, `some` only for the value's own variant.
+A construction is that record built in place, and a `match` a chain of option
+matches and tests of the tag. A view's `match` tests every case but its last,
+so each case owns the state of the children it draws, as an `if` chain's arm
+does; an expression's or an action's cases with one body may share one test.
+An expression match whose every case binds falls
+back, where no value reaches, on the last variant's zero value (0, `""`, `false`,
+the first member, `none`, `[]`, a shape's zeros, an enum's first variant). Every
+host, the Lean semantics and verify read that record, and so do tests: `expect
+state load.tag == "Loaded"`, `expect state load.Loaded.generation == 2`.
 
 A `source` is one HTTP request the runner makes for a `resource` or a `send`
 of its name ([Declared sources](contract-for-agents.md#declared-sources)): `url`
@@ -534,7 +571,8 @@ if            = "if" expr block(statement) [ "else" ( if | block(statement) ) ] 
 statement-match = "match" expr block(statement-case) ;
 statement-case  = "case" "some" "(" IDENT ")" block(statement)
                 | "case" "none" block(statement)
-                | "case" LITERAL block(statement) | "else" block(statement) ;
+                | "case" LITERAL block(statement) | "else" block(statement)
+                | "case" IDENT [ "(" IDENT ")" ] block(statement) ;  (* an enum's variant *)
 source-call   = IDENT "(" [ arguments ] ")" ;
 ```
 
@@ -814,7 +852,8 @@ that an action's statements may nest (`syntax-statement-depth`); a value
 edit.
 
 Both option-match arms are required exactly once; a value `match`'s are as in
-[Expressions and types](#expressions-and-types). Actions have no loops, returns,
+[Expressions and types](#expressions-and-types), and an enum match's one arm a
+variant ([enums](#declarations)). Actions have no loops, returns,
 or awaits. A standalone call statement `name(args)` is a host command when `name`
 is one. When `name` is also an action, an `action` prop or an injected
 action of the component the statement is written in, the call is refused
@@ -944,7 +983,8 @@ for           = "for" IDENT [ "," IDENT ] "in" expr "key" "=" expr block(node) ;
 view-match    = "match" expr block(view-case) ;
 view-case     = "case" "some" "(" IDENT ")" block(node)
               | "case" "none" block(node) | "case" LITERAL block(node)
-              | "else" block(node) ;
+              | "else" block(node)
+              | "case" IDENT [ "(" IDENT ")" ] block(node) ;  (* an enum's variant *)
 children      = "children" NL ;
 special-word  = "document" | "switch" | "multiple" ;
 ```
@@ -964,7 +1004,7 @@ arguments; its name starts uppercase to distinguish it from an element.
 A `for` key is a string, finite number, or boolean, with unique stable values required
 for useful row identity. Its optional second binding is the numeric row index.
 `if` conditions are boolean. Match an option with `case some(value)` and
-`case none`. Match `page.platform` with a quoted host name per case. Root regions are
+`case none`, and an enum by its variants. Match `page.platform` with a quoted host name per case. Root regions are
 refused: wrap them in an element. `children` requires a declared slot.
 
 ## Expressions and types
@@ -990,12 +1030,15 @@ arrow         = ( IDENT | "(" [ IDENT { "," IDENT } ] ")" ) "=>" expr ;
 inline-match  = "match" expr "{" "case" "some" "(" IDENT ")" "=>" expr
                 "," "case" "none" "=>" expr [ "," ] "}"
               | "match" expr "{" "case" LITERAL "=>" expr
-                { "," "case" LITERAL "=>" expr } [ "," "else" "=>" expr ] [ "," ] "}" ;
+                { "," "case" LITERAL "=>" expr } [ "," "else" "=>" expr ] [ "," ] "}"
+              | "match" expr "{" enum-case { "," enum-case } [ "," ] "}" ;
 LITERAL       = STRING | [ "-" ] NUMBER | "true" | "false" ;
+enum-case     = "case" IDENT [ "(" IDENT ")" ] "=>" expr ;
 ```
 
-A `match` takes an option apart (`case some(x)`, `case none`) or chooses by a
-value (LLP 1035.005.005); its first arm says which. A value `match`'s subject is
+A `match` takes an option apart (`case some(x)`, `case none`), takes an enum's
+value apart by its variants (`case Loaded(l)`, [enums](#declarations)), or
+chooses by a value (LLP 1035.005.005); its first arm says which. A value `match`'s subject is
 a `string`, `number`, `bool` or `enum<…>`, and each `case` one literal of that
 type, written once; the first arm whose literal `==` the subject is chosen, and
 `else` is last. Over an `enum` or a `bool`, a `match` without `else` must have
