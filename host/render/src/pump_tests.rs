@@ -60,7 +60,8 @@ fn a_render_lands_an_answer_that_yields_at_its_boot_time() {
                     clock.set(deadline);
                 }
                 ready
-            }
+            },
+            &mut Vec::new(),
         )
         .unwrap(),
         Settled::Complete
@@ -86,7 +87,8 @@ fn ready_replies_share_a_render_pump_with_count_and_time_bounds() {
                 &executor,
                 Instant::now() + std::time::Duration::from_secs(5),
                 || clock.get(),
-                || executor.drain().pop()
+                || executor.drain().pop(),
+                &mut Vec::new(),
             )
             .unwrap(),
             Settled::Complete
@@ -125,7 +127,8 @@ fn a_render_error_keeps_prior_transactions_and_leaves_later_replies_queued() {
         &executor,
         deadline,
         || clock.get(),
-        || executor.drain().pop()
+        || executor.drain().pop(),
+        &mut Vec::new(),
     )
     .is_err());
     assert_eq!(runner.data_ref().parsed, [0, 1, 2]);
@@ -136,7 +139,8 @@ fn a_render_error_keeps_prior_transactions_and_leaves_later_replies_queued() {
             &executor,
             deadline,
             || clock.get(),
-            || executor.drain().pop()
+            || executor.drain().pop(),
+            &mut Vec::new(),
         )
         .unwrap(),
         Settled::Complete
@@ -220,6 +224,7 @@ fn a_completed_render_leaves_the_next_stream_delivery_queued() {
                 }
                 delivery
             },
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(settled, Settled::Complete);

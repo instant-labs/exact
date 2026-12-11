@@ -497,6 +497,7 @@ component App
                 stored: false,
                 prerendered: false,
                 web_host,
+                location: String::new(),
                 launch: Default::default(),
                 answers: Vec::new(),
             };

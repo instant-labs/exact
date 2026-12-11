@@ -1478,4 +1478,5 @@ impl Em<'_> {
 pub use navigation::admitted_on_the_page;
 
 #[cfg(test)]
+#[path = "emit_extra_tests.rs"]
 mod emit_extra_tests;

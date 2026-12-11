@@ -1266,7 +1266,7 @@ mod http;
 use http::*;
 #[path = "serve_document.rs"]
 mod document;
-use document::{document, keys};
+use document::document;
 #[path = "serve_head_flags.rs"]
 mod head_flags;
 use head_flags::plan_head_flags;

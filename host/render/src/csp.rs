@@ -67,6 +67,7 @@ impl CspPolicy {
     /// contains inline `<style>` elements whose hashes are not already covered
     /// by this base policy (for example `<style data-exact-page>` and
     /// `<style data-exact-dyn>` on buffered rendered pages).
+    #[allow(dead_code)]
     pub(crate) fn page_headers_for_html(&self, html: &str) -> Vec<(&'static str, String)> {
         if self.enforce.is_none() && self.report_only.is_none() {
             return Vec::new();

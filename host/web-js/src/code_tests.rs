@@ -788,6 +788,11 @@ component Checked
             serde_json::to_string(budget_path.to_str().unwrap()).unwrap()
         ));
     }
+    let mut consts = joined_uses.consts;
+    consts.extend(ordered_uses.consts);
+    for (name, val) in consts {
+        module_src.push_str(&format!("const {name}={val};\n"));
+    }
     module_src.push_str(&joined_fn);
     module_src.push_str(&ordered_fn);
     module_src.push_str(&format!(

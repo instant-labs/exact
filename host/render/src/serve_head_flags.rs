@@ -9,7 +9,7 @@ pub(super) fn plan_head_flags(plan: &Plan) -> (bool, Vec<bool>) {
     let mut per_route = vec![false; plan.routes.len()];
     let mut any = false;
     let has_tabs = plan.routes.iter().any(|r| r.tab);
-    for node in &plan.nodes {
+    for node in plan.nodes.iter() {
         if node.node_type != exact_kernel::NodeType::Head as u8 {
             continue;
         }

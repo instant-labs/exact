@@ -831,7 +831,7 @@ component App
         );
         assert!(js.contains(".skipBaked"), "later={later}: {js}");
         assert!(js.contains(".deferBoot"), "later={later}: {js}");
-        assert!(js.contains(",$defer);"), "later={later}: {js}");
+        assert!(js.contains(",$defer,$boot);"), "later={later}: {js}");
         if later {
             assert!(js.contains("[[[0.9623280528348428]]]"), "{js}");
         } else {

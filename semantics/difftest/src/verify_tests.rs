@@ -23,7 +23,7 @@ fn a_run_recorded_as_its_script_ran_is_the_run_the_js_check_makes() {
             let record = js::record(&plan, case, &data.unwrap(), &lines);
             (lines, record)
         };
-        let base = crate::explore_with(program, &source, Some(&file), Some(&plan));
+        let base = crate::explore_with(program, &source, Some(&file), Some(&plan), "/");
         let inputs = walk::Inputs::new(&source, std::iter::empty());
         for i in 0..2 {
             let prefix = (i % 2 == 1).then_some(&base.case);
