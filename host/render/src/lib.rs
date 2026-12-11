@@ -152,6 +152,8 @@ pub struct Rendered {
     /// runner held failed when the render settled, by name: the page shows
     /// what its source made of the failure, which no cache may keep.
     pub failed: Vec<String>,
+    pub(crate) settle_ms: f64,
+    pub(crate) project_ms: f64,
 }
 
 /// Render `plan` at `location` with a source from `data`, waiting at most
@@ -350,6 +352,7 @@ pub(crate) fn render_with_faults_at<D: DataSource + 'static, F: Fn() -> D>(
     let direct = direct_for(plan, ids, projection)?;
     let tables = tables.filter(|_| ids == Ids::Any);
     let defer_media = tables.is_some_and(|t| !t.media.is_empty());
+    let settle_start = Instant::now();
     let mut page = settle_at_base(
         plan,
         data,
@@ -366,6 +369,8 @@ pub(crate) fn render_with_faults_at<D: DataSource + 'static, F: Fn() -> D>(
         defer_media,
         ids,
     )?;
+    let settle_ms = settle_start.elapsed().as_secs_f64() * 1000.0;
+    let project_start = Instant::now();
     let settled_tree = if direct {
         match page.runner.document_tree() {
             Ok(tree) => {
@@ -403,7 +408,7 @@ pub(crate) fn render_with_faults_at<D: DataSource + 'static, F: Fn() -> D>(
     } else {
         None
     };
-    written(
+    let mut done = written(
         plan,
         data,
         page,
@@ -414,7 +419,10 @@ pub(crate) fn render_with_faults_at<D: DataSource + 'static, F: Fn() -> D>(
         ids,
         delivery,
         tables,
-    )
+    )?;
+    done.settle_ms = settle_ms;
+    done.project_ms = project_start.elapsed().as_secs_f64() * 1000.0;
+    Ok(done)
 }
 
 /// A settled page whose tree has no kernel-free document (`why`), written
@@ -874,6 +882,8 @@ pub(crate) fn finish(
         persisted_state: persisted_state(plan),
         drew,
         failed,
+        settle_ms: 0.0,
+        project_ms: 0.0,
     })
 }
 

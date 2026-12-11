@@ -81,6 +81,9 @@ pub struct Serve {
     /// A server in front serves every file of the dist, and sends this one
     /// pages only: it answers no file and compresses none as it binds.
     pub pages_only: bool,
+    /// Emit `Server-Timing` headers on rendered responses (`--server-timing`
+    /// or `EXACT_TRACE=1`).
+    pub server_timing: bool,
 }
 
 impl Serve {
@@ -1242,6 +1245,7 @@ fn respond<D: DataSource + 'static, F: Fn() -> D + Sync>(
         .as_deref()
         .filter(|_| !request.cdn && request.accepts.dcb());
     let class = shared.reads.class(&request.hints, shared.serve.viewport);
+    let req_started = Instant::now();
     let against;
     {
         let mut pages = shared.pages.lock().unwrap();
@@ -1267,10 +1271,19 @@ fn respond<D: DataSource + 'static, F: Fn() -> D + Sync>(
                 early,
             );
         };
-        let response = page
+        let mut response = page
             .response
             .clone()
             .header("Age", page.created.elapsed().as_secs().to_string());
+        if shared.serve.server_timing {
+            response.headers.push((
+                "Server-Timing",
+                format!(
+                    "cache;desc=\"hit\", exact-total;dur={:.2}",
+                    req_started.elapsed().as_secs_f64() * 1000.0
+                ),
+            ));
+        }
         let dictionary = wanted.and_then(|hash| match page.pairs.get(hash) {
             Some(made) => Some(Err(made.clone())),
             None => pages
@@ -1368,14 +1381,18 @@ fn render_kept<D: DataSource + 'static, F: Fn() -> D + Sync>(
                     .map(|kept| kept.response.body.clone())
             })
         });
+        let mut cached_response = Response {
+            streamed: false,
+            ..response.clone()
+        };
+        cached_response
+            .headers
+            .retain(|(name, _)| *name != "Server-Timing");
         pages.push_back(CachedPage {
             target: request.target.clone(),
             class,
             created: Instant::now(),
-            response: Response {
-                streamed: false,
-                ..response.clone()
-            },
+            response: cached_response,
             best,
             hash: hash.clone(),
             pairs: HashMap::new(),
@@ -1630,13 +1647,22 @@ fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
         } else {
             "private, no-cache"
         };
+        let early_headers = if serve.server_timing {
+            format!(
+                "{}Server-Timing: exact-head;dur={:.2}, exact-stream;desc=\"early\"\r\n",
+                shared.page_headers,
+                started.elapsed().as_secs_f64() * 1000.0
+            )
+        } else {
+            shared.page_headers.clone()
+        };
         let flush = crate::stream::Flush::open(
             out,
             &head,
             cache,
             request.accepts,
             &shared.csp,
-            &shared.page_headers,
+            &early_headers,
             request.keep,
         );
         (flush, head, at)
@@ -1672,7 +1698,7 @@ fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
                 &mut send,
             )? {
                 streamed_body = true;
-                return Ok((page.rendered, head.clone() + &page.body));
+                return Ok((page.rendered, head.clone() + &page.body, 0.0));
             }
             // The direct writer requires a kernel; do not settle without one again.
             projection = Projection::Kernel;
@@ -1695,6 +1721,7 @@ fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
             Some(&shared.shell),
         )
         .and_then(|rendered| {
+            let style_started = Instant::now();
             let html = match &flush {
                 Some((_, head, at)) => {
                     let late = !preload && crate::page::preloaded(rendered.activate);
@@ -1713,15 +1740,16 @@ fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
                     None => page::page_at(&shared.shell, &rendered, checkpoints)?,
                 },
             };
+            let style_ms = style_started.elapsed().as_secs_f64() * 1000.0;
             if html.len() > MAX_PAGE {
                 return Err(format!("the page is {} bytes", html.len()));
             }
-            Ok((rendered, html))
+            Ok((rendered, html, style_ms))
         })
     }))))
     .unwrap_or_else(|_| Err("the render panicked".into()));
     let ms = started.elapsed().as_secs_f64() * 1000.0;
-    let (rendered, html) = match rendered {
+    let (rendered, html, mut style_ms) = match rendered {
         Ok(done) => done,
         Err(error) => {
             crate::log(format_args!(
@@ -1772,8 +1800,9 @@ fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
         && !request.no_store
         && !rendered.drew;
     let response_csp = if !streamed || kept {
+        let hash_started = Instant::now();
         let extra = csp::extract_inline_style_hashes(&html);
-        if extra.is_empty() {
+        let out = if extra.is_empty() {
             None
         } else {
             let lines = shared
@@ -1781,7 +1810,9 @@ fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
                 .with_extra_style_hashes(&extra)
                 .header_lines();
             (lines != shared.csp).then_some(lines)
-        }
+        };
+        style_ms += hash_started.elapsed().as_secs_f64() * 1000.0;
+        out
     } else {
         None
     };
@@ -1793,6 +1824,21 @@ fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
         streamed: false,
         csp: response_csp,
     };
+    if !streamed && serve.server_timing {
+        let cache_desc = if policy == Some(RenderPolicy::Cached) && !serve.lifetime.is_zero() {
+            "miss"
+        } else {
+            "bypass"
+        };
+        let total_ms = started.elapsed().as_secs_f64() * 1000.0;
+        response.headers.push((
+            "Server-Timing",
+            format!(
+                "cache;desc=\"{cache_desc}\", exact-settle;dur={:.2}, exact-project;dur={:.2}, exact-style;dur={:.2}, exact-total;dur={:.2}",
+                rendered.settle_ms, rendered.project_ms, style_ms, total_ms
+            ),
+        ));
+    }
     let lifetime = serve.lifetime.as_secs();
     match status {
         503 => {
@@ -2380,6 +2426,7 @@ mod warm_tests {
             generations: None,
             inline_checkpoints: true,
             pages_only,
+            server_timing: false,
         }
     }
 
@@ -2982,6 +3029,120 @@ mod warm_tests {
         assert!(
             streamed_wire.contains("<style>div{margin:0}.unused{color:red}</style>"),
             "early-flushed response must use Sheet::Whole: {streamed_wire}"
+        );
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn server_timing_is_opt_in_across_buffered_cached_and_streamed_responses() {
+        use std::io::Read;
+        use std::net::{TcpListener, TcpStream};
+
+        struct Nothing;
+        impl DataSource for Nothing {
+            fn query(
+                &mut self,
+                source: &str,
+                _: &[exact_plan::Value],
+            ) -> Result<exact_plan::Value, exact_runner::DataError> {
+                Err(exact_runner::DataError::UnknownSource(source.into()))
+            }
+        }
+        let dir =
+            std::env::temp_dir().join(format!("exact-render-timing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".gen")).unwrap();
+        std::fs::write(
+            dir.join("shell.html"),
+            "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<title>Timing</title>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<link rel=\"modulepreload\" href=\"./app.js\">\n<style>p{margin:0}</style>\n<div id=\"exact-root\"></div>\n<script type=\"module\" data-entry src=\"./app.js\"></script>\n",
+        )
+        .unwrap();
+        let plan = contract::compile(
+            "routes nav\n  home \"/\" render=cached\ncomponent App\n  view\n    text \"hello\"\n",
+        )
+        .unwrap();
+        let nodes = serde_json::json!({
+            "media": {},
+            "nodes": {},
+            "sites": false,
+            "plan": exact_web::document::plan_digest(&plan),
+        });
+        for (name, text) in [
+            ("page-style.json", "[]".to_owned()),
+            ("views.json", "{}".to_owned()),
+            ("nodes.json", nodes.to_string()),
+        ] {
+            std::fs::write(dir.join(".gen").join(name), text).unwrap();
+        }
+        let req = |navigate: bool, revalidate: bool| Request {
+            method: "GET".into(),
+            target: "/".into(),
+            if_none_match: None,
+            revalidate,
+            no_store: false,
+            accepts: Accepts::default(),
+            cdn: false,
+            dictionary: None,
+            navigate,
+            keep: false,
+            hints: Default::default(),
+            faults: None,
+            seed: None,
+            page: None,
+            bake: None,
+            draw: None,
+        };
+        let timing = |resp: &Response| -> Option<String> {
+            resp.headers
+                .iter()
+                .find(|(k, _)| *k == "Server-Timing")
+                .map(|(_, v)| v.clone())
+        };
+
+        // Disabled by default.
+        let mut off_cfg = serve(&dir, false);
+        off_cfg.lifetime = Duration::from_secs(60);
+        let off = Shared::load(off_cfg, plan.clone(), "", "the plan served").unwrap();
+        assert!(timing(&respond(&req(false, false), &off, &|| Nothing, None)).is_none());
+
+        // Enabled emits miss stages, cache hit, and early-flush head timing.
+        let mut on_cfg = serve(&dir, false);
+        on_cfg.lifetime = Duration::from_secs(60);
+        on_cfg.server_timing = true;
+        let on = Shared::load(on_cfg, plan, "", "the plan served").unwrap();
+
+        let miss = respond(&req(false, false), &on, &|| Nothing, None);
+        let miss_hdr = timing(&miss).expect("Server-Timing on miss");
+        for part in [
+            "cache;desc=\"miss\"",
+            "exact-settle;dur=",
+            "exact-project;dur=",
+            "exact-style;dur=",
+            "exact-total;dur=",
+        ] {
+            assert!(miss_hdr.contains(part), "missing {part} in {miss_hdr}");
+        }
+
+        let hit = respond(&req(false, false), &on, &|| Nothing, None);
+        let hit_hdr = timing(&hit).expect("Server-Timing on hit");
+        assert!(hit_hdr.contains("cache;desc=\"hit\""), "{hit_hdr}");
+        assert!(hit_hdr.contains("exact-total;dur="), "{hit_hdr}");
+        assert!(!hit_hdr.contains("exact-settle"), "{hit_hdr}");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut reader = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut out = listener.accept().unwrap().0;
+        let streamed = respond(&req(true, true), &on, &|| Nothing, Some(&mut out));
+        assert!(streamed.streamed);
+        drop(out);
+        let mut wire = Vec::new();
+        reader.read_to_end(&mut wire).unwrap();
+        let wire = String::from_utf8_lossy(&wire);
+        assert!(
+            wire.contains("Server-Timing: exact-head;dur=")
+                && wire.contains("exact-stream;desc=\"early\""),
+            "{wire}"
         );
 
         std::fs::remove_dir_all(dir).unwrap();

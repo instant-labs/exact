@@ -85,6 +85,8 @@ fn a_streamed_page_marks_its_scroller_after_the_head() {
         persisted_state: (Vec::new(), Vec::new()),
         drew: false,
         failed: Vec::new(),
+        settle_ms: 0.0,
+        project_ms: 0.0,
     };
     let js = Js::of(shell).unwrap();
     let head = head_js(shell, &js, "en", "ltr", true, false, false);
@@ -178,6 +180,8 @@ fn the_shells_places_are_outside_its_scripts() {
             persisted_state: (Vec::new(), Vec::new()),
             drew: false,
             failed: Vec::new(),
+            settle_ms: 0.0,
+            project_ms: 0.0,
         };
         let page = head_js(&shell, &js, "en", "ltr", false, false, false)
             + &body_js(&shell, &js, &rendered, false, false, None);
@@ -321,6 +325,8 @@ fn wasm_page_emits_exact_state_meta_only_for_persisted_slots() {
         persisted_state: (Vec::new(), Vec::new()),
         drew: false,
         failed: Vec::new(),
+        settle_ms: 0.0,
+        project_ms: 0.0,
     };
     let plain = page(shell, &rendered).unwrap();
     assert!(!plain.contains("meta name=\"exact-state\""), "{plain}");
@@ -389,6 +395,8 @@ fn only_a_page_that_does_not_wait_for_interaction_names_its_webmcp_tools_before_
         persisted_state: (Vec::new(), Vec::new()),
         drew: false,
         failed: Vec::new(),
+        settle_ms: 0.0,
+        project_ms: 0.0,
     };
     for (meta, activate, named) in [
         (WEBMCP_META, Inferred, true),
@@ -536,6 +544,8 @@ fn a_seeded_page_names_its_seed_on_its_inline_checkpoint() {
         persisted_state: Default::default(),
         drew: false,
         failed: Vec::new(),
+        settle_ms: 0.0,
+        project_ms: 0.0,
     };
     let store = Checkpoints::default();
     let page = body_js(shell, &js, &rendered, false, false, Some(&store));

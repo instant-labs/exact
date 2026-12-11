@@ -1353,6 +1353,8 @@ mod preload_never_tests {
                 persisted_state: Default::default(),
                 drew: false,
                 failed: Vec::new(),
+                settle_ms: 0.0,
+                project_ms: 0.0,
             };
             let page = page_with(shell, &js, &rendered, None);
             assert_eq!(
