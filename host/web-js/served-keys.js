@@ -39,3 +39,80 @@ export function servedKeyText(value, duplicate) {
   const text = encodeURIComponent(value).replace(/[-!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
   return prefix + 's1:' + text;
 }
+
+export function servedRowKey(k) {
+  const [, repeat, kind, value] = /^(?:d(\d+):)?(string|number|boolean):([\s\S]*)$/.exec(k);
+  if (kind === 'string' && !value.isWellFormed()) return null;
+  return servedKeyText(kind === 'string' ? value : kind === 'number' ? Number(value) : value === 'true', Number(repeat ?? 0));
+}
+export function eachOpen(keys) {
+  if (!keys.length) return 'e';
+  const out = [];
+  for (const k of keys) {
+    const s = servedRowKey(k);
+    if (s === null) return `e! ${keys.length}`;
+    out.push(s);
+  }
+  return 'e ' + out.join(' ');
+}
+
+/** Scan a served marked arm from `<!--a0-->`/`<!--a1-->` to its matching `<!--/a-->` among direct siblings. */
+export function scanArmEnd(a, passed, Mismatch) {
+  let depth = 1;
+  const els = [];
+  for (let n = a.nextSibling; n; n = n.nextSibling) {
+    if (n.nodeType === 8) {
+      const d = n.data;
+      if (d === 'a0' || d === 'a1') depth++;
+      else if (d === '/a' && --depth === 0) return [n, els];
+    } else if (n.nodeType === 1 && !passed(n)) els.push(n);
+  }
+  throw new Mismatch('adoption: expected <!--/a-->, found nothing');
+}
+/** Scan a served marked list from `<!--e ...-->` to its matching `<!--/e-->` among direct siblings. */
+export function scanListEnd(a, passed, Mismatch) {
+  let depth = 1;
+  const els = [];
+  for (let n = a.nextSibling; n; n = n.nextSibling) {
+    if (n.nodeType === 8) {
+      const d = n.data;
+      if (d === 'e' || d.startsWith('e ') || d.startsWith('e!')) depth++;
+      else if (d === '/e' && --depth === 0) return [n, els];
+    } else if (n.nodeType === 1 && !passed(n)) els.push(n);
+  }
+  throw new Mismatch('adoption: expected <!--/e-->, found nothing');
+}
+
+export const COMMAND_ID_FIRST = new Set([
+  'blur',
+  'cancelReorder',
+  'captureScreenshot',
+  'close',
+  'fastSeek',
+  'focus',
+  'format',
+  'hidePopover',
+  'load',
+  'navigate',
+  'openDevTools',
+  'reload',
+  'requestFullscreen',
+  'requestPermission',
+  'requestPictureInPicture',
+  'saveFile',
+  'scrollBy',
+  'scrollIntoView',
+  'selectText',
+  'setRangeText',
+  'setSelectionRange',
+  'showDirectoryPicker',
+  'showModal',
+  'showOpenFilePicker',
+  'showPicker',
+  'showPopover',
+  'showSaveFilePicker',
+  'stopLoading',
+  'togglePopover',
+  'traverseHistory',
+]);
+export const COMMAND_ID_SECOND = new Set(['openURL', 'postMessage', 'showPopover', 'togglePopover']);

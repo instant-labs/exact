@@ -343,11 +343,7 @@ enum RouteNameKind {
 }
 
 impl<'a> RouteContext<'a> {
-    fn route_name_kind(
-        &self,
-        e: &Expr,
-        entry_vars: &BTreeSet<String>,
-    ) -> Option<RouteNameKind> {
+    fn route_name_kind(&self, e: &Expr, entry_vars: &BTreeSet<String>) -> Option<RouteNameKind> {
         match e {
             Expr::Typed(inner, _, _) => self.route_name_kind(inner, entry_vars),
             Expr::Ident(n, _) if self.route_name_derives.contains(n) => {
@@ -412,11 +408,8 @@ impl<'a> RouteContext<'a> {
                 match kind {
                     RouteNameKind::TopExact => {
                         let matched = BTreeSet::from([name.to_string()]);
-                        let rest: BTreeSet<String> = self
-                            .all_routes
-                            .difference(&matched)
-                            .cloned()
-                            .collect();
+                        let rest: BTreeSet<String> =
+                            self.all_routes.difference(&matched).cloned().collect();
                         if *op == BinOp::Eq {
                             (Some(matched), Some(rest))
                         } else {
@@ -484,7 +477,10 @@ fn literal_attr<'a>(attrs: &'a [Attr], name: &str) -> Option<&'a str> {
         .and_then(|a| string_literal(&a.value))
 }
 
-fn intersect_routes(current: &BTreeSet<String>, limit: Option<&BTreeSet<String>>) -> BTreeSet<String> {
+fn intersect_routes(
+    current: &BTreeSet<String>,
+    limit: Option<&BTreeSet<String>>,
+) -> BTreeSet<String> {
     match limit {
         Some(allowed) => current.intersection(allowed).cloned().collect(),
         None => current.clone(),
@@ -573,106 +569,102 @@ fn check_view(
         locals: Vec::new(),
         entry_vars: BTreeSet::new(),
     };
-    for (visit, state) in
-        checking
-            .expanded()
-            .structure()
-            .walk_regions_with(init, |visit, state| {
-                if state.active_routes.is_disjoint(&ctx.cached_routes) {
+    for (visit, state) in checking
+        .expanded()
+        .structure()
+        .walk_regions_with(init, |visit, state| {
+            if state.active_routes.is_disjoint(&ctx.cached_routes) {
+                return [None, None];
+            }
+            if let Some((_, _, attrs)) = visit.element() {
+                let has_nav_key = attrs.iter().any(|a| a.name == "navigationKey");
+                let has_nav_back = attrs.iter().any(|a| a.name == "navigationBack");
+                let mut child_routes = state.active_routes.clone();
+                // A route element carries a literal `navigationKey` naming its route
+                // (never the navigation root, which carries `navigationBack`).
+                if state.in_nav_root && has_nav_key && !has_nav_back {
+                    if let Some(key) = literal_attr(attrs, "navigationKey") {
+                        if let Some(sub) = ctx.subtrees.get(key) {
+                            child_routes = intersect_routes(&state.active_routes, Some(sub));
+                        }
+                    }
+                }
+                if child_routes.is_disjoint(&ctx.cached_routes) {
                     return [None, None];
                 }
-                if let Some((_, _, attrs)) = visit.element() {
-                    let has_nav_key = attrs.iter().any(|a| a.name == "navigationKey");
-                    let has_nav_back = attrs.iter().any(|a| a.name == "navigationBack");
-                    let mut child_routes = state.active_routes.clone();
-                    // A route element carries a literal `navigationKey` naming its route
-                    // (never the navigation root, which carries `navigationBack`).
-                    if state.in_nav_root && has_nav_key && !has_nav_back {
-                        if let Some(key) = literal_attr(attrs, "navigationKey") {
-                            if let Some(sub) = ctx.subtrees.get(key) {
-                                child_routes = intersect_routes(&state.active_routes, Some(sub));
-                            }
-                        }
-                    }
-                    if child_routes.is_disjoint(&ctx.cached_routes) {
-                        return [None, None];
-                    }
-                    return [
-                        Some(WalkState {
-                            active_routes: child_routes,
-                            in_nav_root: state.in_nav_root || has_nav_key,
-                            locals: state.locals.clone(),
-                            entry_vars: state.entry_vars.clone(),
-                        }),
-                        None,
-                    ];
-                }
-                if let Some(cond) = visit.condition() {
-                    let (then_limit, else_limit) = ctx.narrow_cond(cond, &state.entry_vars);
-                    let then_routes = intersect_routes(&state.active_routes, then_limit.as_ref());
-                    let else_routes = intersect_routes(&state.active_routes, else_limit.as_ref());
-                    let then_state = (!then_routes.is_disjoint(&ctx.cached_routes)).then(|| {
-                        WalkState {
-                            active_routes: then_routes,
-                            in_nav_root: state.in_nav_root,
-                            locals: state.locals.clone(),
-                            entry_vars: state.entry_vars.clone(),
-                        }
+                return [
+                    Some(WalkState {
+                        active_routes: child_routes,
+                        in_nav_root: state.in_nav_root || has_nav_key,
+                        locals: state.locals.clone(),
+                        entry_vars: state.entry_vars.clone(),
+                    }),
+                    None,
+                ];
+            }
+            if let Some(cond) = visit.condition() {
+                let (then_limit, else_limit) = ctx.narrow_cond(cond, &state.entry_vars);
+                let then_routes = intersect_routes(&state.active_routes, then_limit.as_ref());
+                let else_routes = intersect_routes(&state.active_routes, else_limit.as_ref());
+                let then_state =
+                    (!then_routes.is_disjoint(&ctx.cached_routes)).then(|| WalkState {
+                        active_routes: then_routes,
+                        in_nav_root: state.in_nav_root,
+                        locals: state.locals.clone(),
+                        entry_vars: state.entry_vars.clone(),
                     });
-                    let else_state = (!else_routes.is_disjoint(&ctx.cached_routes)).then(|| {
-                        WalkState {
-                            active_routes: else_routes,
-                            in_nav_root: state.in_nav_root,
-                            locals: state.locals.clone(),
-                            entry_vars: state.entry_vars.clone(),
-                        }
+                let else_state =
+                    (!else_routes.is_disjoint(&ctx.cached_routes)).then(|| WalkState {
+                        active_routes: else_routes,
+                        in_nav_root: state.in_nav_root,
+                        locals: state.locals.clone(),
+                        entry_vars: state.entry_vars.clone(),
                     });
-                    return [then_state, else_state];
+                return [then_state, else_state];
+            }
+            if let Some((_, var, index, list, _)) = visit.repetition() {
+                let mut inner_locals = state.locals.clone();
+                inner_locals.push((var.to_string(), LocalOrigin::Other));
+                if let Some(idx) = index {
+                    inner_locals.push((idx.to_string(), LocalOrigin::Other));
                 }
-                if let Some((_, var, index, list, _)) = visit.repetition() {
-                    let mut inner_locals = state.locals.clone();
-                    inner_locals.push((var.to_string(), LocalOrigin::Other));
-                    if let Some(idx) = index {
-                        inner_locals.push((idx.to_string(), LocalOrigin::Other));
-                    }
-                    let mut inner_entries = state.entry_vars.clone();
-                    if ctx.is_router_entries_expr(list) {
-                        inner_entries.insert(var.to_string());
-                    }
-                    return [
-                        Some(WalkState {
-                            active_routes: state.active_routes.clone(),
-                            in_nav_root: state.in_nav_root,
-                            locals: inner_locals,
-                            entry_vars: inner_entries,
-                        }),
-                        None,
-                    ];
+                let mut inner_entries = state.entry_vars.clone();
+                if ctx.is_router_entries_expr(list) {
+                    inner_entries.insert(var.to_string());
                 }
-                if let Some((subject, var)) = visit.option_match() {
-                    let mut some_locals = state.locals.clone();
-                    let origin = if tracer.is_viewport_option(subject, &state.locals, MAX_FN_DEPTH)
-                    {
-                        LocalOrigin::Viewport
-                    } else {
-                        LocalOrigin::Other
-                    };
-                    some_locals.push((var.to_string(), origin));
-                    return [
-                        Some(WalkState {
-                            active_routes: state.active_routes.clone(),
-                            in_nav_root: state.in_nav_root,
-                            locals: some_locals,
-                            entry_vars: state.entry_vars.clone(),
-                        }),
-                        Some(state.clone()),
-                    ];
-                }
-                if visit.component_use().is_some() {
-                    return [Some(state.clone()), None];
-                }
-                [None, None]
-            })
+                return [
+                    Some(WalkState {
+                        active_routes: state.active_routes.clone(),
+                        in_nav_root: state.in_nav_root,
+                        locals: inner_locals,
+                        entry_vars: inner_entries,
+                    }),
+                    None,
+                ];
+            }
+            if let Some((subject, var)) = visit.option_match() {
+                let mut some_locals = state.locals.clone();
+                let origin = if tracer.is_viewport_option(subject, &state.locals, MAX_FN_DEPTH) {
+                    LocalOrigin::Viewport
+                } else {
+                    LocalOrigin::Other
+                };
+                some_locals.push((var.to_string(), origin));
+                return [
+                    Some(WalkState {
+                        active_routes: state.active_routes.clone(),
+                        in_nav_root: state.in_nav_root,
+                        locals: some_locals,
+                        entry_vars: state.entry_vars.clone(),
+                    }),
+                    Some(state.clone()),
+                ];
+            }
+            if visit.component_use().is_some() {
+                return [Some(state.clone()), None];
+            }
+            [None, None]
+        })
     {
         if state.active_routes.is_disjoint(&ctx.cached_routes) {
             continue;
@@ -835,7 +827,13 @@ pub(super) fn check(checked: &Checked<'_>, out: &mut Vec<LowerError>) {
     // Root-owned states and resources run for every route (including cached routes).
     // Arm-owned states and resources are checked when walking their owning region arm.
     for (i, s) in root.states.iter().enumerate() {
-        match checked.expanded.owners.get(i).copied().unwrap_or(Owner::Root) {
+        match checked
+            .expanded
+            .owners
+            .get(i)
+            .copied()
+            .unwrap_or(Owner::Root)
+        {
             Owner::Root | Owner::Instance => {
                 let mut reads = Vec::new();
                 tracer.collect_expr(&s.expr, &[], MAX_FN_DEPTH, &mut reads);
@@ -949,8 +947,16 @@ component PointerRead
 "#;
         let hits = vary_warnings(through_fn_and_prop);
         assert_eq!(hits.len(), 2, "{hits:?}");
-        assert!(hits.iter().any(|h| h.message.contains("`article`") && h.message.contains("hover")), "{hits:?}");
-        assert!(hits.iter().any(|h| h.message.contains("`article`") && h.message.contains("anyPointer")), "{hits:?}");
+        assert!(
+            hits.iter()
+                .any(|h| h.message.contains("`article`") && h.message.contains("hover")),
+            "{hits:?}"
+        );
+        assert!(
+            hits.iter()
+                .any(|h| h.message.contains("`article`") && h.message.contains("anyPointer")),
+            "{hits:?}"
+        );
     }
 
     #[test]

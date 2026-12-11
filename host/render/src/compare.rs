@@ -75,7 +75,12 @@ pub(crate) fn location<D: DataSource + 'static, F: Fn() -> D>(
         return format!(",\"same\":false,\"differs\":{}", json(&differs));
     }
     let settled = kernel.settled == Settled::Complete && direct.settled == Settled::Complete;
-    let mut failed: Vec<&str> = kernel.failed.iter().chain(&direct.failed).map(String::as_str).collect();
+    let mut failed: Vec<&str> = kernel
+        .failed
+        .iter()
+        .chain(&direct.failed)
+        .map(String::as_str)
+        .collect();
     failed.sort_unstable();
     failed.dedup();
     let failed: Vec<String> = failed.into_iter().map(json).collect();

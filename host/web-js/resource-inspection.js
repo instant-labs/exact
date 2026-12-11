@@ -51,3 +51,55 @@ export function resourceInspection(enabled, now) {
     },
   };
 }
+
+export function sameBytes(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a.byteLength !== b.byteLength) return false;
+  const bytes = value => value instanceof Uint8Array ? value : new Uint8Array(value);
+  const right = bytes(b);
+  return bytes(a).every((byte, i) => byte === right[i]);
+}
+
+function renderInputs(inputs, owner) {
+  const seen = new Set([owner]), nodes = [...inputs];
+  let pending = false, fact = false, unresolved = false;
+  while (nodes.length) {
+    const node = nodes.pop();
+    if (seen.has(node) || node.gone) continue;
+    seen.add(node);
+    const r = node.resource, t = r?.ticket;
+    unresolved ||= !!(r?.failed || t?.refused || t?.call?.refused);
+    pending ||= !!(t || r?.stale);
+    fact ||= !!(r?.fact || t?.fact || t?.call?.fact);
+    if (node.initializer) {
+      fact ||= node.initializer.fact;
+      for (const input of node.initializer.inputs) nodes.push(input);
+    }
+    for (const input of node.src) nodes.push(input);
+  }
+  return { pending, fact, unresolved };
+}
+// A request with effects can use only settled inputs during a render.
+export function renderHttp(owner, ownFact) {
+  if (ownFact) return 'device facts';
+  const node = owner?.node, inputs = [...(node?.src ?? [])];
+  for (let scope = node?.up; scope; scope = scope.up) {
+    if (scope.renderInputs) inputs.push(...scope.renderInputs);
+  }
+  const { pending, fact, unresolved } = renderInputs(inputs, node);
+  return unresolved ? 'unresolved inputs' : pending ? false : fact ? 'device facts' : true;
+}
+
+/** Whether resource `r` should refresh on resume edge `reason` given its declarative `r.resume` policy. */
+export function shouldRefreshPolicy(r, reason, now) {
+  const policy = r?.resume;
+  if (!policy || policy === 'never' || r.gone || r.asleep) return false;
+  if (policy === 'bfcache') return reason === 'bfcache';
+  if (typeof policy === 'number') return policy >= 0 && (r.settledAt == null || now - r.settledAt >= policy);
+  if (typeof policy === 'object') {
+    if (policy.bfcache && reason === 'bfcache') return true;
+    const ms = policy.staleAfter;
+    if (typeof ms === 'number' && ms >= 0) return r.settledAt == null || now - r.settledAt >= ms;
+  }
+  return false;
+}

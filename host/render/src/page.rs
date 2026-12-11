@@ -1382,7 +1382,11 @@ mod preload_never_tests {
             "<link rel=\"preload\" as=\"style\" href=\"./style.css\" fetchpriority=\"low\">\n";
         for rules in [false, true] {
             let js = Js::of(shell).unwrap();
-            let js = if rules { js.with_rules("[]").unwrap() } else { js };
+            let js = if rules {
+                js.with_rules("[]").unwrap()
+            } else {
+                js
+            };
             for preload in [true, false] {
                 let head = head_js(shell, &js, "en", "ltr", preload, false, false);
                 assert_eq!(head.contains(sheet), rules && preload, "{head}");

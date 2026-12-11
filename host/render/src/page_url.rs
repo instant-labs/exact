@@ -61,7 +61,9 @@ pub(crate) fn draw() -> Option<String> {
 pub(crate) fn named(value: &str) -> Option<Url> {
     let url = Url::parse(value.trim()).ok()?;
     let plain = url.username().is_empty() && url.password().is_none() && url.fragment().is_none();
-    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|h| !h.is_empty()) && plain)
+    (matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some_and(|h| !h.is_empty())
+        && plain)
         .then_some(url)
 }
 
@@ -70,14 +72,22 @@ pub(crate) fn named(value: &str) -> Option<Url> {
 /// URL its embedder named, else at `location` on `origin`, else on
 /// [`NO_ORIGIN`]; its base is the shell's `<base href>` from there, and its
 /// origin's requests are the host's own (module doc).
-pub(crate) fn render_ctx(origin: Option<&str>, location: &str, shell: Option<&str>) -> Arc<RenderWeb> {
+pub(crate) fn render_ctx(
+    origin: Option<&str>,
+    location: &str,
+    shell: Option<&str>,
+) -> Arc<RenderWeb> {
     let page = DRAWING.with(|d| d.borrow().url.clone());
     let (origin, location) = match &page {
-        Some(url) => (url.origin().ascii_serialization(), &url[url::Position::BeforePath..]),
+        Some(url) => (
+            url.origin().ascii_serialization(),
+            &url[url::Position::BeforePath..],
+        ),
         None => (
-            origin
-                .and_then(named)
-                .map_or_else(|| NO_ORIGIN.to_owned(), |url| url.origin().ascii_serialization()),
+            origin.and_then(named).map_or_else(
+                || NO_ORIGIN.to_owned(),
+                |url| url.origin().ascii_serialization(),
+            ),
             location,
         ),
     };
@@ -95,13 +105,21 @@ mod tests {
 
     /// The base and the origin of the page drawn at `location`, which its embedder named `page`, on a host serving
     /// `origin`.
-    fn drawn(page: Option<&str>, origin: Option<&str>, location: &str, shell: Option<&str>) -> (String, String) {
+    fn drawn(
+        page: Option<&str>,
+        origin: Option<&str>,
+        location: &str,
+        shell: Option<&str>,
+    ) -> (String, String) {
         let page = Drawing {
             url: page.and_then(named),
             draw: None,
         };
         let ctx = drawing(page, || render_ctx(origin, location, shell));
-        assert_eq!(ctx.origin, None, "no request to the page's origin waits for the browser");
+        assert_eq!(
+            ctx.origin, None,
+            "no request to the page's origin waits for the browser"
+        );
         (ctx.url.clone().unwrap(), ctx.page_origin.clone().unwrap())
     }
 
@@ -113,7 +131,12 @@ mod tests {
     fn a_page_its_embedder_names_is_drawn_there_with_the_shells_base() {
         let shell = Some("<meta charset=\"utf-8\">\n<base href=\"/_exact/app/\">\n");
         assert_eq!(
-            drawn(Some("https://site.test/a/b?q=1"), Some("https://canonical.test"), "/a/b?q=1", shell),
+            drawn(
+                Some("https://site.test/a/b?q=1"),
+                Some("https://canonical.test"),
+                "/a/b?q=1",
+                shell
+            ),
             page("https://site.test/_exact/app/", "https://site.test")
         );
         assert_eq!(
@@ -128,7 +151,10 @@ mod tests {
             drawn(None, Some("https://canonical.test"), "/a/b", None),
             page("https://canonical.test/a/b", "https://canonical.test")
         );
-        assert_eq!(drawn(None, None, "/a/b", None), page("http://render.invalid/a/b", NO_ORIGIN));
+        assert_eq!(
+            drawn(None, None, "/a/b", None),
+            page("http://render.invalid/a/b", NO_ORIGIN)
+        );
         // A location that would name another origin (a request target `//host/x`) stays on the page's.
         assert_eq!(
             drawn(None, None, "//elsewhere.example/x", None),
@@ -138,7 +164,12 @@ mod tests {
 
     #[test]
     fn the_scope_ends_with_its_render() {
-        let page = || (render_ctx(None, "/", None).page_origin.clone().unwrap(), draw());
+        let page = || {
+            (
+                render_ctx(None, "/", None).page_origin.clone().unwrap(),
+                draw(),
+            )
+        };
         let named_by = |url: &str, draw: &str| Drawing {
             url: named(url),
             draw: Some(draw.into()),
@@ -146,11 +177,16 @@ mod tests {
         let outer = || ("https://a.test".to_owned(), Some("outer".to_owned()));
         drawing(named_by("https://a.test/", "outer"), || {
             assert_eq!(page(), outer());
-            drawing(Drawing::default(), || assert_eq!(page(), (NO_ORIGIN.to_owned(), None)));
+            drawing(Drawing::default(), || {
+                assert_eq!(page(), (NO_ORIGIN.to_owned(), None))
+            });
             assert_eq!(page(), outer());
             let caught = std::panic::catch_unwind(|| {
                 drawing(named_by("https://b.test/", "inner"), || {
-                    assert_eq!(page(), ("https://b.test".to_owned(), Some("inner".to_owned())));
+                    assert_eq!(
+                        page(),
+                        ("https://b.test".to_owned(), Some("inner".to_owned()))
+                    );
                     panic!("a render's panic")
                 })
             });
@@ -187,7 +223,10 @@ mod tests {
                 draw: None,
             };
             let ctx = drawing(page, || render_ctx(None, "/a/b", Some(shell)));
-            let url = url::Url::parse(ctx.url.as_deref().unwrap()).unwrap().join("/services/x").unwrap();
+            let url = url::Url::parse(ctx.url.as_deref().unwrap())
+                .unwrap()
+                .join("/services/x")
+                .unwrap();
             let request = exact_runner::Request::get(url.as_str());
             crate::own_server::own_path(&request, ctx.page_origin.as_deref().unwrap())
         };
@@ -237,7 +276,13 @@ mod kept_tests {
                 })
             }))
         }
-        fn parse(&mut self, _: &mut Store, _: &str, _: &[Value], outcome: Outcome) -> Result<Answer, DataError> {
+        fn parse(
+            &mut self,
+            _: &mut Store,
+            _: &str,
+            _: &[Value],
+            outcome: Outcome,
+        ) -> Result<Answer, DataError> {
             Ok(Answer::Now(Value::str(match outcome {
                 Outcome::Response(_) => "answered",
                 _ => "failed",
@@ -246,8 +291,10 @@ mod kept_tests {
     }
 
     fn drawn_at(origin: &str, production: bool) -> crate::Rendered {
-        let plan = contract::compile("component App\n  resource row = row() as shape string\n  view\n    text row\n")
-            .unwrap();
+        let plan = contract::compile(
+            "component App\n  resource row = row() as shape string\n  view\n    text row\n",
+        )
+        .unwrap();
         let delivery = Delivery {
             production,
             ..Default::default()
@@ -275,15 +322,29 @@ mod kept_tests {
 
     #[test]
     fn a_release_page_drawn_at_one_origin_is_the_same_page_at_another() {
-        let (a, b) = (drawn_at("https://a.test", true), drawn_at("https://b.test", true));
+        let (a, b) = (
+            drawn_at("https://a.test", true),
+            drawn_at("https://b.test", true),
+        );
         assert!(a.checkpoint.contains("\"answered\""), "{}", a.checkpoint);
         assert_eq!(a.checkpoint, b.checkpoint);
         assert_eq!(a.document.root, b.document.root);
         assert_eq!(a.head, b.head);
         assert!(!a.checkpoint.contains("a.test"), "{}", a.checkpoint);
         // A development page names the URL its answer came from, at the origin it was drawn at.
-        let (a, b) = (drawn_at("https://a.test", false), drawn_at("https://b.test", false));
-        assert!(a.checkpoint.contains("https://a.test/services/x"), "{}", a.checkpoint);
-        assert!(b.checkpoint.contains("https://b.test/services/x"), "{}", b.checkpoint);
+        let (a, b) = (
+            drawn_at("https://a.test", false),
+            drawn_at("https://b.test", false),
+        );
+        assert!(
+            a.checkpoint.contains("https://a.test/services/x"),
+            "{}",
+            a.checkpoint
+        );
+        assert!(
+            b.checkpoint.contains("https://b.test/services/x"),
+            "{}",
+            b.checkpoint
+        );
     }
 }

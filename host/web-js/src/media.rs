@@ -76,10 +76,9 @@ impl Table {
                 if decls.is_empty() {
                     continue;
                 }
-                let (cond, pseudo) = raw_cond
-                    .split_once('\0')
-                    .unwrap_or((raw_cond.as_str(), ""));
-                let selector = format!("#exact-root#exact-root [data-exact-media=\"{id}\"]{pseudo}");
+                let (cond, pseudo) = raw_cond.split_once('\0').unwrap_or((raw_cond.as_str(), ""));
+                let selector =
+                    format!("#exact-root#exact-root [data-exact-media=\"{id}\"]{pseudo}");
                 if in_use {
                     let use_sel = crate::svg_use::SELECTOR;
                     let _ = write!(

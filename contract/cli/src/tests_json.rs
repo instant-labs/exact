@@ -1403,7 +1403,8 @@ fn keyboard_height_and_await_keyboard_steps_parse_and_refuse_wall_wait_in_perf()
 #[test]
 fn a_test_carries_the_line_of_its_test_word() {
     let parsed =
-        crate::tests("size 1280x800\n\ntest \"a\"\n  tap \"x\"\n\ntest \"b\"\n  tap \"y\"\n").unwrap();
+        crate::tests("size 1280x800\n\ntest \"a\"\n  tap \"x\"\n\ntest \"b\"\n  tap \"y\"\n")
+            .unwrap();
     let json: serde_json::Value = serde_json::from_str(&crate::tests_json(&parsed)).unwrap();
     assert_eq!(json[0]["line"], 3);
     assert_eq!(json[1]["line"], 6);

@@ -222,18 +222,8 @@ impl Before {
         path.push(id);
         for child in children.iter().copied() {
             self.scan(
-                src,
-                handlers,
-                lazy,
-                assets,
-                child,
-                hidden,
-                covered,
-                secondary,
-                visibility,
-                unwritten,
-                path,
-                live,
+                src, handlers, lazy, assets, child, hidden, covered, secondary, visibility,
+                unwritten, path, live,
             );
         }
         path.pop();

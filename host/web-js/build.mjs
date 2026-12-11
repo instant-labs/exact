@@ -32,6 +32,7 @@ import { writers } from './writers.mjs';
 import { namesFetchOptions } from './stream-names.mjs';
 import { applySiteBase, bindRuntimeConstants, bundleHostModule, chunkPreparation, copyBytes, developmentSecretPrefix, developmentStatePrefix, leftOut, localImports, mainBootWaits, NOOP_THEME_COLOR, releaseAuthReturnKey, releaseSecretPrefix, releaseStatePrefix, stageHostGlue, startPreloads, themeColorInert, warmChunks, writeFalse } from './glue.mjs';
 import { gateAgent } from './agent-gate.mjs';
+import { collectLazyModules, literalModuleURLs, writePlannedLazyModules, writeSizesJson } from './build-finalize.mjs';
 import { collectMediaAssetHashes, contentName, contentNames, createAssetHasher, deferredChunks, emitBakedMarkdown, inlineScript, languageHead, noopAssetHasher, reachableChunks, rewriteCssAssets, rewriteHtmlHrefAssets, rewriteManifestAssets, rewriteSoundTable, runtimeManualChunks, splitLanguages } from './content-names.mjs';
 import { targetsWeb } from '../../scripts/app-cli.mjs';
 import { bakeRustPlan, buildEditor, buildFlow, buildMarkdown, buildModule, buildMotion, stageBakePlans, moduleSources, undeclaredRustData, fresh, recordFrameAssets, frameAnswer, frameFixture, frameURL, leafTaken, givenModule, moduleGrants, moduleHostImports, mountResolver, prepareWebSources, resolveTypeScriptMounts, stageTypeScript, webCompiler, inspectHooked, withInspectHooks, withoutDev, withRuntimeStamp, sizeWarning, entrySizeReport } from './module.mjs';
@@ -1080,52 +1081,8 @@ const onLog = (level, log) => {
 const markdownReaders = existsSync(resolve(gen, 'markdown.flag'));
 const { choosesScheme, persisted = [[], []], commitTraps = false, offersTools = false } = await import(pathToFileURL(resolve(gen, 'names.js')).href + `?n=${++importNonce}`);
 const versionDefines = { 'globalThis.__exactFetchSelf': String(fetchSelfGranted), 'globalThis.__exactVersion': JSON.stringify(version.version), 'globalThis.__exactBuildNumber': JSON.stringify(version.buildNumber), 'globalThis.__exactProduction': JSON.stringify(version.production), 'globalThis.__exactCommitTraps': String(commitTraps), 'globalThis.__exactProfile': String(profile) };
-const literalModuleURLs = code => [...code.matchAll(/new\s+URL\(\s*['"]([^'":/#][^'"]*)['"]\s*,\s*import\.meta\.url\s*\)/g)].map(match => match[1]);
-const moduleImports = code => new Bun.Transpiler({ loader: 'js' }).scanImports(code).map(entry => entry.path).filter(path => path.startsWith('.'));
-const publicDependency = (from, specifier) => posix.resolve('/', posix.dirname(from), specifier).slice(1);
-// The files the build copies for `roots` and their imports: each one's name, the bytes it is written with, and the
-// names it gives other files. A dependency with no source here is one the build writes itself (checked when written).
-async function lazyModules(roots, omit = []) {
-  const { webHostFiles } = await import('../../scripts/app.mjs');
-  // These modules were built for this JS runtime and have already passed its
-  // production gate. The wasm inventory belongs to a different build.
-  const inventory = { ...webHostFiles(),
-    'navigation.js': resolve(gen, 'navigation.js'), 'grant-admission.js': resolve(gen, 'grant-admission.js'), 'grant-network.js': resolve(gen, 'grant-network.js'),
-    ...(hasGpuArtifacts ? { 'gpu-glue.js': resolve(gen, 'gpu-glue.js'), ...(declaredGpu.length ? { 'gpu-modules.js': resolve(gen, 'gpu-modules.js') } : {}) } : {}),
-  }, queue = roots.map(name => ({ name, source: inventory[name] })), planned = new Map();
-  while (queue.length) {
-    const { name, source } = queue.shift();
-    if (planned.has(name)) continue;
-    if (!source) { planned.set(name, { bytes: null, names: [] }); continue; }
-    const from = resolve(root, source), code = name.endsWith('.js') || name.endsWith('.mjs') ? readFileSync(from, 'utf8') : null;
-    // The adapters' own storage-environment.js names the app's development store, as the page's chunk does (above).
-    // A package's file is no host file (`host: false`): the gate holds Exact's own code
-    const bytes = code == null ? readFileSync(from) : within(from, gen) ? code
-      : production ? gateAgent(code, name, { host: !relative(root, from).split(sep).includes('node_modules') }) : developmentStore(code, resolvedAppId);
-    const names = [];
-    if (code != null) for (const specifier of [...moduleImports(code), ...literalModuleURLs(code)]) {
-      const dependency = publicDependency(name, specifier);
-      if (omit.includes(dependency)) continue;
-      if (dependency.startsWith('..')) throw new Error(`${name}: lazy dependency leaves the build root: ${specifier}`);
-      const sibling = resolve(dirname(from), specifier);
-      names.push(dependency);
-      queue.push({ name: dependency, source: inventory[dependency] ?? (existsSync(sibling) ? sibling : null) });
-    }
-    planned.set(name, { bytes, names });
-  }
-  return planned;
-}
-// Write `planned` (lazyModules), each file under its content name if it has one.
-function writeLazyModules(planned) {
-  for (const [name, { bytes }] of planned) {
-    if (bytes == null) {
-      if (!existsSync(resolve(out, name))) throw new Error(`lazy module dependency ${name} has no build source`);
-      continue;
-    }
-    const to = resolve(out, contentFiles[name] ?? name);
-    mkdirSync(dirname(to), { recursive: true }); writeFileSync(to, bytes);
-  }
-}
+const lazyModules = (roots, omit = []) => collectLazyModules(roots, omit, { root, gen, hasGpuArtifacts, declaredGpu, production, resolvedAppId, within });
+const writeLazyModules = planned => writePlannedLazyModules(planned, out, contentFiles);
 
 // The web host's own picker and storage adapters beside the page, fetched on
 // first use (files.js; a source's `storage`, ts-data.js and rust-data.js; an
@@ -1328,32 +1285,7 @@ const preloads = fonts + splash.preloads + preloadModules.filter(f => !args.incl
 writeFileSync(resolve(out, contentFiles['style.css']), sheet);
 writeFileSync(resolve(gen, 'page-style.json'), JSON.stringify(rules.map(rule => rule.slice(0, 3))));
 writeFileSync(resolve(gen, 'sheet-cut.json'), JSON.stringify([...unused].sort()));
-if (sizesJson) {
-  const brotli11 = buf => brotliCompressSync(buf, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: buf.length } }).length;
-  const entryFile = contentFiles['app.js'];
-  const entryBuf = readFileSync(resolve(out, entryFile));
-  const sheetFile = contentFiles['style.css'];
-  const sheetBuf = Buffer.from(sheet);
-  const deferred = emittedChunkNames
-    .filter(name => name !== entryFile)
-    .map(file => {
-      const buf = readFileSync(resolve(out, file));
-      return { file, bytes: buf.length, brotliBytes: brotli11(buf) };
-    });
-  const profileLeakRe = /__exactTrace(?:Hooks)?|Exact Runtime/;
-  const zeroProfileLeak = !profile && emittedChunkNames.every(file => !profileLeakRe.test(readFileSync(resolve(out, file), 'utf8')));
-  writeFileSync(resolve(out, '.exact-sizes.json'), JSON.stringify({
-    entry: entryFile,
-    entryBytes: entryBuf.length,
-    entryBrotliBytes: brotli11(entryBuf),
-    sheet: sheetFile,
-    sheetBytes: sheetBuf.length,
-    sheetBrotliBytes: brotli11(sheetBuf),
-    deferredChunks: deferred,
-    profile,
-    zeroProfileLeak,
-  }, null, 2) + '\n');
-}
+if (sizesJson) writeSizesJson({ out, contentFiles, sheet, emittedChunkNames, profile });
 // The app's part of the render server's CSP (LLP 1048.000 D11), which it reads at start.
 const storeKey = headStatePrefix + '#locale';
 const languageScript = languages ? await languageHead(gen, languages.names, languages.choosesLocale ? storeKey : null, contentFiles['app.js'], [vgen.plugin()]) : '';

@@ -98,3 +98,33 @@ export function createAlerts(say, journal) {
     },
   };
 }
+
+const reportWatches = new WeakMap();
+export const Reporting = {
+  now: null,
+  watched: new Set(),
+  own: new Set(),
+  ownScroll: new Set(),
+  trackingScroll: false,
+  watch(e) {
+    if (!e) return;
+    const n = (reportWatches.get(e) ?? 0) + 1;
+    reportWatches.set(e, n);
+    if (n === 1) this.watched.add(e);
+  },
+  unwatch(e) {
+    if (!e) return;
+    const n = (reportWatches.get(e) ?? 0) - 1;
+    if (n <= 0) { reportWatches.delete(e); this.watched.delete(e); }
+    else reportWatches.set(e, n);
+  },
+};
+export function markOwnScroll(e) {
+  if (!Reporting.trackingScroll || !e) return;
+  Reporting.ownScroll.add(e);
+  if (Reporting.watched.has(e)) Reporting.own.add(e);
+  if (e === globalThis.document?.scrollingElement) {
+    Reporting.ownScroll.add(globalThis);
+    Reporting.ownScroll.add(globalThis.document);
+  }
+}

@@ -3,6 +3,8 @@
 import { notifySettle } from './held.js';
 import { sendRequest } from './request-send.js';
 import { rt as Link } from './rt-link.js';
+import { sameBytes, renderHttp, shouldRefreshPolicy } from './resource-inspection.js';
+export { renderHttp };
 import { takeSourceFault, takeSourceAnswer } from '../web/faults.js';
 import { conforms, eq, equal, unchangedArguments, failureCode, failureReason, loneSurrogate, Refusal, Failed, checkArguments, finiteArguments } from './shape.js';
 import * as Ov from './overlay.js';
@@ -168,13 +170,6 @@ const notifyStoreWrite = (k, wrote, writer) => {
   });
 };
 const notifyPeerStore = k => flushLate(new Map([[k, null]]), null, "another tab's store write");
-function sameBytes(a, b) {
-  if (a === b) return true;
-  if (!a || !b || a.byteLength !== b.byteLength) return false;
-  const bytes = value => value instanceof Uint8Array ? value : new Uint8Array(value);
-  const right = bytes(b);
-  return bytes(a).every((byte, i) => byte === right[i]);
-}
 const sameReq = (a, b) =>
   a &&
   b &&
@@ -195,35 +190,6 @@ const sameReq = (a, b) =>
   !!a.keepalive === !!b.keepalive &&
   a.cache === b.cache &&
   JSON.stringify(a.longPoll) === JSON.stringify(b.longPoll);
-function renderInputs(inputs, owner) {
-  const seen = new Set([owner]), nodes = [...inputs];
-  let pending = false, fact = false, unresolved = false;
-  while (nodes.length) {
-    const node = nodes.pop();
-    if (seen.has(node) || node.gone) continue;
-    seen.add(node);
-    const r = node.resource, t = r?.ticket;
-    unresolved ||= !!(r?.failed || t?.refused || t?.call?.refused);
-    pending ||= !!(t || r?.stale);
-    fact ||= !!(r?.fact || t?.fact || t?.call?.fact);
-    if (node.initializer) {
-      fact ||= node.initializer.fact;
-      for (const input of node.initializer.inputs) nodes.push(input);
-    }
-    for (const input of node.src) nodes.push(input);
-  }
-  return { pending, fact, unresolved };
-}
-// A request with effects can use only settled inputs during a render.
-export function renderHttp(owner, ownFact) {
-  if (ownFact) return 'device facts';
-  const node = owner?.node, inputs = [...(node?.src ?? [])];
-  for (let scope = node?.up; scope; scope = scope.up) {
-    if (scope.renderInputs) inputs.push(...scope.renderInputs);
-  }
-  const { pending, fact, unresolved } = renderInputs(inputs, node);
-  return unresolved ? 'unresolved inputs' : pending ? false : fact ? 'device facts' : true;
-}
 
 function slot(n, t, name) {
   n.t = t;
@@ -415,15 +381,7 @@ function reply(t, name, source, held, f, next, gone) {
     if (!deferForReplacement(() => land(o))) return land(o);
   };
 }
-// runner lines.rs
-/** The journal's word when an answer lands on what stood in for it while the launch asked it again (LLP 1102 §3.17),
- * in the runner's words (`revalidated`): a build-time answer either way, a page's answer only when the fresh one
- * contradicts it, a placeholder never. The runner says so of a page's answer asked again at `data_ready`; the JS target
- * of every one asked again. */
-function revalidated(name, same, stand) {
-  if (stand === 'build') say(`${name} answered: ${same ? 'equal to its build-time answer' : 'replaces its build-time answer'}`);
-  else if (!same) say(`${name} answered differently from the page's answer: the first frame showed the rendered page's value until its source answered`);
-}
+const revalidated = (name, same, stand) => stand === 'build' ? say(`${name} answered: ${same ? 'equal to its build-time answer' : 'replaces its build-time answer'}`) : !same && say(`${name} answered differently from the page's answer: the first frame showed the rendered page's value until its source answered`);
 /** A resource: its value, the arguments it settled with, one ticket in flight. A bake's answer is a first frame:
  * `baked` asks at launch, as a native runner at `data_ready` (LLP 1048.003 D6; feed F24); a document's `kept` was asked
  * for its page, and is asked again when the page lists it as `open`, or when it read the store and the device's store
@@ -1527,18 +1485,7 @@ const MutOps = {
   },
 };
 /** Whether resource `r` should refresh on resume edge `reason` given its declarative `r.resume` policy. */
-export function shouldRefreshOnResume(r, reason, now = clock.agent ? clock.now : performance.now()) {
-  const policy = r?.resume;
-  if (!policy || policy === 'never' || r.gone || r.asleep) return false;
-  if (policy === 'bfcache') return reason === 'bfcache';
-  if (typeof policy === 'number') return policy >= 0 && (r.settledAt == null || now - r.settledAt >= policy);
-  if (typeof policy === 'object') {
-    if (policy.bfcache && reason === 'bfcache') return true;
-    const ms = policy.staleAfter;
-    if (typeof ms === 'number' && ms >= 0) return r.settledAt == null || now - r.settledAt >= ms;
-  }
-  return false;
-}
+export const shouldRefreshOnResume = (r, reason, now = clock.agent ? clock.now : performance.now()) => shouldRefreshPolicy(r, reason, now);
 /** Refresh every live resource whose resume freshness policy triggers, in one coalesced commit. */
 export function refreshOnResume(reason) {
   const now = clock.agent ? clock.now : performance.now();

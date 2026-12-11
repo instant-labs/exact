@@ -100,7 +100,7 @@ fn no_enum_crosses_the_data_seam() {
 #[test]
 fn an_enum_reads_in_a_resources_gate() {
     checked(&app(
-        "  resource r = load(\"a\") when sync != Local as shape string else empty()\n"
+        "  resource r = load(\"a\") when sync != Local as shape string else empty()\n",
     ))
     .unwrap();
     checked(&app(

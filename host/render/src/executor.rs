@@ -87,7 +87,8 @@ pub(crate) fn plain_get(request: &Request) -> bool {
 /// door 12 `render-base`, the source by `source.rs` `narrow_request`), so a
 /// bundled asset comes at the page's origin, as the browser sends it.
 fn own_asset(request: &Request, origin: &str) -> Option<String> {
-    let path = crate::own_server::own_path(request, origin).filter(|_| request.headers.is_empty())?;
+    let path =
+        crate::own_server::own_path(request, origin).filter(|_| request.headers.is_empty())?;
     crate::files::own_asset(&path).map(str::to_owned)
 }
 
@@ -176,7 +177,13 @@ impl Executor {
         core.set_shared_http_cache(cache);
         let own_origin = crate::own_server::own_origin(grants);
         let page_origin = crate::page_url::NO_ORIGIN.to_owned();
-        Self { core, wake, own_origin, page_origin, own_server_draw: None }
+        Self {
+            core,
+            wake,
+            own_origin,
+            page_origin,
+            own_server_draw: None,
+        }
     }
 
     /// The page the next render draws: its origin (`RenderWeb::page_origin`), whose plain GETs go to the own server
@@ -184,7 +191,9 @@ impl Executor {
     /// which those requests carry. A pooled executor serves one render at a time, and both are set before each, so
     /// neither crosses renders.
     pub(crate) fn set_render_page(&mut self, origin: Option<&str>, draw: Option<String>) {
-        origin.unwrap_or(crate::page_url::NO_ORIGIN).clone_into(&mut self.page_origin);
+        origin
+            .unwrap_or(crate::page_url::NO_ORIGIN)
+            .clone_into(&mut self.page_origin);
         self.own_server_draw = draw;
     }
 
@@ -313,16 +322,28 @@ mod plain_get_tests {
     #[test]
     fn a_header_keeps_a_get_plain_for_the_own_server_but_not_for_the_files() {
         let mut asset = Request::get("https://site.test/assets/a.json");
-        assert_eq!(own_asset(&asset, "https://site.test").as_deref(), Some("a.json"));
+        assert_eq!(
+            own_asset(&asset, "https://site.test").as_deref(),
+            Some("a.json")
+        );
         // An asset of another origin, or one no base resolved, is not the page's.
         assert_eq!(own_asset(&asset, "https://cdn.test"), None);
-        assert_eq!(own_asset(&Request::get("/assets/a.json"), "https://site.test"), None);
-        asset.headers.push(("accept".into(), "application/json".into()));
+        assert_eq!(
+            own_asset(&Request::get("/assets/a.json"), "https://site.test"),
+            None
+        );
+        asset
+            .headers
+            .push(("accept".into(), "application/json".into()));
         assert!(plain_get(&asset));
         assert_eq!(own_asset(&asset, "https://site.test"), None);
         let mut api = Request::get("https://site.test/api/lists");
-        api.headers.push(("accept".into(), "application/json".into()));
-        assert_eq!(own_path(&api, "https://site.test").as_deref(), Some("/api/lists"));
+        api.headers
+            .push(("accept".into(), "application/json".into()));
+        assert_eq!(
+            own_path(&api, "https://site.test").as_deref(),
+            Some("/api/lists")
+        );
         let mut streamed = Request::get("https://site.test/api/lists");
         streamed.stream = true;
         assert!(!plain_get(&streamed));

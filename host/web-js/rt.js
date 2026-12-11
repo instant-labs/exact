@@ -10,7 +10,8 @@ export const presentRows = (row, ...a) => (Probes ? Probes.rows(row, ...a) : row
 import { resourceInspection, retainedAnswer } from './resource-inspection.js';
 export { canvasColor } from './said.js';
 export { syncThemeColor } from './theme-color.js';
-import { rt as Link, createAlerts } from './rt-link.js';
+import { rt as Link, createAlerts, Reporting, markOwnScroll } from './rt-link.js';
+export { Reporting };
 import { addBit, bitMask, commitWriteMask } from './read-mask.js';
 import { PHASE_POST_LAYOUT_WRITE, PHASE_POST_MEASURE, commitPhase, runCommitPhases, runPhase } from './commit-phase.js';
 export { addBit, bitMask };
@@ -1165,35 +1166,6 @@ export function recommit(f, what, reader) {
 /** Whether an element's geometry/scroll/visibility report is being delivered (`observers.js`, `events.js`), which a
  * geometry fact's chain reads (`facts.js`). `own` holds elements whose box/scroll moved during a geometry correction;
  * `ownScroll` holds scroll event targets whose offset or range a geometry correction moved. */
-const reportWatches = new WeakMap();
-export const Reporting = {
-  now: null,
-  watched: new Set(),
-  own: new Set(),
-  ownScroll: new Set(),
-  trackingScroll: false,
-  watch(e) {
-    if (!e) return;
-    const n = (reportWatches.get(e) ?? 0) + 1;
-    reportWatches.set(e, n);
-    if (n === 1) this.watched.add(e);
-  },
-  unwatch(e) {
-    if (!e) return;
-    const n = (reportWatches.get(e) ?? 0) - 1;
-    if (n <= 0) { reportWatches.delete(e); this.watched.delete(e); }
-    else reportWatches.set(e, n);
-  },
-};
-function markOwnScroll(e) {
-  if (!Reporting.trackingScroll || !e) return;
-  Reporting.ownScroll.add(e);
-  if (Reporting.watched.has(e)) Reporting.own.add(e);
-  if (e === globalThis.document?.scrollingElement) {
-    Reporting.ownScroll.add(globalThis);
-    Reporting.ownScroll.add(globalThis.document);
-  }
-}
 export const After = [],
   Before = [],
   Clocked = [],

@@ -1418,7 +1418,11 @@ mod tests {
         // `enum Name` of quoted strings is upstream's named enum (#2290): a string's members, not variants, so it
         // stays out of the sums and is written as no shape.
         let file = elaborated("enum Mode\n  \"open\"\n  \"closed\"\n").unwrap();
-        let mode = file.enums.iter().find(|e| e.name == "Mode").expect("a named enum");
+        let mode = file
+            .enums
+            .iter()
+            .find(|e| e.name == "Mode")
+            .expect("a named enum");
         let values: Vec<&str> = mode.values.iter().map(|(v, _)| v.as_str()).collect();
         assert_eq!(values, ["open", "closed"]);
         assert!(file.sums.iter().all(|s| s.name != "Mode"));

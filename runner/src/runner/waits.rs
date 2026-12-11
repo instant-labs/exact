@@ -544,7 +544,11 @@ mod tests {
             "/",
         )
         .unwrap();
-        let held = runner.task_timing().into_iter().find(|t| t.name == "held").unwrap();
+        let held = runner
+            .task_timing()
+            .into_iter()
+            .find(|t| t.name == "held")
+            .unwrap();
         assert_eq!((held.wait, held.due_ms), (5, Some(10.0)));
         runner.advance(9.0).unwrap();
         assert_eq!(runner.slot("painted"), Some(&Value::Number(0.0)));

@@ -130,25 +130,21 @@ pub fn head_tags(
 ) -> Vec<(&'static str, String, String)> {
     let said = |field: &Option<String>| field.clone().filter(|value| !value.is_empty());
     let url = |field: &Option<String>| {
-        said(field)
-            .filter(|url| navigable(url))
-            .map(|url| {
-                let parsed = super::document_url::parsed(&url);
-                let mounted = mounted(&parsed, site.base);
-                absolute(&mounted, site.origin)
-            })
+        said(field).filter(|url| navigable(url)).map(|url| {
+            let parsed = super::document_url::parsed(&url);
+            let mounted = mounted(&parsed, site.base);
+            absolute(&mounted, site.origin)
+        })
     };
     let (description, canonical, image) = (
         said(&head.description),
         url(&head.canonical),
         url(&head.image),
     );
-    let page = url(&head.url)
-        .or_else(|| canonical.clone())
-        .or_else(|| {
-            site.origin
-                .map(|origin| absolute(&mounted(location, site.base), Some(origin)))
-        });
+    let page = url(&head.url).or_else(|| canonical.clone()).or_else(|| {
+        site.origin
+            .map(|origin| absolute(&mounted(location, site.base), Some(origin)))
+    });
     let card = if image.is_some() {
         "summary_large_image"
     } else {

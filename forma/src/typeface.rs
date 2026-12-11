@@ -233,7 +233,9 @@ fn dimension(word: &str) -> Option<Result<Length, FoldError>> {
             .and_then(|n| n.parse::<f64>().ok())
         {
             return Some(if n > 0.0 && n.is_finite() {
-                Ok(Length::Calc(crate::calc_length::CalcLength::viewport(vp, n)))
+                Ok(Length::Calc(crate::calc_length::CalcLength::viewport(
+                    vp, n,
+                )))
             } else {
                 fail("forma-kind", format!("`{word}`: a size is positive"))
             });
@@ -680,7 +682,10 @@ mod tests {
             &named,
         )
         .unwrap();
-        assert_eq!(fluid.css(), "700 clamp(24px, 1rem + 3vw, 64px)/1.1 \"Inter\"");
+        assert_eq!(
+            fluid.css(),
+            "700 clamp(24px, 1rem + 3vw, 64px)/1.1 \"Inter\""
+        );
         let vp_type = fold("600 4vw/5dvh Inter", &mut None_, &named).unwrap();
         assert_eq!(vp_type.css(), "600 4vw/5dvh Inter");
         assert_eq!(

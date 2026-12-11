@@ -779,7 +779,9 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "keyboardDismissMode" | "keyboardAvoidance" => AttrTarget::Prop(p(name)),
         // @ref LLP 1077 D12 — what a discrete symbol effect plays on.
         "symbolEffectValue" => AttrTarget::Prop(p("symbolEffectValue")),
-        "href" | "target" | "searchStyle" | "searchResultsPlacement" | "htmlTranslate" => AttrTarget::Prop(p(name)),
+        "href" | "target" | "searchStyle" | "searchResultsPlacement" | "htmlTranslate" => {
+            AttrTarget::Prop(p(name))
+        }
         "disabled" => AttrTarget::Prop(p("disabled")),
         "inert" => AttrTarget::Prop(p("inert")),
         "readonly" => AttrTarget::InvertedBoolProp(p("editable")),

@@ -98,7 +98,10 @@ impl Parser {
         let mut at = self.tokens[self.pos..].iter().map(|t| &t.kind).skip(2);
         matches!(at.next(), Some(TokenKind::Newline))
             && matches!(at.next(), Some(TokenKind::Indent))
-            && matches!(at.find(|k| !matches!(k, TokenKind::Newline)), Some(TokenKind::Ident(_)))
+            && matches!(
+                at.find(|k| !matches!(k, TokenKind::Newline)),
+                Some(TokenKind::Ident(_))
+            )
     }
 
     /// Whether a block `match`'s indented arms ahead name variants: its

@@ -51,9 +51,7 @@ impl SecondaryReason {
             SecondaryReason::Defer(_) => "inside a deferred container",
             SecondaryReason::Aside => "inside an `<aside>` / `role=\"complementary\"` container",
             SecondaryReason::DialogOrPopover => "inside a `<dialog>` or `popover` container",
-            SecondaryReason::SecondaryResource => {
-                "gated on or reading a `role=secondary` resource"
-            }
+            SecondaryReason::SecondaryResource => "gated on or reading a `role=secondary` resource",
         }
     }
 }
@@ -247,7 +245,8 @@ fn element_secondary_reason(tag: &str, attrs: &[Attr]) -> Option<SecondaryReason
         return Some(SecondaryReason::DialogOrPopover);
     }
     if tag == "aside"
-        || attr_literal(attrs, "role").is_some_and(|r| r.trim().eq_ignore_ascii_case("complementary"))
+        || attr_literal(attrs, "role")
+            .is_some_and(|r| r.trim().eq_ignore_ascii_case("complementary"))
     {
         return Some(SecondaryReason::Aside);
     }
@@ -311,76 +310,75 @@ pub(crate) fn check_refusals(checked: &Checked<'_>, refusals: &mut Refusals) {
         secondary: None,
         locals: Vec::new(),
     };
-    for (visit, state) in
-        checking
-            .expanded()
-            .structure()
-            .walk_regions_with(init, |visit, state| {
-                if let Some((tag, _, attrs)) = visit.element() {
-                    let ctx = state
-                        .secondary
-                        .or_else(|| element_secondary_reason(tag, attrs));
-                    return [
-                        Some(RefusalState {
-                            secondary: ctx,
-                            locals: state.locals.clone(),
-                        }),
-                        None,
-                    ];
-                }
-                if let Some(cond) = visit.condition() {
-                    let ctx = state.secondary.or_else(|| {
-                        tracer
-                            .expr_reads_secondary(cond, &state.locals, MAX_FN_DEPTH)
-                            .then_some(SecondaryReason::SecondaryResource)
-                    });
-                    let child = RefusalState {
+    for (visit, state) in checking
+        .expanded()
+        .structure()
+        .walk_regions_with(init, |visit, state| {
+            if let Some((tag, _, attrs)) = visit.element() {
+                let ctx = state
+                    .secondary
+                    .or_else(|| element_secondary_reason(tag, attrs));
+                return [
+                    Some(RefusalState {
                         secondary: ctx,
                         locals: state.locals.clone(),
-                    };
-                    return [Some(child.clone()), Some(child)];
+                    }),
+                    None,
+                ];
+            }
+            if let Some(cond) = visit.condition() {
+                let ctx = state.secondary.or_else(|| {
+                    tracer
+                        .expr_reads_secondary(cond, &state.locals, MAX_FN_DEPTH)
+                        .then_some(SecondaryReason::SecondaryResource)
+                });
+                let child = RefusalState {
+                    secondary: ctx,
+                    locals: state.locals.clone(),
+                };
+                return [Some(child.clone()), Some(child)];
+            }
+            if let Some((subject, var)) = visit.option_match() {
+                let reads = tracer.expr_reads_secondary(subject, &state.locals, MAX_FN_DEPTH);
+                let ctx = state
+                    .secondary
+                    .or_else(|| reads.then_some(SecondaryReason::SecondaryResource));
+                let mut some_locals = state.locals.clone();
+                some_locals.push((var.to_string(), reads));
+                return [
+                    Some(RefusalState {
+                        secondary: ctx,
+                        locals: some_locals,
+                    }),
+                    Some(RefusalState {
+                        secondary: ctx,
+                        locals: state.locals.clone(),
+                    }),
+                ];
+            }
+            if let Some((_, var, index, list, _)) = visit.repetition() {
+                let reads = tracer.expr_reads_secondary(list, &state.locals, MAX_FN_DEPTH);
+                let ctx = state
+                    .secondary
+                    .or_else(|| reads.then_some(SecondaryReason::SecondaryResource));
+                let mut inner_locals = state.locals.clone();
+                inner_locals.push((var.to_string(), reads));
+                if let Some(idx) = index {
+                    inner_locals.push((idx.to_string(), false));
                 }
-                if let Some((subject, var)) = visit.option_match() {
-                    let reads = tracer.expr_reads_secondary(subject, &state.locals, MAX_FN_DEPTH);
-                    let ctx = state
-                        .secondary
-                        .or_else(|| reads.then_some(SecondaryReason::SecondaryResource));
-                    let mut some_locals = state.locals.clone();
-                    some_locals.push((var.to_string(), reads));
-                    return [
-                        Some(RefusalState {
-                            secondary: ctx,
-                            locals: some_locals,
-                        }),
-                        Some(RefusalState {
-                            secondary: ctx,
-                            locals: state.locals.clone(),
-                        }),
-                    ];
-                }
-                if let Some((_, var, index, list, _)) = visit.repetition() {
-                    let reads = tracer.expr_reads_secondary(list, &state.locals, MAX_FN_DEPTH);
-                    let ctx = state
-                        .secondary
-                        .or_else(|| reads.then_some(SecondaryReason::SecondaryResource));
-                    let mut inner_locals = state.locals.clone();
-                    inner_locals.push((var.to_string(), reads));
-                    if let Some(idx) = index {
-                        inner_locals.push((idx.to_string(), false));
-                    }
-                    return [
-                        Some(RefusalState {
-                            secondary: ctx,
-                            locals: inner_locals,
-                        }),
-                        None,
-                    ];
-                }
-                if visit.component_use().is_some() {
-                    return [Some(state.clone()), None];
-                }
-                [None, None]
-            })
+                return [
+                    Some(RefusalState {
+                        secondary: ctx,
+                        locals: inner_locals,
+                    }),
+                    None,
+                ];
+            }
+            if visit.component_use().is_some() {
+                return [Some(state.clone()), None];
+            }
+            [None, None]
+        })
     {
         if refusals.at_limit() {
             break;
@@ -439,11 +437,7 @@ struct RouteContext<'a> {
 }
 
 impl<'a> RouteContext<'a> {
-    fn route_name_kind(
-        &self,
-        e: &Expr,
-        entry_vars: &BTreeSet<String>,
-    ) -> Option<RouteNameKind> {
+    fn route_name_kind(&self, e: &Expr, entry_vars: &BTreeSet<String>) -> Option<RouteNameKind> {
         match e {
             Expr::Typed(inner, _, _) => self.route_name_kind(inner, entry_vars),
             Expr::Ident(n, _) if self.route_name_derives.contains(n) => {
@@ -507,11 +501,8 @@ impl<'a> RouteContext<'a> {
                 match kind {
                     RouteNameKind::TopExact => {
                         let matched = BTreeSet::from([name.to_string()]);
-                        let rest: BTreeSet<String> = self
-                            .all_routes
-                            .difference(&matched)
-                            .cloned()
-                            .collect();
+                        let rest: BTreeSet<String> =
+                            self.all_routes.difference(&matched).cloned().collect();
                         if *op == BinOp::Eq {
                             (Some(matched), Some(rest))
                         } else {
@@ -561,7 +552,10 @@ impl<'a> RouteContext<'a> {
     }
 }
 
-fn intersect_routes(current: &BTreeSet<String>, limit: Option<&BTreeSet<String>>) -> BTreeSet<String> {
+fn intersect_routes(
+    current: &BTreeSet<String>,
+    limit: Option<&BTreeSet<String>>,
+) -> BTreeSet<String> {
     match limit {
         Some(allowed) => current.intersection(allowed).cloned().collect(),
         None => current.clone(),
@@ -881,8 +875,7 @@ fn classify_element(
     ctx: &RouteContext<'_>,
 ) -> Option<ElementStep> {
     // Skip containers hidden on initial paint.
-    if attr_literal(attrs, "display")
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("none"))
+    if attr_literal(attrs, "display").is_some_and(|v| v.trim().eq_ignore_ascii_case("none"))
         || attr_bool(attrs, "inert") == Some(true)
         || tag == "dialog"
         || has_popover(attrs)
@@ -895,8 +888,7 @@ fn classify_element(
         let trimmed = vis.trim();
         if trimmed.eq_ignore_ascii_case("visible") {
             child_vis_hidden = false;
-        } else if trimmed.eq_ignore_ascii_case("hidden")
-            || trimmed.eq_ignore_ascii_case("collapse")
+        } else if trimmed.eq_ignore_ascii_case("hidden") || trimmed.eq_ignore_ascii_case("collapse")
         {
             child_vis_hidden = true;
         }

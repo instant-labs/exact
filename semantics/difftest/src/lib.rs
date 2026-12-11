@@ -26,6 +26,8 @@ pub mod leanrun;
 pub mod lowering;
 pub mod observe;
 #[cfg(test)]
+mod observe_queue_tests;
+#[cfg(test)]
 mod observe_tests;
 pub mod oracle;
 mod property;
