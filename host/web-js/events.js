@@ -29,6 +29,7 @@ import {
 } from './navigation.js';
 import { Owner, onEnd, onMount, Origin, Media, inflight, Sounds, Flushing, Publishing, FocusQueue, Mut, commit, Writes, Finishes, deferForReplacement, DEVELOPMENT_STORE, Poisoned, Reporting, say, withTraversal } from './rt.js';
 import { clock, advanceBeforeInput, advancing, FIRE_LIMIT, useAdvanceFocus } from './clock.js';
+import { PAINT } from './timer-observations.js';
 import { Mutations } from './resources.js';
 import { start, adoptDropTarget, adoptId, adopting, Portals } from './mount.js';
 import { Hooks, releaseHeld } from './tree.js';
@@ -79,8 +80,9 @@ export const OnHooks = {};
 export const DEFERRED = {};
 let DeferPost = null;
 const arrivalCutoff = wall => Sh?.replayCutoff ?? (wall && start !== null ? Math.max(clock.now, performance.now() - start) : clock.now);
+// Drain everything due by the event's arrival; a paint wait is its frame's, never an event's.
 const advanceToInput = (to, wall) => {
-  if (clock.timers.some(t => t.due <= to && !(wall && t.frame)) || Mutations.some(m => m.due <= to || m.next <= to))
+  if (clock.timers.some(t => t.due <= to && !(wall && (t.frame || t.wait === PAINT))) || Mutations.some(m => m.due <= to || m.next <= to))
     advanceBeforeInput(to, wall);
 };
 const liveBinding = (e, own) => !own?.gone && (e.isConnected || e._exactEditor?.isConnected);

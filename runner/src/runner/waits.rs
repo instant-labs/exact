@@ -349,7 +349,7 @@ impl<D: DataSource> Runner<D> {
         let kind = if frame {
             6
         } else if admitted || (!live && waiting) {
-            row.wait as usize
+            firing_slot(row.wait)
         } else if live && self.clock.waits.contains(row.wait) {
             5
         } else {
@@ -397,6 +397,15 @@ impl<D: DataSource> Runner<D> {
             };
         }
         result
+    }
+}
+
+/// A firing's slot in `Work::timer_firings` by its admission kind: paint (5) after the cap and frame task slots.
+fn firing_slot(wait: u8) -> usize {
+    if wait == 5 {
+        7
+    } else {
+        wait as usize
     }
 }
 
@@ -520,6 +529,32 @@ mod tests {
         assert!(!continuing);
         assert!(!runner.page().hidden);
         assert_eq!(runner.slot("count"), Some(&Value::Number(1.0)));
+    }
+
+    #[test]
+    fn a_paint_wait_is_due_at_its_deadline_on_the_drivers_clock() {
+        // `wait=paint` holds a firing for a frame's paint on a device only: on a clock the driver moves it is due at
+        // its deadline, as `update` and `scrollend` are, and as the web's JavaScript host runs it under the agent.
+        let source = "component App\n  state painted = 0\n  state plain = 0\n  action paintTick\n    painted = painted + 1\n  action plainTick\n    plain = plain + 1\n  task held mount\n    after(10, paintTick, wait=paint)\n  task precise mount\n    after(10, plainTick)\n  view\n    text \"timer\"\n";
+        let mut runner = Runner::boot(
+            contract::compile(source).unwrap(),
+            (),
+            Kernel::with_monospace(),
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        let held = runner.task_timing().into_iter().find(|t| t.name == "held").unwrap();
+        assert_eq!((held.wait, held.due_ms), (5, Some(10.0)));
+        runner.advance(9.0).unwrap();
+        assert_eq!(runner.slot("painted"), Some(&Value::Number(0.0)));
+        runner.advance(10.0).unwrap();
+        assert_eq!(runner.slot("painted"), Some(&Value::Number(1.0)));
+        assert_eq!(runner.slot("plain"), Some(&Value::Number(1.0)));
+        // No host here admits paint waits, so a live clock runs one at its deadline too.
+        assert_eq!(runner.waits(), Waits::default());
+        // A paint wait takes no bound: it waits only for the next frame.
+        assert!(contract::compile(&source.replace("wait=paint", "wait=paint, max=50")).is_err());
     }
 
     #[test]

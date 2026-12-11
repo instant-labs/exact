@@ -862,6 +862,7 @@ impl Emitter<'_> {
                             "update" => 2,
                             "scrollend" => 3,
                             "idle" => 4,
+                            "paint" => 5,
                             _ => 0,
                         };
                         gate += &format!(", waitKind := {kind}");
