@@ -1,6 +1,10 @@
 //! Reproduction inputs and denominators for an app verification run.
 
-use crate::{census::Census, property::Report, verify::Options};
+use crate::{
+    census::Census,
+    property::{Count, Report},
+    verify::Options,
+};
 use contract_syntax::{PropertyDecl, PropertyKind};
 use exact_plan::Plan;
 use sha2::{Digest, Sha256};
@@ -70,9 +74,77 @@ pub(crate) struct Semantics {
     pub run: usize,
     pub agreed: usize,
     pub outside: Vec<String>,
+    /// Scripts it diverged on or refused.
+    pub diverged: usize,
     pub trace_disagreed: bool,
     pub seconds: f64,
     pub candidates: usize,
+}
+/// The web JS target's half (`--js`).
+#[derive(Default)]
+pub(crate) struct Js {
+    /// Whether it ran every script: not without `--js`, nor when its run
+    /// stopped.
+    pub ran: bool,
+    pub scripts: usize,
+    pub agreed: usize,
+    pub diverged: usize,
+    pub outside: usize,
+    /// Scripts it refused or failed to run.
+    pub errors: usize,
+    /// `always` line checks that were false.
+    pub always_false: usize,
+    /// The receipt's `js:` entry.
+    pub summary: String,
+}
+/// Why a verification failed, by the name the JSON receipt gives it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Failure {
+    /// A test failed on answers it supplied: an expectation was unmet, or the
+    /// runner refused its boot or poisoned a commit.
+    Test,
+    /// A property was false on the runner, the semantics or the web JS target.
+    Property,
+    /// A refusal of class T.
+    Refusal,
+    /// The semantics diverged from the runner on a script, refused one, or
+    /// did not reproduce a finding.
+    Semantics,
+    /// The web JS target diverged from the runner on a script, or refused or
+    /// failed one.
+    Js,
+    /// The web JS target's run stopped before its end.
+    JsIncomplete,
+    /// The Lean type checker failed (`--types`).
+    Types,
+    /// A module's proofs did not build (`--prove`).
+    Prove,
+}
+impl Failure {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Test => "test",
+            Self::Property => "property",
+            Self::Refusal => "refusal",
+            Self::Semantics => "semantics",
+            Self::Js => "js",
+            Self::JsIncomplete => "js-incomplete",
+            Self::Types => "types",
+            Self::Prove => "prove",
+        }
+    }
+}
+/// A property's verdict over its lines' counts.
+pub(crate) fn verdict(counts: &[Count]) -> &'static str {
+    if counts.iter().any(|c| c.false_ > 0) {
+        "false"
+    } else if counts.iter().all(|c| c.checked > 0) {
+        "held"
+    } else if counts.iter().any(|c| c.counted > 0) {
+        "counted only"
+    } else {
+        "not exercised"
+    }
 }
 pub(crate) struct Receipt<'a> {
     pub file: &'a str,
@@ -87,42 +159,29 @@ pub(crate) struct Receipt<'a> {
     pub property_files: &'a [PathBuf],
     pub report: &'a Report,
     pub semantics: &'a Semantics,
-    pub js: &'a str,
+    pub js: &'a Js,
+    pub failures: &'a BTreeSet<Failure>,
     pub runner_seconds: f64,
     pub candidates: usize,
     pub precision: &'a crate::suggest::Precision,
 }
+/// The declared actions and clock actions, with those no script committed
+/// and those no timer fired, by name, so a gate can hold coverage to a list.
+struct Coverage {
+    declared: usize,
+    uncommitted: Vec<String>,
+    clocks: usize,
+    unfired: Vec<String>,
+}
 impl Receipt<'_> {
     pub fn print(&self) {
         let Self {
-            options: o,
             identity: id,
             delivery: d,
             census: c,
-            semantics: s,
             ..
         } = self;
-        let mut command = format!(
-            "contract verify {} --walks {} --steps {} --walk-seed 0x{:016x} --confirm {}",
-            shell(self.file),
-            o.walks,
-            o.steps,
-            self.seed,
-            o.confirm
-        );
-        if o.runner_only {
-            command.push_str(" --runner-only");
-        }
-        if o.js {
-            command.push_str(" --js");
-        }
-        if o.types {
-            command.push_str(" --types");
-        }
-        if let Some(module) = &o.prove {
-            command.push_str(&format!(" --prove {}", shell(module)));
-        }
-        println!("verify receipt — reproduce: {command}");
+        println!("verify receipt — reproduce: {}", self.command());
         println!(
             "  app sha256:{}  tests sha256:{}  embedding sha256:{}  exact2 {}",
             id.app, id.tests, id.embedding, id.commit
@@ -140,40 +199,19 @@ impl Receipt<'_> {
             d.until_met, d.until_not_met
         );
         println!("  steps: {} ({} with more than one commit; {} poisoned; {} with a commit the trace leaves out); stores: empty, {} seeded", c.steps, c.multiple, c.poisoned, c.omitted, d.stores);
-        let declared: BTreeSet<_> = self
-            .plan
-            .actions
-            .iter()
-            .map(|a| self.plan.str(a.name))
-            .collect();
-        let committed = declared
-            .iter()
-            .filter(|a| c.committed.contains(**a))
-            .count();
-        let clocks: BTreeSet<_> = self
-            .plan
-            .timers
-            .iter()
-            .map(|t| self.plan.str(self.plan.action(t.action).name))
-            .collect();
-        let fired = clocks.iter().filter(|a| c.tasks.contains(**a)).count();
-        println!("  actions: committed {committed} of {} (never reached: {}); clock actions {fired} of {}", declared.len(), names(&self.never.iter().cloned().collect::<Vec<_>>()), clocks.len());
-        // By name, so a gate can hold coverage to a list: the declared
-        // actions no script committed, and the clock actions no timer fired.
-        let uncommitted: Vec<String> = declared
-            .iter()
-            .filter(|a| !c.committed.contains(**a))
-            .map(|a| a.to_string())
-            .collect();
-        let unfired: Vec<String> = clocks
-            .iter()
-            .filter(|a| !c.tasks.contains(**a))
-            .map(|a| a.to_string())
-            .collect();
+        let coverage = self.coverage();
+        println!(
+            "  actions: committed {} of {} (never reached: {}); clock actions {} of {}",
+            coverage.declared - coverage.uncommitted.len(),
+            coverage.declared,
+            names(&self.never.iter().cloned().collect::<Vec<_>>()),
+            coverage.clocks - coverage.unfired.len(),
+            coverage.clocks
+        );
         println!(
             "  not committed: {}; clock actions not fired: {}",
-            names(&uncommitted),
-            names(&unfired)
+            names(&coverage.uncommitted),
+            names(&coverage.unfired)
         );
         let (mut held, mut false_, mut counted, mut idle) = (0, 0, 0, 0);
         let mut details = Vec::new();
@@ -183,14 +221,11 @@ impl Receipt<'_> {
             .zip(self.property_files)
             .zip(&self.report.counts)
         {
-            if counts.iter().any(|c| c.false_ > 0) {
-                false_ += 1;
-            } else if counts.iter().all(|c| c.checked > 0) {
-                held += 1;
-            } else if counts.iter().any(|c| c.counted > 0) {
-                counted += 1;
-            } else {
-                idle += 1;
+            match verdict(counts) {
+                "false" => false_ += 1,
+                "held" => held += 1,
+                "counted only" => counted += 1,
+                _ => idle += 1,
             }
             for (i, c) in counts.iter().enumerate() {
                 if matches!(p.kind, PropertyKind::After(_) | PropertyKind::Clock) || c.counted > 0 {
@@ -216,18 +251,136 @@ impl Receipt<'_> {
         let count = |class| c.classes.get(class).copied().unwrap_or(0);
         println!("  refusals: {} of the app's own (above); {} list (above); {} of class T; {} of the world's; {} limit; {} poisoned; {} cycle; {} value; {} unclassified", count("app"), count("list"), count("type"), count("world"), count("limit"), count("poisoned"), count("cycle"), count("value"), count("unclassified"));
         println!("  world: seeded oracle answering at once and never failing; tap, type, directed key presses, answer source, land and clock events; host key defaults and reload require a device; {}", crate::settle::HOST_WORLD);
+        println!(
+            "  semantics: {}; js: {}",
+            self.semantics_entry(),
+            self.js.summary
+        );
+    }
+    /// The receipt for a tool (`--receipt-json`): what `print` says that a
+    /// tool would check, by field, and why the run failed.
+    pub fn json(&self) -> serde_json::Value {
+        let Self {
+            delivery: d,
+            semantics: s,
+            js,
+            ..
+        } = self;
+        let coverage = self.coverage();
+        let properties: Vec<_> = self
+            .properties
+            .iter()
+            .zip(&self.report.counts)
+            .map(|(p, counts)| serde_json::json!({ "name": p.name, "verdict": verdict(counts) }))
+            .collect();
+        serde_json::json!({
+            "passed": self.failures.is_empty(),
+            "failures": self.failures.iter().map(|f| f.name()).collect::<Vec<_>>(),
+            "scripts": {
+                "delivered": d.whole + d.partial.len(),
+                "partial": d.partial,
+                "skipped": d.skipped,
+                "explored": d.locations.len().max(1),
+                "walks": d.walks,
+            },
+            "locations": d.locations,
+            "actions": {
+                "declared": coverage.declared,
+                "committed": coverage.declared - coverage.uncommitted.len(),
+                "not_committed": coverage.uncommitted,
+                "never_reached": self.never,
+            },
+            "clock_actions": {
+                "declared": coverage.clocks,
+                "fired": coverage.clocks - coverage.unfired.len(),
+                "not_fired": coverage.unfired,
+            },
+            "properties": properties,
+            "semantics": {
+                "ran": s.reason.is_none(),
+                "run": s.run,
+                "agreed": s.agreed,
+                "outside": s.outside.len(),
+                "diverged": s.diverged,
+                "summary": self.semantics_entry(),
+            },
+            "js": {
+                "ran": js.ran,
+                "scripts": js.scripts,
+                "agreed": js.agreed,
+                "diverged": js.diverged,
+                "outside": js.outside,
+                "errors": js.errors,
+                "summary": js.summary,
+            },
+        })
+    }
+    fn command(&self) -> String {
+        let o = self.options;
+        let mut command = format!(
+            "contract verify {} --walks {} --steps {} --walk-seed 0x{:016x} --confirm {}",
+            shell(self.file),
+            o.walks,
+            o.steps,
+            self.seed,
+            o.confirm
+        );
+        if o.runner_only {
+            command.push_str(" --runner-only");
+        }
+        if o.js {
+            command.push_str(" --js");
+        }
+        if o.types {
+            command.push_str(" --types");
+        }
+        if let Some(module) = &o.prove {
+            command.push_str(&format!(" --prove {}", shell(module)));
+        }
+        command
+    }
+    fn coverage(&self) -> Coverage {
+        let c = self.census;
+        let declared: BTreeSet<_> = self
+            .plan
+            .actions
+            .iter()
+            .map(|a| self.plan.str(a.name))
+            .collect();
+        let clocks: BTreeSet<_> = self
+            .plan
+            .timers
+            .iter()
+            .map(|t| self.plan.str(self.plan.action(t.action).name))
+            .collect();
+        Coverage {
+            declared: declared.len(),
+            uncommitted: declared
+                .iter()
+                .filter(|a| !c.committed.contains(**a))
+                .map(|a| a.to_string())
+                .collect(),
+            clocks: clocks.len(),
+            unfired: clocks
+                .iter()
+                .filter(|a| !c.tasks.contains(**a))
+                .map(|a| a.to_string())
+                .collect(),
+        }
+    }
+    /// The receipt's `semantics:` entry: whether the semantics ran, what it
+    /// agreed on, and what each half cost.
+    fn semantics_entry(&self) -> String {
+        let s = self.semantics;
         let cost = format!(
             "runner {:.3}s; semantics {:.3}s; shrink candidates: {} runner, {} two-engine",
             self.runner_seconds, s.seconds, self.candidates, s.candidates
         );
         if let Some(reason) = &s.reason {
-            println!(
-                "  semantics: did not run: {reason}; {cost}; js: {}",
-                self.js
-            );
+            format!("did not run: {reason}; {cost}")
         } else {
             let outside: BTreeSet<_> = s.outside.iter().cloned().collect();
-            println!("  semantics: agreed on {} of {} scripts, {} outside ({}); configurations {} advance on every step; {cost}; js: {}", s.agreed, s.run, s.outside.len(), names(&outside.into_iter().collect::<Vec<_>>()), if s.trace_disagreed { "did not match" } else { "matched" }, self.js);
+            format!("agreed on {} of {} scripts, {} outside ({}); configurations {} advance on every step; {cost}", s.agreed, s.run, s.outside.len(), names(&outside.into_iter().collect::<Vec<_>>()), if s.trace_disagreed { "did not match" } else { "matched" })
         }
     }
 }

@@ -404,6 +404,11 @@ engines. Deletion tries large chunks before individual delivery groups; each ret
 still satisfies the original predicate. The receipt counts candidates and times
 both halves. `--runner-only`, or an unavailable `lake`, skips the semantics and says
 why. A property failure or type refusal fails verification; app refusals are findings.
+`--receipt-json <path>` also writes the receipt to `<path>` as JSON for a tool: the
+counts, each property's verdict, the actions not committed and clock actions not
+fired, each target's agreement and its entry as printed, and `failures`, why
+verification failed (`test`, `property`, `refusal`, `semantics`, `js`,
+`js-incomplete`, `types`, `prove`).
 `clock data` lands continuations; `clock settle` expands as described beside
 the observation format. Leading fixed `epoch` and `time-zone` lines set the
 runner's launch facts, using Bun's Date and Intl APIs for the date and offset;
