@@ -13,7 +13,7 @@ import { suiteBrowser } from '../../scripts/agent-launch.mjs';
 // `//third_party/exact:web_browser_test` runs it in Chromium and WebKit.
 const WEB_DIR = resolve(import.meta.dir, '../web');
 const BUILD_SRC = readFileSync(resolve(import.meta.dir, 'build.mjs'), 'utf8');
-const HOLD_EARLY_LINE = BUILD_SRC.match(/After\.push\(globalThis\.exact\.holdEarly = \(\) => \{[^\n]+\}\);/)?.[0];
+const HOLD_EARLY_LINE = BUILD_SRC.match(/After\.push\((?:globalThis\.)?exact\.holdEarly = \(\) => \{[^\n]+\}\);/)?.[0];
 
 const PAGE = `<!doctype html><html lang="en"><meta charset="utf-8"><style>
 [data-look="scroll-fades"] { position: relative; timeline-scope: --scroll-fades; width: 300px; }
