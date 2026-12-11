@@ -37,6 +37,11 @@ export function groups(text) {
 
 const PLACES = 4; // where a rule's findings are, named after its first in full
 
+/** A check line's box (agent-check.mjs `line`), which a width moves. */
+export const BOX = /\s*\[-?\d+,-?\d+ \d+×\d+\]/g;
+/** What makes check lines one finding: the line with its box and any width it names aside, which a width moves. */
+export const findingKey = (line) => line.replace(BOX, '').replace(/\d+-wide/g, '');
+
 /** A finding line's rule: a compiler warning's id, else its first word after any `(… only)` tag (`contrast`). */
 export function ruleOf(line) {
   const t = line.trim(), id = /^\S+:\d+:\d+ warning \[([\w-]+)\]/.exec(t);
