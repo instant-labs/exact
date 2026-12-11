@@ -109,11 +109,11 @@ export function paintFlush() {
       // sliced adoption may flush without a presence before/after pair.
       if (c.$ghostIsolation) Object.assign(c.$ghostIsolation, { value: iso ? (hasDynIso ? "" : "isolate") : (hasDynIso ? "auto" : ""), priority: "", released: false });
       if (iso || c.$ghostIsolation) {
-        if (hasDynIso) { if (c.style.isolation) c.style.removeProperty("isolation"); }
+        if (hasDynIso) { if (c.style.isolation) { c.style.removeProperty("isolation"); rt.pruneStyle?.(c); } }
         else if (c.style.isolation !== "isolate") c.style.isolation = "isolate";
       } else if (r.isolated || r.policy || r.own?.isolation || !c.$paintClean) {
         if (hasDynIso) { if (c.style.isolation !== "auto") c.style.isolation = "auto"; }
-        else if (c.style.isolation === "isolate") c.style.removeProperty("isolation");
+        else if (c.style.isolation === "isolate") { c.style.removeProperty("isolation"); rt.pruneStyle?.(c); }
       }
       c.$paintClean = true;
       const open = !o.stacks && !isolated, nonzero = Z && o.z !== null && o.z !== 0;

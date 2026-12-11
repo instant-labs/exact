@@ -331,6 +331,22 @@ test('strict CSP and zero-write adoption oracle passes clean pages and catches e
       }
     }
     expect(missed, `Planted defect(s) escaped oracle:\n${JSON.stringify(missed, null, 2)}`).toEqual([]);
+
+    // Verify clearing the last inline style property drops the empty style="" attribute even in Blink.
+    const prunePage = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    try {
+      await prunePage.goto(`${server.url.origin}/case/clean`, { waitUntil: 'load' });
+      const attr = await prunePage.evaluate(async () => {
+        const rt = await import('/host/web-js/rt.js');
+        const e = document.createElement('section');
+        rt.css(e, 'color', '', 'rgb(1, 2, 3)', false);
+        rt.css(e, 'color', '', null, false);
+        return e.getAttribute('style');
+      });
+      expect(attr).toBeNull();
+    } finally {
+      await prunePage.close();
+    }
   } finally {
     await browser?.close();
     server.stop(true);

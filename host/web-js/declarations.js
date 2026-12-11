@@ -9,6 +9,7 @@ export function declare(e, t) {
   }
   for (const name of e.$declared ?? []) if (!now.has(name)) e.style.removeProperty(name);
   for (const [name, value] of now) e.style.setProperty(name, value);
+  if (now.size === 0 && e.style.length === 0 && e.hasAttribute('style')) e.removeAttribute('style');
   e.$declared = [...now.keys()];
 }
 
