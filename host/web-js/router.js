@@ -7,6 +7,7 @@ import { sampleBefore, putBack, waitFor, projected, fragmentPlaced, moveDone } f
 import { canonical, fragmentOf, cleanURL, dec, matchPattern, segmentOf } from "./route-pattern.js";
 import { loadOnce } from '../web/load-once.js';
 import { linkDestination, launchLocation as browserLocation } from "./navigation.js";
+import { documentScrolls } from "./document-places.js";
 
 const loads = {};
 export { canonical };
@@ -375,14 +376,16 @@ function arrived() {
 }
 function fragmentDue() {
   if (Due && !shows(Due)) Due = null;
-  if (!Due || !arrived()) return;
+  if (!Due || !Due.now && !arrived()) return;
   const due = Scheduled = Due; Due = null;
   fragments().then(f => { if (Scheduled !== due || !shows(due)) return; Scheduled = null; f.scroll(pageRoot(), due.visit, due.fragment, say, due.activation); fragmentPlaced(); }, e => say(`fragment: ${e.message}`));
 }
 /** The scroll `op` asks for, armed now: a scroll by the person from here cancels it (navigation.js `personScrolls`). */
 function wantScroll(op) {
   op.activation = ++Activations; op.since = History?.personScrolls;
-  Due = { visit: op.top, fragment: op.fragment, activation: op.activation }; Scheduled = null;
+  // A plain-window document app's page that starts over has nothing to wait for: its top is its top before its content
+  // arrives, as a page between documents opens at its top.
+  Due = { visit: op.top, fragment: op.fragment, activation: op.activation, now: !op.fragment && !op.traversal && documentPlaces() }; Scheduled = null;
   fragments().then(f => f.arm(pageRoot(), op, History)); queueMicrotask(fragmentDue);
 }
 // `made`: the value the commit assigned, which names the delivery that made it and its receipt. `previous`: the visit
@@ -422,16 +425,24 @@ function again() {
 function mirror(r) {
   const initial = !Shown, top = top_(r), ids = new Set(r[1].flatMap(t => t[1].map(e => e[0]))), before = Shown?.[1].flatMap(t => t[1]) ?? [];
   const removed = before.map(e => e[0]).filter(id => !ids.has(id)), was = before.find(e => e[0] === top[0]), shown = Shown && top_(Shown)[0];
+  const shownTop = Shown && top_(Shown);
   Shown = r;
   // A navigation to a fragment, a new visit with one, a fragment that changed, or the visit at another path (a new
   // page) scrolls (LLP 1153 D5, D5.1); a visit returned to, or given only a new query, keeps its place. The history
   // mirrors the visit's url with its fragment.
   const n = assigned(), activated = !!n && n[1] === top[0] && n[2] === top[5], path = url => url.split("?")[0];
-  const op = changeOf(r, top, activated || (was ? was[5] !== top[5] || path(was[2]) !== path(top[2]) : !!top[5]), removed, r, shown);
+  const scroll = activated || (was ? was[5] !== top[5] || path(was[2]) !== path(top[2]) : !!top[5]);
+  const op = changeOf(r, top, scroll || (!!shownTop && documentScrolls(shownTop, top, !!History.traversing) && documentPlaces()), removed, r, shown);
   if (initial) { const launched = mapLaunched(Launched.get(r)); if (launched) op.launched = launched; }
   History.apply(op);
   return op;
 }
+/** A page with neither a navigation root nor `scroll document` draws every visit in the window directly, with no
+ * route or scroller for document-scroll.js `markDocument` to own: fragment.js places the window instead. One whose
+ * root says `scroll-restoration="manual"` keeps its places itself. */
+const hasNavigationRoot = () => !!pageRoot()?.querySelector("[navigationKey]");
+const hasDocumentScroller = () => !!document.documentElement?.hasAttribute?.("data-scrolldocument");
+const documentPlaces = () => !hasNavigationRoot() && !hasDocumentScroller() && pageRoot()?.firstElementChild?.dataset?.scrollrestoration !== "manual";
 /** Before a commit's tree update, which a view transition may defer with the router's effect (rt.js): during a Back or
  * Forward the history mirrors the router's settled value now, or the navigation to the fragment shown that left it
  * equal, for `popped` to judge (LLP 1007 §4). Whether the update runs at once instead of flying: when the browser
@@ -513,6 +524,8 @@ export function router(slot, history) {
   // `navigationRoots`' projection, so publish those initial visits now.
   history.project(document.getElementById("exact-root"), say);
   flushReplay();
+  // A plain-window document app's entries keep their places from the start, before its first move (fragment.js `kept`).
+  if (documentPlaces()) fragments().then(f => f.bind(History), e => say(`fragment: ${e.message}`));
 }
 /** `location` (a path and query) routed in place as a link to it is: the navigation root's `navigate` handler, else the
  * platform's own, `hostGo` (the development page's `navigate` command, LLP 1122 T7). Why not, or "". */
