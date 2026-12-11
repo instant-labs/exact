@@ -30,7 +30,7 @@ import { deferredViewsPlugin, writeDeferredViews } from './defer-split.mjs';
 import { absent, analyze, planRules, rootOf, tokens as pageTokens, written } from './page-style.mjs';
 import { writers } from './writers.mjs';
 import { namesFetchOptions } from './stream-names.mjs';
-import { applySiteBase, bindRuntimeConstants, bundleHostModule, copyBytes, developmentSecretPrefix, developmentStatePrefix, localImports, mainBootWaits, NOOP_THEME_COLOR, releaseAuthReturnKey, releaseSecretPrefix, releaseStatePrefix, stageHostGlue, startPreloads, themeColorInert, writeFalse } from './glue.mjs';
+import { applySiteBase, bindRuntimeConstants, bundleHostModule, copyBytes, developmentSecretPrefix, developmentStatePrefix, leftOut, localImports, mainBootWaits, NOOP_THEME_COLOR, releaseAuthReturnKey, releaseSecretPrefix, releaseStatePrefix, stageHostGlue, startPreloads, themeColorInert, writeFalse } from './glue.mjs';
 import { gateAgent } from './agent-gate.mjs';
 import { collectMediaAssetHashes, contentName, contentNames, createAssetHasher, deferredChunks, emitBakedMarkdown, inlineScript, languageHead, noopAssetHasher, reachableChunks, rewriteCssAssets, rewriteHtmlHrefAssets, rewriteManifestAssets, rewriteSoundTable, runtimeManualChunks, splitLanguages } from './content-names.mjs';
 import { targetsWeb } from '../../scripts/app-cli.mjs';
@@ -740,8 +740,12 @@ const checkpointFlags = [...!pageModules ? ['PAGE_MODULE'] : [], ...!bootAutofoc
 const checkpointCode = production ? checkpointSource.replace(checkpointFaultImport, 'const checkpointFaults = () => [];') : checkpointSource;
 vgen.write('page-checkpoint.js', localImports(checkpointFlags.length ? writeFalse(checkpointCode, 'host/web-js/page-checkpoint.js', checkpointFlags) : checkpointCode));
 // The behaviours a flag says the plan cannot use (input.flag, navigation.flag; LLP 1047.002 D2.1, D4.2), which the page
-// leaves out; `left-out.json` names them for the hourly check (conform-cut.mjs).
-const unusedOf = flag => otherWriter ? [] : readFileSync(resolve(gen, flag), 'utf8').split('\n').filter(Boolean);
+// leaves out (glue.mjs `leftOut`); `left-out.json` names them for the hourly check (conform-cut.mjs).
+// A page module only (a launch service's or a native module's view keeps every behaviour): app.json's word that it draws
+// no navigation structure.
+const planDrawsNavigation = !!pageModules && !launchWeb.length && !Object.keys(moduleFlag.extensions).length
+  && manifest.host?.web?.pageModuleDrawsNavigation === false;
+const unusedOf = flag => leftOut(flag, readFileSync(resolve(gen, flag), 'utf8'), otherWriter, planDrawsNavigation);
 const unusedNav = unusedOf('navigation.flag'), unusedInput = unusedOf('input.flag'), hasScrollLock = !!(otherWriter || dialogs || !unusedNav.includes('SHEETS') || hasLists || languages || plan.includes('presence-glue.js') || plan.includes('"inert"') || plan.includes('shared.js'));
 writeFileSync(resolve(gen, 'left-out.json'), JSON.stringify([...unusedNav, ...unusedInput, ...hasScrollLock ? [] : ['SCROLL_LOCK']]));
 // The web host's own pieces the runtime loads (glue.mjs).
