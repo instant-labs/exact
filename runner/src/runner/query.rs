@@ -519,7 +519,7 @@ mod tests {
             assert!(deferred.resources[0].pending);
             assert!(deferred.bake_warnings().is_empty());
         }
-        let why = "exactTimeout: a stream has no timeout";
+        let why = "exactTimeout: only an HTTP event or byte stream, or an upload, takes a timeout";
         let mut warned = boot(Some(DataError::DeferredAtBake {
             message: why.into(),
             warning: true,

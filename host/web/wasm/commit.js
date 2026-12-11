@@ -1097,7 +1097,7 @@ function runCommand(op, openingOffsets) {
       pending.finally(() => inflight.delete(pending));
     }
   } else if (op.name === "saveFile") {
-    const [id, from, suggestedName, text, startIn] = op.args ?? [], r = JSON.parse(readOut(host.wasm.exact_command(writeIn(JSON.stringify({
+    const [id, from, suggestedName, text, startIn, download] = op.args ?? [], r = JSON.parse(readOut(host.wasm.exact_command(writeIn(JSON.stringify({
       command: "saveFile",
       id,
       from: from ?? undefined,
@@ -1105,7 +1105,7 @@ function runCommand(op, openingOffsets) {
       text: text ?? undefined,
       startIn: startIn ?? undefined,
       agent: agentMode
-    }))))), chosen = r.present && typeof showSaveFilePicker === "function" ? (r.startIn?.startsWith("doc:/")
+    }))))), chosen = r.present && download !== true && typeof showSaveFilePicker === "function" ? (r.startIn?.startsWith("doc:/")
       ? documentsGlue().then((m) => m.startIn(r.startIn, "saveFile")).then((at) => showSaveFilePicker({ suggestedName: r.suggestedName, ...(at && { startIn: at }) }))
       : showSaveFilePicker({ suggestedName: r.suggestedName, ...(r.startIn && { startIn: r.startIn === "screenshots" ? "pictures" : r.startIn }) })) : null;
     // LLP 1069.010 D3: the runner rules; the save picker starts inside the press's activation, else a download

@@ -37,9 +37,13 @@ function request(input, init, redirect, protocols) {
   // A Request's own body is a ReadableStream, which this transport cannot send, as it cannot a stream `init.body`.
   if (request?.body != null && init.body == null)
     throw new TypeError("fetch: a Request's body is a ReadableStream, which a stream cannot send; pass its bytes as init.body (await request.arrayBuffer())");
-  const upload = uploadOf(init, method, url, redirect), timeoutMs = upload ? init.exactTimeout : undefined;
+  // A deadline (`exactTimeout`), as js/src/fetch.js reads it: an upload's whole exchange, an HTTP event or byte
+  // stream's whole life; a WebSocket and a long poll take none.
+  const upload = uploadOf(init, method, url, redirect), timeoutMs = init.exactTimeout;
   if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000))
     throw new TypeError('exactTimeout must be an integer number of milliseconds from 1 to 3600000');
+  if (timeoutMs !== undefined && !upload && (init.exactLongPoll !== undefined || (/^[a-z][a-z0-9+.-]*:/i.test(url) && !/^https?:/i.test(url))))
+    throw new TypeError('exactTimeout: only an HTTP event or byte stream, or an upload, takes a timeout');
   // Read again as the stream opens: what `fetch` checked may have changed since (LLP 1016.000 D11).
   const idle = init.exactIdleTimeout;
   if (idle !== undefined && (!Number.isInteger(idle) || idle < 1 || idle > 3600000)) throw new TypeError('exactIdleTimeout must be an integer number of milliseconds from 1 to 3600000');

@@ -473,13 +473,15 @@
       var streamOpen = streamOpenOf(init, stream, url, listen, own, child);
       if (typeof streamOpen === "string") return optionRefused(new TypeError(streamOpen));
       // A deadline for the whole exchange (headers and body), in milliseconds: the host cancels the request
-      // when it passes and the fetch rejects with a FetchError of kind "Timeout". A stream has none; an upload may.
+      // when it passes and the fetch rejects with a FetchError of kind "Timeout". An HTTP event or byte stream's is
+      // its whole life, ended as one `error` of kind "Timeout"; a WebSocket, a long poll and a listener take none.
       var timeout = init ? init.exactTimeout : undefined,
         held = init ? init.exactHeld : undefined;
       if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < 1 || timeout > 3600000))
         return optionRefused(new TypeError("exactTimeout must be an integer number of milliseconds from 1 to 3600000"));
-      if (timeout !== undefined && stream && !upload)
-        return optionRefused(new TypeError("exactTimeout: a stream has no timeout"));
+      if (timeout !== undefined && stream && !upload && (listen || own || child || init.exactLongPoll !== undefined ||
+        (/^[a-z][a-z0-9+.-]*:/i.test(String(url)) && !/^https?:/i.test(String(url)))))
+        return optionRefused(new TypeError("exactTimeout: only an HTTP event or byte stream, or an upload, takes a timeout"));
       // A quiet WebSocket, event or byte stream ends as a Timeout (LLP 1016.000 D11).
       var idle = init ? init.exactIdleTimeout : undefined,
         idleWhy = idleRefusal(

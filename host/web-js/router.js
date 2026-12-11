@@ -2,7 +2,7 @@
 // router slot's changes to the browser's history.
 import { Refusal, effect, After, Before, journal, clock, commit, W, fact, Hosts, Resources, Assigned, refused, useRouterValidation, useRoutes, launchVisits, Origin, Answering, Delivered, flushReplay } from "./rt.js";
 import { Counting } from "./held.js";
-import { navigationRoots, History, Navigate, dispatchNavigation, useExternalNavigation } from "./document.js";
+import { navigationRoots, History, Navigate, dispatchNavigation, useExternalNavigation, closeAutoPopoversAt } from "./document.js";
 import { sampleBefore, putBack, waitFor, projected, fragmentPlaced, moveDone } from "./document-scroll.js";
 import { canonical, fragmentOf, cleanURL, dec, matchPattern, segmentOf } from "./route-pattern.js";
 import { loadOnce } from '../web/load-once.js';
@@ -460,7 +460,10 @@ export function router(slot, history) {
   // platform's own (`hostGo`). A fragment or query refers to the shown
   // visit (LLP 1153 D5), which may differ from the address bar. A
   // modified click, a `target` or `download`, another origin or an
-  // undeclared path (a file) is the browser's alone.
+  // undeclared path (a file) is the browser's alone. EXACT: a link to the
+  // page shown, with or without a fragment, pressed in an open auto popover
+  // closes it, as the browser's load of the page would: the router moves in
+  // place, and a move to another page closes them in host/web/menu-rows.js.
   document.addEventListener("click", ev => {
     const a = ev.target.closest?.("a[href]"), root = document.getElementById("exact-root");
     if (!a || !root?.contains(a) || ev.defaultPrevented) return;
@@ -474,6 +477,7 @@ export function router(slot, history) {
     const here = canonical(stripShareIdParam(to)) === shown?.[2];
     if (url.origin !== location.origin || !m || Routes[m[0]].notfound) return;
     ev.preventDefault();
+    if (!press && here) closeAutoPopoversAt(a);
     if (press || (here && !url.hash && !shown?.[5])) return;
     // A link that is a Back control passes on the Back its press stands for (navigation.js `capturePress`)
     const target = to + url.hash;

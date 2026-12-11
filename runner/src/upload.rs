@@ -251,12 +251,20 @@ mod tests {
     }
 
     #[test]
-    fn an_upload_may_take_a_deadline_where_another_stream_may_not() {
+    fn an_upload_or_an_http_stream_may_take_a_deadline_where_a_websocket_may_not() {
         let mut timed = upload("https://example.test/up");
         timed.timeout_ms = Some(300_000);
         assert_eq!(timed.timeout_refusal(), None);
         timed.upload_progress = false;
-        assert_eq!(timed.timeout_refusal(), Some("a stream has no timeout"));
+        assert_eq!(timed.timeout_refusal(), None, "an event or byte stream");
+        let only = Some("only an HTTP event or byte stream, or an upload, takes a timeout");
+        for url in ["wss://example.test/feed", "exact-native:"] {
+            let crate::Answer::Later(mut socket) = crate::Answer::stream(Request::get(url)) else {
+                unreachable!()
+            };
+            socket.timeout_ms = Some(300_000);
+            assert_eq!(socket.timeout_refusal(), only, "{url}");
+        }
     }
 
     /// LLP 1016.000 D11: only a WebSocket, event or byte stream takes an

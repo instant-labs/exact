@@ -9633,7 +9633,12 @@ a byte stream) takes `exactIdleTimeout: ms` beside `exactStream`: the host
 ends it, as one
 `error` event of kind `"Timeout"`, when nothing has arrived for that long,
 and the app refreshes the resource to open it again (the reference's
-"exactIdleTimeout"); `fail fetch` does not produce it. For small teardown
+"exactIdleTimeout"); `fail fetch` does not produce it. An event or byte
+stream that must end by a time, quiet or not, takes `exactTimeout: ms` beside
+`exactStream`, for its whole life: past it, one `error` event of kind
+`"Timeout"` ends it, with no timer of the source's own to clear (an
+`answer stream` counts it on the virtual clock, so `clock +<ms>` reaches it).
+For small teardown
 requests on the web (analytics or flush beacons sent as a tab hides or closes),
 pass `keepalive: true` on `fetch` in TypeScript or call `Request::keepalive()`
 in Rust: the web host forwards Fetch's `keepalive: true` for plain HTTP requests

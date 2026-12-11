@@ -1,7 +1,7 @@
 //! Virtual-clock delivery for scripted HTTP stream fixtures (`answer stream`, LLP 1103).
 //!
-//! Parked rows (`after > 0`) and virtual `exactIdleTimeout` deadlines live on this
-//! lane rather than `data_timers`, so `clock settle` never advances past a parked
+//! Parked rows (`after > 0`), virtual `exactIdleTimeout` deadlines and a stream's
+//! virtual `exactTimeout` (its whole life, from the ask) live on this lane rather than `data_timers`, so `clock settle` never advances past a parked
 //! stream event while explicit `clock +<ms>` walks to each due in chronological order.
 
 use super::super::stream_fixture_spec::{StreamFixture, StreamMode, StreamStep};
@@ -19,6 +19,7 @@ pub(in crate::runner) struct StreamReqMeta {
     pub(in crate::runner) stream_open: bool,
     pub(in crate::runner) bytes: bool,
     pub(in crate::runner) idle_timeout_ms: Option<u32>,
+    pub(in crate::runner) timeout_ms: Option<u32>,
     pub(in crate::runner) max_response_bytes: usize,
     /// Set once `stream_fault_dispatch` or Wasm handoff binds an `answer stream` fixture.
     pub(in crate::runner) fixture: bool,
@@ -34,6 +35,8 @@ pub(in crate::runner) struct ActiveStreamFixture {
     pub(in crate::runner) next_step: usize,
     pub(in crate::runner) max_response_bytes: usize,
     pub(in crate::runner) idle_timeout_ms: Option<u32>,
+    /// The stream's deadline (`exactTimeout`), from `opened_at`.
+    pub(in crate::runner) timeout_ms: Option<u32>,
     pub(in crate::runner) last_heard_ms: f64,
     /// Only becomes true after executor admission succeeds (or on web handoff).
     pub(in crate::runner) admitted: Arc<AtomicBool>,
@@ -80,15 +83,39 @@ impl ActiveStreamFixture {
             .map(|ms| self.last_heard_ms + f64::from(ms))
     }
 
+    fn deadline_due(&self) -> Option<f64> {
+        self.timeout_ms.map(|ms| self.opened_at + f64::from(ms))
+    }
+
     fn next_due(&self) -> Option<f64> {
-        match (self.step_due(), self.idle_due()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [self.step_due(), self.idle_due(), self.deadline_due()]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min)
     }
 
     fn has_more_work(&self) -> bool {
-        self.next_step < self.steps().len() || self.idle_timeout_ms.is_some()
+        self.next_step < self.steps().len()
+            || self.idle_timeout_ms.is_some()
+            || self.timeout_ms.is_some()
+    }
+
+    /// The timeout that ends the stream by `at`, if one does before its next
+    /// step: its deadline first, then its idle timeout, each winning a tie
+    /// with the step, as a real one ends what arrives with it.
+    fn timed_out_by(&self, at: f64) -> Option<String> {
+        let first = |due: Option<f64>, later: &[Option<f64>]| {
+            due.is_some_and(|due| due <= at && later.iter().flatten().all(|l| due <= *l))
+        };
+        if first(self.deadline_due(), &[self.idle_due(), self.step_due()]) {
+            let ms = self.timeout_ms.unwrap_or(0);
+            Some(format!("the request timed out after {ms} ms"))
+        } else if first(self.idle_due(), &[self.step_due()]) {
+            let ms = self.idle_timeout_ms.unwrap_or(0);
+            Some(format!("nothing arrived for {ms} ms"))
+        } else {
+            None
+        }
     }
 }
 
@@ -160,7 +187,7 @@ impl<D: DataSource> Runner<D> {
     }
 
     /// Open a scripted streaming 2xx fixture handed off from the web Wasm page (`kind == 12`).
-    /// Authoritative request parameters (`stream_open`, `bytes`, `idle_timeout_ms`,
+    /// Authoritative request parameters (`stream_open`, `bytes`, `idle_timeout_ms`, `timeout_ms`,
     /// `max_response_bytes`, `url`) come from the runner's pending stream request, not the payload.
     pub(crate) fn open_web_stream_fixture_inner(
         &mut self,
@@ -427,6 +454,7 @@ impl<D: DataSource> Runner<D> {
                 next_step,
                 max_response_bytes: meta.max_response_bytes,
                 idle_timeout_ms: meta.idle_timeout_ms,
+                timeout_ms: meta.timeout_ms,
                 last_heard_ms: self.now_ms,
                 admitted: Arc::new(AtomicBool::new(true)),
                 buffered_body,
@@ -469,7 +497,7 @@ impl<D: DataSource> Runner<D> {
             .reduce(f64::min)
     }
 
-    /// Deliver one due stream fixture event batch, terminal step, or idle timeout at `<= at`.
+    /// Deliver one due stream fixture event batch, terminal step, deadline or idle timeout at `<= at`.
     pub(super) fn release_stream_fixtures(
         &mut self,
         at: f64,
@@ -488,18 +516,8 @@ impl<D: DataSource> Runner<D> {
             return Ok(false);
         };
 
-        let idle_fires = {
-            let entry = &self.clock.stream_fixtures[idx];
-            match (entry.idle_due(), entry.step_due()) {
-                (Some(idle), Some(step)) => idle <= step && idle <= at,
-                (Some(idle), None) => idle <= at,
-                _ => false,
-            }
-        };
-
-        if idle_fires {
+        if let Some(message) = self.clock.stream_fixtures[idx].timed_out_by(at) {
             let entry = self.clock.stream_fixtures.remove(idx);
-            let idle_ms = entry.idle_timeout_ms.unwrap_or(0);
             self.record_stream_credit(
                 &entry.prefix,
                 entry.method.as_deref(),
@@ -510,7 +528,7 @@ impl<D: DataSource> Runner<D> {
             );
             let outcome = Outcome::Failed {
                 kind: FailureKind::Timeout,
-                message: format!("nothing arrived for {idle_ms} ms"),
+                message,
             };
             if let Some(receipt) = self.fulfill_measured(entry.ticket, outcome, None)? {
                 receipts.push(Timed {
@@ -897,6 +915,7 @@ impl<D: DataSource> Runner<D> {
                 next_step,
                 max_response_bytes,
                 idle_timeout_ms: request.idle_timeout_ms,
+                timeout_ms: request.timeout_ms,
                 last_heard_ms: self.now_ms,
                 admitted: admitted.clone(),
                 buffered_body,

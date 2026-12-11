@@ -155,9 +155,12 @@ function holdPicker(el, id) {
 // ---------------------------------------------------------------- saveFile (save_file.rs)
 // `(id, from, suggestedName)`, or `(id, none, suggestedName, text)` for
 // `text=`: the text itself, with no file to write first (x2apps notes #4).
-// `startIn=` makes either five, `none` fourth for a copy (LLP 1173 D2).
+// `startIn=` makes either five, `none` fourth for a copy (LLP 1173 D2). EXACT: `download=` makes it six, `none` fifth
+// where there is no `startIn`: `true` downloads it under its suggested name and never asks for the save picker.
 Hosts.saveFile = (...args) => {
   const refuse = (why, el) => { say(`saveFile: refused: ${why}`); if (el) el.dispatchEvent(new Event('cancel')); };
+  const download = args.length === 6 ? args.pop() : undefined;
+  if (download != null && typeof download !== 'boolean') return refuse('download= is true or false');
   let startIn = args.length === 5 ? args.pop() : undefined;
   if (args.length === 4 && args[1] != null && args[3] == null) args.pop();
   const text = args.length === 4 && args[1] == null ? args[3] : undefined;
@@ -175,8 +178,9 @@ Hosts.saveFile = (...args) => {
     Holds.at(-1).check = v => { v = v.trim(); return isAbsolutePath(v) && !/[\\/]$/.test(v) ? null : 'type an absolute file path to save to'; };
     return;
   }
-  // The save picker starts inside the press's activation, else a download.
-  const chosen = typeof showSaveFilePicker !== 'function' ? null : startIn?.startsWith('doc:/')
+  // The save picker starts inside the press's activation, else a download: where the browser has none, or the call
+  // asked for one (`download=true`).
+  const chosen = download === true || typeof showSaveFilePicker !== 'function' ? null : startIn?.startsWith('doc:/')
     ? docs().then(m => m.startIn(startIn, 'saveFile')).then(at => showSaveFilePicker({ suggestedName, ...(at && { startIn: at }) }))
     : showSaveFilePicker({ suggestedName, ...(startIn != null && { startIn: startIn === 'screenshots' ? 'pictures' : startIn }) });
   chosen?.catch(() => {});

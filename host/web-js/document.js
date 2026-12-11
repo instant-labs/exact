@@ -593,6 +593,19 @@ const ITEMS = '[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"
 function drop(which) {
   for (const d of Deferred.values()) if (d.held && which(d)) d.held = null;
 }
+/** Close every open auto popover, and drop every held opening of one, when link `a` is in one, open or held open
+ * by a manual one inside it: a link to the page shown is a move in place, which closes them as a move to another page
+ * does (host/web/menu-rows.js) and as the browser's load of the page would (router.js). Hiding a popover hides those it
+ * holds open, so each is checked again before its own hide. Whether it was in one. */
+export function closeAutoPopoversAt(a) {
+  for (let p = a.closest?.(":popover-open"); p; p = p.parentElement?.closest(":popover-open")) {
+    if (!autoPopover(p)) continue;
+    drop(o => autoPopover(o.e));
+    for (const q of document.querySelectorAll(":popover-open")) if (autoPopover(q) && q.matches(":popover-open")) q.hidePopover();
+    return true;
+  }
+  return false;
+}
 function showOnArrival(d) {
   fetched(d).then(() => {
     if (d.gone) return;
