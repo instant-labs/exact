@@ -1,7 +1,8 @@
 import { afterAll, afterEach, expect, test } from 'bun:test';
-import { cpSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { copyTree } from './glue.mjs';
 
 // A deferred body's opening (document.js `lv`): a popover or dialog whose body's module has not arrived is held, and
 // opened once it has. The runtime as the build stages it (touch-hover.test.mjs), in a page of fake elements whose
@@ -10,9 +11,9 @@ import { dirname, join } from 'node:path';
 const here = dirname(new URL(import.meta.url).pathname);
 const staged = mkdtempSync(join(tmpdir(), 'rt-'));
 const sources = (path) => !/\.test\.mjs$|\/(src|tests)(\/|$)|\.rs$/.test(path);
-cpSync(join(here, '../web'), join(staged, 'web'), { recursive: true, filter: sources });
-cpSync(join(here, '../web'), join(staged, 'web-js'), { recursive: true, filter: sources });
-cpSync(here, join(staged, 'web-js'), { recursive: true, filter: sources });
+copyTree(join(here, '../web'), join(staged, 'web'), sources);
+copyTree(join(here, '../web'), join(staged, 'web-js'), sources);
+copyTree(here, join(staged, 'web-js'), sources);
 writeFileSync(join(staged, 'web-js', 'names.js'), 'export const sourceTypes = {};\n');
 const { lv, scope, end } = await import(join(staged, 'web-js', 'rt.js'));
 const { shownViews } = await import(join(staged, 'web-js', 'document.js'));
