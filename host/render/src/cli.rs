@@ -89,6 +89,7 @@ pub fn main_with<D: DataSource + 'static>(
     let mut compare = false;
     let mut deadline = DEADLINE;
     let mut shell = None::<String>;
+    let mut site_base = String::from("/");
     // A JavaScript shell's places with the build's analyzed sheet, and its node tables (LLP 1048.007 D4).
     let mut js_site = None;
     let (mut serve, mut planned) = (None::<std::path::PathBuf>, false);
@@ -143,9 +144,11 @@ pub fn main_with<D: DataSource + 'static>(
             },
             "--shell" => match args.next().map(|path| {
                 let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                let dir = std::path::Path::new(&path).parent().unwrap_or("".as_ref());
+                site_base = files::base(dir)?;
                 if page::is_js(&text) {
-                    let dir = std::path::Path::new(&path).parent().unwrap_or("".as_ref());
-                    js_site = Some((dir.to_path_buf(), files::js_site(dir, &text)?));
+                    let (js, tables) = files::js_site(dir, &text)?;
+                    js_site = Some((dir.to_path_buf(), (js.with_base(site_base.clone()), tables)));
                 }
                 Ok::<_, String>(text)
             }) {
@@ -317,6 +320,7 @@ pub fn main_with<D: DataSource + 'static>(
     let site = Site {
         name: &name,
         origin: origin.as_deref(),
+        base: &site_base,
     };
     for (location, listed) in &locations {
         let route = route_at(&decoded, location);

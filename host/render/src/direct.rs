@@ -14,7 +14,7 @@
 use crate::page::{
     body_close_js, body_open_js, preload_image, preload_views, runtime_style_of, Js, Sheet,
 };
-use crate::{activation, direct_for, encoded, retire, settle_at, Ids, Projection, Rendered};
+use crate::{activation, direct_for, encoded, retire, settle_at_base, Ids, Projection, Rendered};
 use exact_plan::{ActivatePolicy, PaintPolicy};
 use exact_runner::DataSource;
 use exact_web::document::{
@@ -115,12 +115,17 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
                 controls: document.controls,
             });
         };
-        settle_at(
+        settle_at_base(
             plan,
             data,
             viewport,
             location,
-            crate::render_ctx(site.origin, location, Some(shell)),
+            site.base,
+            crate::render_ctx(
+                site.origin,
+                &crate::mounted_location(location, site.base),
+                Some(shell),
+            ),
             deadline,
             true,
             crate::render_time(),

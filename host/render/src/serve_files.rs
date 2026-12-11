@@ -101,7 +101,10 @@ pub(super) fn response(request: &Request, shared: &Shared, path: &str) -> Option
         headers.push(("Referrer-Policy", "no-referrer".into()));
     }
     if named && !request.cdn {
-        headers.push(("Use-As-Dictionary", "match=\"/app.wasm\"".into()));
+        headers.push((
+            "Use-As-Dictionary",
+            format!("match=\"{}app.wasm\"", shared.base),
+        ));
     }
     if named && shared.generations.is_some() && !request.cdn {
         // Dictionary negotiation varies even before its delta is ready.

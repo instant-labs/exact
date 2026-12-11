@@ -20,13 +20,25 @@ use exact_runner::failure::{Failure, FailureCode};
 use exact_runner::{Checkpoint, DataSource, Runner};
 use std::fmt::Write as _;
 
-/// The manifest's name and production origin.
-#[derive(Debug, Clone, Copy, Default)]
+/// The manifest's name, production origin, and mount base path.
+#[derive(Debug, Clone, Copy)]
 pub struct Site<'a> {
     /// The manifest's name.
     pub name: &'a str,
     /// The manifest's origin (`app.origin`), e.g. `https://example.com`.
     pub origin: Option<&'a str>,
+    /// The app's mount base path (`host.web.base`), e.g. `"/"` or `"/app/"`.
+    pub base: &'a str,
+}
+
+impl Default for Site<'_> {
+    fn default() -> Self {
+        Self {
+            name: "",
+            origin: None,
+            base: "/",
+        }
+    }
 }
 
 impl Document {
@@ -120,7 +132,11 @@ pub fn head_tags(
     let url = |field: &Option<String>| {
         said(field)
             .filter(|url| navigable(url))
-            .map(|url| absolute(&super::document_url::parsed(&url), site.origin))
+            .map(|url| {
+                let parsed = super::document_url::parsed(&url);
+                let mounted = mounted(&parsed, site.base);
+                absolute(&mounted, site.origin)
+            })
     };
     let (description, canonical, image) = (
         said(&head.description),
@@ -129,7 +145,10 @@ pub fn head_tags(
     );
     let page = url(&head.url)
         .or_else(|| canonical.clone())
-        .or_else(|| site.origin.map(|origin| absolute(location, Some(origin))));
+        .or_else(|| {
+            site.origin
+                .map(|origin| absolute(&mounted(location, site.base), Some(origin)))
+        });
     let card = if image.is_some() {
         "summary_large_image"
     } else {
@@ -304,6 +323,30 @@ fn attr(out: &mut String, name: &str, value: &str) -> Result<(), DocumentError> 
     })?;
     out.push('"');
     Ok(())
+}
+
+/// Prefix a non-absolute URL with the site's mount base (`/` leaves it
+/// unchanged). Absolute URLs with a scheme and protocol-relative `//` URLs
+/// pass through unchanged.
+fn mounted(url: &str, base: &str) -> String {
+    if base.is_empty() || base == "/" {
+        return url.to_owned();
+    }
+    let scheme = url.split_once(':').is_some_and(|(scheme, _)| {
+        !scheme.is_empty()
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    if scheme || url.starts_with("//") {
+        return url.to_owned();
+    }
+    let prefix = base.trim_end_matches('/');
+    if url.starts_with('/') {
+        format!("{prefix}{url}")
+    } else {
+        format!("{prefix}/{url}")
+    }
 }
 
 /// `url` made absolute against the site's origin; an absolute URL, or no
@@ -1202,6 +1245,7 @@ mod head_tag_tests {
         let site = Site {
             name: "App",
             origin: Some("https://example.com"),
+            base: "/",
         };
         let tags: Vec<String> = head_tags(&head, "List", &site, "/list?q=a")
             .into_iter()
@@ -1232,5 +1276,46 @@ mod head_tag_tests {
             .iter()
             .any(|(_, name, value)| name == "og:url" && value == "https://example.com/list"));
         assert!(tags.iter().all(|(key, _, _)| *key != "hreflang"));
+    }
+
+    #[test]
+    fn a_mounted_site_prefixes_root_relative_urls_with_base() {
+        let head = exact_runner::Head {
+            canonical: Some("/item".to_owned()),
+            image: Some("/assets/p.png".to_owned()),
+            languages: Some("en /item de https://other.invalid/de/item".to_owned()),
+            ..Default::default()
+        };
+        let site = Site {
+            name: "App",
+            origin: Some("https://site.invalid"),
+            base: "/app/",
+        };
+        let tags: Vec<String> = head_tags(&head, "Item", &site, "/item")
+            .into_iter()
+            .map(|(key, name, value)| format!("{key} {name}={value}"))
+            .collect();
+        assert_eq!(
+            tags,
+            [
+                "rel canonical=https://site.invalid/app/item",
+                "property og:type=website",
+                "property og:site_name=App",
+                "property og:title=Item",
+                "property og:url=https://site.invalid/app/item",
+                "property og:image=https://site.invalid/app/assets/p.png",
+                "name twitter:card=summary_large_image",
+                "name twitter:title=Item",
+                "name twitter:image=https://site.invalid/app/assets/p.png",
+                "hreflang en=https://site.invalid/app/item",
+                "hreflang de=https://other.invalid/de/item",
+            ]
+        );
+        // Without canonical or url, og:url mounts location under base.
+        let bare = exact_runner::Head::default();
+        let tags = head_tags(&bare, "Item", &site, "/item");
+        assert!(tags
+            .iter()
+            .any(|(_, name, value)| name == "og:url" && value == "https://site.invalid/app/item"));
     }
 }

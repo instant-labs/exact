@@ -64,6 +64,7 @@ pub(crate) fn checkpoint<'a>(
     seed: Option<f64>,
     activate: ActivatePolicy,
     store: Option<&Checkpoints>,
+    base: &str,
 ) -> (String, &'a str) {
     if let Some(seed) = seed {
         return (
@@ -74,7 +75,7 @@ pub(crate) fn checkpoint<'a>(
     match store.filter(|_| activate == ActivatePolicy::Interaction && text.len() > 1024) {
         Some(store) => (
             format!(
-                " data-src=\"/.exact/checkpoint/{}.json\"",
+                " data-src=\"{base}.exact/checkpoint/{}.json\"",
                 store.insert(text)
             ),
             "",
@@ -154,7 +155,7 @@ mod tests {
             (large.as_str(), ActivatePolicy::Never, Some(&store), false),
             (large.as_str(), ActivatePolicy::Interaction, None, false),
         ] {
-            let (src, body) = checkpoint(text, None, activate, owner);
+            let (src, body) = checkpoint(text, None, activate, owner, "/");
             assert_eq!(!src.is_empty(), deferred);
             assert_eq!(body, if deferred { "" } else { text });
         }
@@ -175,18 +176,31 @@ mod tests {
                 Some(seed),
                 ActivatePolicy::Interaction,
                 Some(&store),
+                "/",
             );
             assert_eq!(attributes, format!(" data-seed=\"{named}\""));
             assert_eq!(body, large);
         }
         let (attributes, body) =
-            checkpoint(&large, None, ActivatePolicy::Interaction, Some(&store));
+            checkpoint(&large, None, ActivatePolicy::Interaction, Some(&store), "/");
         assert!(
             attributes.starts_with(" data-src=\"/.exact/checkpoint/"),
             "{attributes}"
         );
         assert!(!attributes.contains("data-seed"), "{attributes}");
         assert_eq!(body, "");
+        let (mounted_attr, mounted_body) = checkpoint(
+            &large,
+            None,
+            ActivatePolicy::Interaction,
+            Some(&store),
+            "/app/",
+        );
+        assert!(
+            mounted_attr.starts_with(" data-src=\"/app/.exact/checkpoint/"),
+            "{mounted_attr}"
+        );
+        assert_eq!(mounted_body, "");
     }
 
     #[test]

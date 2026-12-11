@@ -7,6 +7,47 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+/// The mount base path `routes.json` names (`host.web.base`), defaulting to `"/"`.
+/// Refuses a base that does not start and end with `/`, or that contains `//`,
+/// `/./`, `/../`, backslashes, query/fragment delimiters, quotes, or whitespace.
+pub(crate) fn base(dist: &Path) -> Result<String, String> {
+    let at = dist.join("routes.json");
+    let bytes = match std::fs::read(&at) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok("/".into()),
+        Err(e) => return Err(format!("{}: {e}", at.display())),
+    };
+    let table: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", at.display()))?;
+    let Some(raw) = table.get("base") else {
+        return Ok("/".into());
+    };
+    if raw.is_null() {
+        return Ok("/".into());
+    }
+    let Some(base) = raw.as_str() else {
+        return Err(format!("{}: `base` must be a string", at.display()));
+    };
+    validate_base(base)
+        .map_err(|why| format!("{}: invalid `base` {base:?}: {why}", at.display()))?;
+    Ok(base.to_owned())
+}
+
+fn validate_base(base: &str) -> Result<(), &'static str> {
+    if !base.starts_with('/') || !base.ends_with('/') {
+        return Err("must start and end with `/`");
+    }
+    if base.contains("//")
+        || base.contains("/./")
+        || base.contains("/../")
+        || base.contains(['\\', '?', '#', '"'])
+        || base.chars().any(|c| c.is_control() || c.is_ascii_whitespace())
+    {
+        return Err("must not contain `//`, `/./`, `/../`, query, fragment, quotes, or whitespace");
+    }
+    Ok(())
+}
+
 /// The build's files named by their content (`routes.json` `files`, LLP
 /// 1153.004 D4): from the name each had (`app.js`; a chunk's own) to the
 /// name it is written as. Empty for a build without the table.
@@ -564,6 +605,52 @@ mod tests {
         )
         .unwrap();
         assert_eq!(auth_callback(&dist), "/v1.2/oauth");
+    }
+
+    #[test]
+    fn base_reads_and_validates_mount_path_from_routes_json() {
+        let dist = std::env::temp_dir().join(format!("exact-render-base-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dist);
+        std::fs::create_dir_all(&dist).unwrap();
+        struct Remove(PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _remove = Remove(dist.clone());
+        assert_eq!(base(&dist).unwrap(), "/");
+        std::fs::write(dist.join("routes.json"), r#"{"routes":[]}"#).unwrap();
+        assert_eq!(base(&dist).unwrap(), "/");
+        for good in ["/", "/app/", "/sub/app/", "/v1.2/app/"] {
+            std::fs::write(
+                dist.join("routes.json"),
+                format!(r#"{{"routes":[],"base":{good:?}}}"#),
+            )
+            .unwrap();
+            assert_eq!(base(&dist).unwrap(), good, "{good}");
+        }
+        for bad in [
+            "",
+            "app/",
+            "/app",
+            "//",
+            "/app//sub/",
+            "/./",
+            "/app/./",
+            "/../",
+            "/app/../",
+            "/app?q=1/",
+            "/app#x/",
+            "/app /",
+        ] {
+            std::fs::write(
+                dist.join("routes.json"),
+                format!(r#"{{"routes":[],"base":{bad:?}}}"#),
+            )
+            .unwrap();
+            assert!(base(&dist).is_err(), "{bad:?}");
+        }
     }
 }
 

@@ -278,6 +278,7 @@ mod tests {
                     &exact_web::document::Site {
                         name: "",
                         origin: None,
+                        base: "/",
                     },
                     crate::DEADLINE,
                     crate::Ids::Any,
@@ -472,6 +473,7 @@ mod tests {
         let site = exact_web::document::Site {
             name: "",
             origin: None,
+            base: "/",
         };
         let js_shell = "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<base href=\"/\">\n<title>FS</title>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<link rel=\"modulepreload\" href=\"./app.js\">\n<style>p{margin:0}</style>\n<div id=\"exact-root\"></div>\n<script type=\"module\" data-entry src=\"./app.js\"></script>\n";
         let wasm_shell = include_str!("../../web/index.html");

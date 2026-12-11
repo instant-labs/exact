@@ -157,11 +157,15 @@ pub(crate) fn page_at(
     } else {
         ""
     };
+    let shell_base = crate::stream::base_href(shell)
+        .filter(|b| b.starts_with('/') && b.ends_with('/') && !b.contains("//"))
+        .unwrap_or("/");
     let (attributes, body) = deferred::checkpoint(
         &rendered.checkpoint,
         rendered.seed,
         rendered.activate,
         checkpoints,
+        shell_base,
     );
     let checkpoint = format!(
         "<script type=\"application/vnd.exact.checkpoint\" data-digest=\"{}\" data-activate=\"{}\"{build}{wake}{attributes}>{body}</script>\n{entry}",
@@ -467,6 +471,8 @@ pub(crate) struct Js {
     rules: Option<Vec<crate::page_style::Rule>>,
     /// The module of each `defer="shown"` body by plan node (`.gen/views.json`, [`Js::with_views`]).
     views: std::collections::BTreeMap<u32, String>,
+    /// The app's mount base path (`host.web.base`), defaulting to `"/"`.
+    base: String,
 }
 
 impl Js {
@@ -478,6 +484,10 @@ impl Js {
             let end = shell[start..at.root].find("</style>")? + start + "</style>".len();
             Some((start, end + usize::from(shell[end..].starts_with('\n'))))
         });
+        let base = crate::stream::base_href(shell)
+            .filter(|b| b.starts_with('/') && b.ends_with('/') && !b.contains("//"))
+            .unwrap_or("/")
+            .to_owned();
         Ok(Js {
             preloads: preloads(shell, &at),
             classes: classes(shell),
@@ -485,8 +495,15 @@ impl Js {
             sheet,
             rules: None,
             views: Default::default(),
+            base,
             at,
         })
+    }
+
+    /// Override the mount base path (`routes.json` `"base"`).
+    pub(crate) fn with_base(mut self, base: impl Into<String>) -> Js {
+        self.base = base.into();
+        self
     }
 
     /// With the build's deferred views (`.gen/views.json`, written by
@@ -927,13 +944,17 @@ pub(crate) fn body_close_js(
     seed: Option<f64>,
     checkpoints: Option<&Checkpoints>,
 ) -> String {
-    let (attributes, checkpoint) = deferred::checkpoint(checkpoint, seed, activate, checkpoints);
+    let (attributes, checkpoint) =
+        deferred::checkpoint(checkpoint, seed, activate, checkpoints, &js.base);
     let canonical = exact_web::document::canonical_location(location);
-    let path = escape_attr(
-        canonical
-            .split_once('?')
-            .map_or(&canonical, |(path, _)| path),
-    );
+    let raw_path = canonical
+        .split_once('?')
+        .map_or(canonical.as_str(), |(path, _)| path);
+    let path = escape_attr(if raw_path.len() > 1 {
+        raw_path.trim_end_matches('/')
+    } else {
+        raw_path
+    });
     let at = &js.at;
     let mut out =
         String::with_capacity(shell.len() - at.root + held.len() + checkpoint.len() + 256);

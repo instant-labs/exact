@@ -7,6 +7,7 @@ use super::*;
 pub(super) fn sitemap<D: DataSource + 'static, F: Fn() -> D + Sync>(
     shared: &Shared,
     data: &F,
+    base: &str,
 ) -> Response {
     let Some(origin) = shared.serve.origin.as_deref() else {
         return Response::text(404, "no origin, no sitemap\n");
@@ -52,6 +53,7 @@ pub(super) fn sitemap<D: DataSource + 'static, F: Fn() -> D + Sync>(
             .replace('>', "&gt;")
     };
     let origin = origin.trim_end_matches('/');
+    let base_prefix = base.trim_end_matches('/');
     let mut body = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
     );
@@ -59,7 +61,7 @@ pub(super) fn sitemap<D: DataSource + 'static, F: Fn() -> D + Sync>(
         let _ = writeln!(
             body,
             "  <url><loc>{}</loc></url>",
-            xml(&format!("{origin}{location}"))
+            xml(&format!("{origin}{base_prefix}{location}"))
         );
     }
     body.push_str("</urlset>\n");
