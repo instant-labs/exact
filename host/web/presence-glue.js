@@ -26,6 +26,7 @@
 // browser draws, keeps its laid-out size and moves by its centre.
 import { appendExit, containsFixed, dismissalLeaves, markLeaving, topLayer, unwrapListItem, viewParent } from './navigation.js';
 import { translation } from './motion-glue.js';
+import { beforePaint, paints } from './prepaint.js';
 const LAYOUT = '--exact-layout-transition';
 const PAINT = ['backgroundColor', 'backgroundImage', 'backgroundSize', 'backgroundPosition', 'backgroundRepeat', 'backgroundOrigin', 'backgroundClip',
   'borderTop', 'borderRight', 'borderBottom', 'borderLeft', 'borderRadius', 'boxShadow', 'backdropFilter', 'opacity', 'translate', 'rotate', 'scale', 'transform',
@@ -350,6 +351,55 @@ function createPresence(root) {
   // not read counts as changing one
   let stillBatch = false;
   const exitBoxes = new Map();
+  // A frame's moves start in its layout step (prepaint.js), from where each view was before the frame's first batch,
+  // which is where it was last painted, so a frame reads the page's layout before its batches and after them, however
+  // many there are. A view made since then was never painted, and a later batch of the frame reads no start for it.
+  // Under the agent, whose clock seeks each batch's moves as they start, and where nothing paints, a batch moves its
+  // views at once. `frameStill`: whether every batch since the last moves changed no tree.
+  const born = new Set();
+  let owed = false, frameStill = true;
+  const perFrame = () => paints() && !globalThis.exact?.clock?.agent;
+  function play() {
+    owed = false;
+    // A move whose box is gone (a restyle to `display: none`) ends with it, a native button's too, which moves with no
+    // stand-in. Batches that change no tree, as `before` read them (the JS target's batch here holds only what it
+    // synthesizes), hide none, so a move with no surface reads no box (GitHub #747), though a surface's size and hold
+    // are read again; a removed element is let go unmeasured.
+    const still = frameStill, running = [...flips], reclip = new Map();
+    frameStill = true;
+    // Every hold off first, so one an ancestor's surface holds (`flow-root`) gives no box to what it hides
+    for (const [, { surface: sf }] of running) sf?.unclip?.effect.setKeyframes([]);
+    for (const [el, { surface: sf }] of running) {
+      if (!el.isConnected) { stop(el); continue; }
+      // (Its computed size stays what was written, so the box is what tells; a surface needs a size to place)
+      if (!still && !el.getClientRects().length || sf && !size(getComputedStyle(el))) { stop(el); continue; }
+      // A surface whose element now clips otherwise than when it was made is made anew (its hold is off here), once
+      // the frame's moves are known, unless one that changes the size makes it anew first
+      const cs = sf && getComputedStyle(el), clips = cs && (cs.overflowX !== 'visible' || cs.overflowY !== 'visible');
+      if (sf && (clips !== sf.clips || (clips || cs.clipPath !== 'none') !== !!sf.shape)) reclip.set(el, sf);
+      else if (sf?.unclip) unclip(sf.unclip, el);
+    }
+    const place = measure(), moves = [], remaps = [];
+    for (const [el, [was, parent, map]] of first) {
+      if (!tracked.has(el)) continue;
+      // Measured again in the box it was measured in; one a batch takes out of that box, or that box out of being one,
+      // is in other coordinates, and its moves end there
+      if (!parent?.contains(el) || getComputedStyle(parent).display === 'contents') { stop(el); continue; }
+      const at = el.isConnected && el.getClientRects().length ? moving(el, place(el, parent)) : null;
+      if (at && map) remaps.push([el, map, place.linear(el, parent)]);
+      const [dx, dy, dw, dh] = at ? shift(was, at) : [];
+      if (at && [dx, dy, dw, dh].some(d => Math.abs(d) >= 0.01)) {
+        moves.push([el, [...place.carry(el, parent, [dx, dy]), dw, dh]]);
+      }
+    }
+    // The moves under way rewritten once every box is measured, so that none is read through a rewritten one, and
+    // before the new moves, an easing's restart reading what they had left
+    for (const [el, was, now] of remaps) remap(el, was, now);
+    startTogether(moves.map(([el, d]) => move(el, d, measure())).filter(Boolean).flatMap(parts));
+    for (const [el, sf] of reclip) { const f = flips.get(el); if (f?.surface === sf) resurface(el, f, measure()); }
+    first = new Map(); born.clear();
+    sync(true);
+  }
 
   // Read the element's presented paint without our transparent surface or
   // layout offset. Paint animations keep their clocks: only their painted
@@ -630,7 +680,8 @@ function createPresence(root) {
     sync,
     // End every move under way, for a resize a host brings no batch for: a resize takes new boxes without animating
     // (LLP 1063 D6), as a batch marked `presenceSnap` does
-    snap() { for (const el of [...flips.keys()]) stop(el); },
+    // (and no move a frame still owes starts from a place read before it)
+    snap() { for (const el of [...flips.keys()]) stop(el); first.clear(); },
     // Whether a view declares a layout transition: an agent's jump then
     // applies each due time's commits as their own batch (glue.js `clock`).
     tracking() { return tracked.size > 0; },
@@ -658,7 +709,7 @@ function createPresence(root) {
     // only while it leaves, is tracked no longer, whether or not the batch
     // measures.
     before(batch, views, departures = []) {
-      first = new Map();
+      if (!owed) first = new Map();
       const place = measure();
       for (const el of surfaces) reveal(flips.get(el));
       for (const el of tracked) if (!el.isConnected || el.hasAttribute('data-exiting')) tracked.delete(el);
@@ -668,9 +719,10 @@ function createPresence(root) {
         // Before any box is read, so that none is read in a box a move that shows nothing more still contains it in
         retire();
         const gains = (batch.ops ?? []).filter(op => op.op === 'style' && op.css?.includes(LAYOUT)).map(op => views.get(op.id));
-        for (const el of new Set([...tracked, ...gains])) {
+        const unread = [...new Set([...tracked, ...gains])].filter(el => el?.isConnected && !first.has(el) && !born.has(el));
+        for (const el of unread) {
           // (A hidden element has no box to move from, though its computed size stays what was written)
-          const parent = el && measuredIn(el), at = el && el.getClientRects().length ? moving(el, place(el, parent)) : null;
+          const parent = measuredIn(el), at = el.getClientRects().length ? moving(el, place(el, parent)) : null;
           // (and, while it moves, the map its moves are in)
           if (at) first.set(el, [at, parent, flips.has(el) ? place.linear(el, parent) : null]);
         }
@@ -772,48 +824,15 @@ function createPresence(root) {
         const el = views.get(op.id);
         if (!el) continue;
         // (One the browser refuses is still measured, so that it moves once its row turns valid)
-        if (ownProp(el, LAYOUT)) tracked.add(el);
+        if (ownProp(el, LAYOUT)) { tracked.add(el); if (op.op === 'create' && !first.has(el)) born.add(el); }
         else tracked.delete(el);
         if (!row(el)) stop(el);
       }
-      // A move whose box is gone (a restyle to `display: none`) ends with it, a native button's too, which moves with no
-      // stand-in. A batch that changes no tree, as `before` read it (the JS target's batch here holds only what it
-      // synthesizes), hides none, so a move with no surface reads no box (GitHub #747), though a surface's size and hold
-      // are read again after each batch; a removed element is let go unmeasured.
-      const still = stillBatch, running = [...flips], reclip = new Map();
+      const still = stillBatch;
       stillBatch = false;
-      // Every hold off first, so one an ancestor's surface holds (`flow-root`) gives no box to what it hides
-      for (const [, { surface: sf }] of running) sf?.unclip?.effect.setKeyframes([]);
-      for (const [el, { surface: sf }] of running) {
-        if (!el.isConnected) { stop(el); continue; }
-        // (Its computed size stays what was written, so the box is what tells; a surface needs a size to place)
-        if (!still && !el.getClientRects().length || sf && !size(getComputedStyle(el))) { stop(el); continue; }
-        // A surface whose element now clips otherwise than when it was made is made anew (its hold is off here), once
-        // the batch's moves are known, unless one that changes the size makes it anew first
-        const cs = sf && getComputedStyle(el), clips = cs && (cs.overflowX !== 'visible' || cs.overflowY !== 'visible');
-        if (sf && (clips !== sf.clips || (clips || cs.clipPath !== 'none') !== !!sf.shape)) reclip.set(el, sf);
-        else if (sf?.unclip) unclip(sf.unclip, el);
-      }
-      const place = measure(), moves = [], remaps = [];
-      for (const [el, [was, parent, map]] of first) {
-        if (!tracked.has(el)) continue;
-        // Measured again in the box it was measured in; one the batch takes out of that box, or that box out of being one,
-        // is in other coordinates, and its moves end there
-        if (!parent?.contains(el) || getComputedStyle(parent).display === 'contents') { stop(el); continue; }
-        const at = el.isConnected && el.getClientRects().length ? moving(el, place(el, parent)) : null;
-        if (at && map) remaps.push([el, map, place.linear(el, parent)]);
-        const [dx, dy, dw, dh] = at ? shift(was, at) : [];
-        if (at && [dx, dy, dw, dh].some(d => Math.abs(d) >= 0.01)) {
-          moves.push([el, [...place.carry(el, parent, [dx, dy]), dw, dh]]);
-        }
-      }
-      // The moves under way rewritten once every box is measured, so that none is read through a rewritten one, and
-      // before the new moves, an easing's restart reading what they had left
-      for (const [el, was, now] of remaps) remap(el, was, now);
-      startTogether(moves.map(([el, d]) => move(el, d, measure())).filter(Boolean).flatMap(parts));
-      for (const [el, sf] of reclip) { const f = flips.get(el); if (f?.surface === sf) resurface(el, f, measure()); }
-      first = new Map();
-      sync(true);
+      frameStill &&= still;
+      if (!perFrame()) return play();
+      if (!owed) { owed = true; beforePaint(play); }
     },
   };
 }

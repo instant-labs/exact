@@ -23,6 +23,8 @@ export const HOST_WEB_GLUE = [
   // The scroll to a location's fragment, at its first (router.js; LLP 1153 D5).
   'fragment.js',
   'dom-intrinsics.js', 'drag-accept.js', 'drag-out.js', 'drag-input.js', 'drag-in.js', 'page-drag.js',
+  // Work owed before the next paint, after its layout (presence-glue.js).
+  'prepaint.js',
 ];
 
 export const releaseStatePrefix = appId => {
