@@ -379,3 +379,21 @@ test('a never page loads no entry and keeps no act, whatever the reader does; an
   await read.settle();
   expect(read.loaded.imports).toEqual(['https://site.test/modules/index.js']);
 });
+
+// The page module's `dispatched` and `failed` hatches: what the runtime tells them before the module has loaded, at
+// idle after first paint, is held and given to it once it loads, in order; a page with no page module holds nothing.
+test('the page module hears the dispatches and the failed asks the runtime had before it loaded', async () => {
+  const page = waiting(node(), { activate: 'eager', native: true });
+  const heard = [];
+  page.module.dispatched = (run) => heard.push(['dispatched', run.name]);
+  page.module.failed = (failure) => heard.push(['failed', failure.name]);
+  page.exact.dispatched({ name: 'typeQuery' });
+  page.exact.failed({ name: 'estimate' });
+  expect(heard).toEqual([]);
+  await page.settle();
+  expect(heard).toEqual([['dispatched', 'typeQuery'], ['failed', 'estimate']]);
+  page.exact.dispatched({ name: 'press' });
+  expect(heard.at(-1)).toEqual(['dispatched', 'press']);
+  const plain = waiting(node(), { activate: 'eager' });
+  expect([plain.exact.dispatched, plain.exact.failed]).toEqual([undefined, undefined]);
+});

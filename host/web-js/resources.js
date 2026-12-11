@@ -9,12 +9,35 @@ import * as Ov from './overlay.js';
 import {
   node, read, sampleInitializer, memo, write, onEnd, commit, recommit, deferForReplacement, say, journal,
   alert, alertResource, CommitAlerted, W, R, data, Store, inflight, Inspections, DEVELOPMENT_STORE,
-  Out, Landed, Sends, Writes, Refused, Restoring, Poisoned, unasked, stood, Sched, beforeCommitWrite, bitMask,
+  Out, Landed, Sends, Writes, Finishes, Refused, Restoring, Poisoned, unasked, stood, Sched, beforeCommitWrite, bitMask,
 } from './rt.js';
 import { clock, armedAt, drive, timerExecution, useMutations, Origin, Invocation } from './clock.js';
 import { booting, bootAdopting, checkpoint, READER, ReadAgain, keptAnswer } from './mount.js';
 import { Sh } from './pieces.js';
 const STORE_WRITES = true;
+/**
+ * A failed ask the page now shows, to the page module's `failed` hatch (native-glue.js): whether a resource or a
+ * mutation, its name, its source's name, the failure's code (`offline`, `timeout`, `refused`, `shape`, `storage` or
+ * `error`, shape.js `failureCode`), and whether an answer it kept still shows; never the call's arguments. One record
+ * per failed ask: an ask a newer one superseded lands nothing, an answer the source shapes as a refusal is an answer,
+ * and a retry is an ask of its own, which reports only if it fails too; one asked again at once, as what it reads changed
+ * while it was in flight, sends none. Inside a commit it is sent once the commit stands and only if the failure still
+ * shows then (`shows`): a refused commit takes its failure back, and a later write in the same commit (an assignment to
+ * the mutation's slot, a send after it) clears it. Without the hatch nothing is sent.
+ */
+function failedAsk(kind, name, source, code, kept, shows = () => true) {
+  const hatch = globalThis.exact?.failed;
+  if (typeof hatch !== 'function') return;
+  const send = () => {
+    try {
+      hatch({ kind, name, source, code: code || 'error', kept });
+    } catch (e) {
+      globalThis.reportError?.(e);
+    }
+  };
+  if (Finishes) Finishes.push(ok => ok && shows() && send());
+  else send();
+}
 /** Resource instances, including list members; list aggregates have no entry. */
 export const Resources = [];
 const CALL_ID = Symbol.for('exact.call-id');
@@ -470,6 +493,7 @@ export function res(
       if (!globalThis.__exactProduction && DEVELOPMENT_STORE && !givingUpAlerted) alertResource(r, `resource ${name} failed: ${error}`, args);
       else say(`resource ${name} failed: ${error}`);
       Inspections?.fail(r);
+      failedAsk('resource', name, source, code, r.value !== undefined && !r.placeholder, () => r.failed != null);
       return r.value;
     },
     // `fail` holds the message too: a `failure(x)` reader is asked again when only it changes
@@ -636,6 +660,8 @@ export function res(
           write(pend.n, false);
           write(fail.n, failure());
           Inspections?.fail(r);
+          // One asked again at once, as what it reads changed while it was in flight (`again`), never shows its failure.
+          if (!t.again?.refresh && !t.again?.context) failedAsk('resource', name, source, code, r.value !== undefined && !r.placeholder);
         },
       ),
     );
@@ -1183,7 +1209,10 @@ export function mut(name, slot, refreshes, type, mode, thenReply) {
       'it ends unsent',
       (error, code, reason) => {
         beforeCommitWrite(bitMask(m.bit));
-        if (concludes(t)) write(fail.n, [reason || code || 'error', error, reason || '']);
+        if (concludes(t)) {
+          write(fail.n, [reason || code || 'error', error, reason || '']);
+          failedAsk('mutation', name, t.source, code, false);
+        }
         if (m.parallel) write(pend.n, out(t));
         else {
           m.ticket = null;
@@ -1287,6 +1316,7 @@ export function mut(name, slot, refreshes, type, mode, thenReply) {
         undo.push([fail.n, fail.n.v]);
         write(fail.n, [reason || failureCode(e), String(e?.message ?? e), reason]);
         say(`send ${name} failed: ${e?.message ?? e}; it ends unsent`);
+        failedAsk('mutation', name, source, failureCode(e), false, () => fail.n.v != null);
         return;
       }
       // A send made before its data module has loaded waits for `data.ready`, pending, as the runner's `unsent`
