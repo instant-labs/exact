@@ -508,7 +508,7 @@ export function readSocket(url, limit, message, controller, protocol, idleMs, pr
   const encoder = new TextEncoder(), MAX_BYTES = 1048576, MAX_FRAMES = protocol ? 256 : 4096;
   const failed = (kind, text) => ({ kind, status: 0, headers: '', body: encoder.encode(text) });
   return new Promise((resolve) => {
-    let socket, opened = false, ended = false, failedLatch = false, forcedOutcome = null;
+    let socket, opened = false, ended = false, failedLatch = false, forcedOutcome = null, bfcacheClosed = false;
     let timer = null, queue = [], stamps = [], bytes = 0, sent = 0, quiet = null;
     let lowWater = null, lowTimer = null, lowDelay = 4;
     const clearLow = () => { lowWater = null; if (lowTimer !== null) { clearTimeout(lowTimer); lowTimer = null; } lowDelay = 4; };
@@ -521,20 +521,32 @@ export function readSocket(url, limit, message, controller, protocol, idleMs, pr
       if (protocol) frames.forEach(m => { if (!ended) message(m); });
       else batch(message, frames);
     };
-    const end = (outcome) => {
+    const end = (outcome, closeReason) => {
       if (ended) return;
       ended = true; clearTimeout(timer); clearTimeout(quiet); clearLow(); queue = []; stamps = []; bytes = 0;
       controller.signal.removeEventListener('abort', abort);
-      try { socket?.close(1000); } catch {}
+      globalThis.removeEventListener?.('pagehide', onPageHide);
+      try { closeReason !== undefined ? socket?.close(1000, closeReason) : socket?.close(1000); } catch {}
       resolve(forcedOutcome ?? outcome);
     };
     const abort = () => end(failed(4, 'request aborted'));
+    // Close open WebSockets cleanly on pagehide so Chromium and WebKit retain bfcache eligibility.
+    const onPageHide = () => {
+      if (ended) return;
+      bfcacheClosed = true;
+      flush();
+      const outcome = failed(1, 'the socket closed for pagehide');
+      if (protocol && opened) outcome.close = { code: 1000, reason: 'pagehide', wasClean: true };
+      outcome.bfcache = true;
+      end(outcome, 'pagehide');
+    };
     // What it had accepted is delivered first; the timeout then ends it, before the close this end sends is answered.
     const heard = () => { if (idleMs === undefined || ended) return; clearTimeout(quiet); quiet = setTimeout(() => { flush(); end(failed(10, `nothing arrived for ${idleMs} ms`)); }, idleMs); };
     if (controller.signal.aborted) return abort();
     try { socket = new WebSocket(url, socketProtocols(protocols)); } catch (error) { return end(failed(1, String(error?.message ?? error))); }
     socket.binaryType = 'arraybuffer';
     controller.signal.addEventListener('abort', abort);
+    globalThis.addEventListener?.('pagehide', onPageHide);
     heard();
     const check = size => {
       if (ended || failedLatch || socket.readyState !== 1) throw new DOMException('the socket is not open', 'InvalidStateError');
@@ -610,6 +622,7 @@ export function readSocket(url, limit, message, controller, protocol, idleMs, pr
       flush();
       const outcome = failed(1, !opened ? 'the socket did not open' : e.reason ? `the socket closed (${e.code}: ${e.reason})` : `the socket closed (${e.code})`);
       if (protocol && opened) outcome.close = { code: e.code, reason: e.reason, wasClean: e.wasClean };
+      if (bfcacheClosed) outcome.bfcache = true;
       end(outcome);
     };
   });

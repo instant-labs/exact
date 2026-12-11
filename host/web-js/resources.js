@@ -439,6 +439,8 @@ export function res(
     type,
     value: initial,
     settled: initialArgs,
+    settledAt: initialArgs !== undefined || kept || carried ? (clock.agent ? clock.now : performance.now()) : null,
+    resume: null,
     pending: pend,
     baked: kept
       ? (fault ? kept[2] : !kept[6] && (READER.has(source) || checkpoint().revalidate || kept[2] || (kept[3] && Store.map.size > 0)))
@@ -559,6 +561,7 @@ export function res(
     r.checked = v;
     r.value = v;
     r.settled = a;
+    r.settledAt = clock.agent ? clock.now : performance.now();
     r.origin = origin;
     r.placeholder = false;
     // a fresh answer: current again after idleness (LLP 1161.001)
@@ -993,6 +996,7 @@ export function res(
       r.ticket?.fact,
       r.ticket?.replayUnsafe,
       r.overrun,
+      r.settledAt,
       ...(!globalThis.__exactProduction ? [r.sourceFaultValue, r.sourceFaultFailure] : []),
     ],
     restore: x => {
@@ -1037,9 +1041,10 @@ export function res(
       r.landing = x[29];
       r.deferred = x[30];
       r.overrun = x[40];
+      r.settledAt = x[41];
       if (!globalThis.__exactProduction) {
-        r.sourceFaultValue = x[41];
-        r.sourceFaultFailure = x[42];
+        r.sourceFaultValue = x[42];
+        r.sourceFaultFailure = x[43];
       }
       write(pend.n, x[19]);
       // and what it shows is read again, from what was put back
@@ -1504,3 +1509,25 @@ const MutOps = {
     }
   },
 };
+/** Whether resource `r` should refresh on resume edge `reason` given its declarative `r.resume` policy. */
+export function shouldRefreshOnResume(r, reason, now = clock.agent ? clock.now : performance.now()) {
+  const policy = r?.resume;
+  if (!policy || policy === 'never' || r.gone || r.asleep) return false;
+  if (policy === 'bfcache') return reason === 'bfcache';
+  if (typeof policy === 'number') return policy >= 0 && (r.settledAt == null || now - r.settledAt >= policy);
+  if (typeof policy === 'object') {
+    if (policy.bfcache && reason === 'bfcache') return true;
+    const ms = policy.staleAfter;
+    if (typeof ms === 'number' && ms >= 0) return r.settledAt == null || now - r.settledAt >= ms;
+  }
+  return false;
+}
+/** Refresh every live resource whose resume freshness policy triggers, in one coalesced commit. */
+export function refreshOnResume(reason) {
+  const now = clock.agent ? clock.now : performance.now();
+  const stale = Resources.filter(r => shouldRefreshOnResume(r, reason, now));
+  if (!stale.length) return false;
+  return recommit(() => {
+    for (const r of stale) R(r);
+  }, 'resume');
+}

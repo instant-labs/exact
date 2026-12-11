@@ -699,6 +699,25 @@ export function watchRootFontSize(changed, platform = globalThis) {
 }
 // LLP 1069.000 D2/D6: pack page facts; agent preferences replace browser readings except display scale.
 // Picture sharing is agent-only; persisted pageshow events count back/forward cache restores.
+/** Subscribe to browser resume edges (bfcache restore, freeze resume, online, tab visible).
+ * Returns an unsubscribe function removing all listeners. */
+export function onResume(fn, platform = globalThis) {
+  if (typeof fn !== "function" || !platform?.addEventListener) return () => {};
+  const onPageShow = (e) => { if (e?.persisted) fn("bfcache"); };
+  const onFreezeResume = () => fn("freeze");
+  const onOnline = () => fn("online");
+  const onVisibility = () => { if (platform.document?.visibilityState === "visible") fn("visible"); };
+  platform.addEventListener("pageshow", onPageShow);
+  platform.addEventListener("online", onOnline);
+  platform.document?.addEventListener?.("resume", onFreezeResume);
+  platform.document?.addEventListener?.("visibilitychange", onVisibility);
+  return () => {
+    platform.removeEventListener?.("pageshow", onPageShow);
+    platform.removeEventListener?.("online", onOnline);
+    platform.document?.removeEventListener?.("resume", onFreezeResume);
+    platform.document?.removeEventListener?.("visibilitychange", onVisibility);
+  };
+}
 export function pageReporter(agent, platform = globalThis) {
   const coldCall = AGENT_ADMITTED && agent && (() => {
     try { return launchURL(platform).searchParams.get("coldCall") === "1"; } catch { return false; }
@@ -856,6 +875,7 @@ export function pageReporter(agent, platform = globalThis) {
     }),
     prefer,
     onChange,
+    onResume: (fn) => (agent ? () => {} : onResume(fn, platform)),
     rootFontSize,
     displayScale,
     agent,

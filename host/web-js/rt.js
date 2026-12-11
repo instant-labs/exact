@@ -722,6 +722,13 @@ export function deferForReplacement(f) {
   const cause = Origin.current;
   return globalThis.__exactDevReplacement?.defer(() => (cause ? Origin.as(cause, f) : f())) ?? false;
 }
+let CurrentInputAt = null;
+/** Run `f` attributing any commit it triggers to an input event timestamp (`performance.now()` clock). */
+export function withInputAt(at, f) {
+  const prev = CurrentInputAt;
+  CurrentInputAt = typeof at === 'number' && Number.isFinite(at) ? at : null;
+  try { return f(); } finally { CurrentInputAt = prev; }
+}
 /** One commit: `f` runs; its writes, sends and refreshes land; settlement
  * runs; a refusal anywhere up to here puts everything back and leaves the
  * tree untouched; then the tree updates, completion callbacks run, requests go out, commands run. With `presenceSnap`,
@@ -776,6 +783,7 @@ export function commit(f, what = 'commit', finished, presenceSnap = false, recor
     });
   }
   Probes?.capture();
+  const commitInputAt = CurrentInputAt;
   const attempt = (Writes = []);
   const touched = globalThis.__exactCommitTraps !== false ? new Set() : null;
   Commands = [];
@@ -998,6 +1006,7 @@ export function commit(f, what = 'commit', finished, presenceSnap = false, recor
     try {
       return runCommitPhases({
         domDirty: false,
+        inputAt: commitInputAt,
         preRead() {
           for (const f of Before) f();
           if (Pres) {
@@ -1383,7 +1392,7 @@ export function tick() {
 // The runtime's objects for lazy chunks (rt-link.js).
 Object.assign(Link, {
   ...(globalThis.__exactRender && { renderHttp }),
-  clock, commit, recommit, commitPhase, journal, drive, poisoned: () => Poisoned, untracked, LetGo, dynRuleFor, ownStyle, releaseDynClass,
+  clock, commit, recommit, R, commitPhase, journal, drive, poisoned: () => Poisoned, untracked, LetGo, dynRuleFor, ownStyle, releaseDynClass,
 });
 const wireTimers = () => {
   Link.advance ??= advance;

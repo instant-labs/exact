@@ -7,6 +7,33 @@ use contract::web_bake::BakedAnswers;
 use exact_plan::{Plan, Value};
 use std::fmt::Write as _;
 
+/// Declarative freshness policy for refreshing a resource when the page resumes
+/// from bfcache, freeze, offline, or a hidden tab (`resources.js` `refreshOnResume`).
+/// Wired into emitted `res` initializers once `plan::ResourcesRow` carries a resume column.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum ResumePolicy {
+    /// Never refresh automatically on page resume (default for existing plans).
+    #[default]
+    Never,
+    /// Refresh only when restored from browser back/forward cache (`pageshow` persisted).
+    Bfcache,
+    /// Refresh on any resume edge once the last settled answer is at least `ms` milliseconds old.
+    StaleAfter(u32),
+}
+
+#[allow(dead_code)]
+impl ResumePolicy {
+    /// JavaScript literal assigned to `r.resume`, or `None` when omitted (`Never`).
+    pub(super) fn to_js(self) -> Option<String> {
+        match self {
+            Self::Never => None,
+            Self::Bfcache => Some("'bfcache'".into()),
+            Self::StaleAfter(ms) => Some(format!("{{staleAfter:{ms}}}")),
+        }
+    }
+}
+
 /// The runner's reserved sources the JS runtime answers itself: the page's
 /// facts, never the build's (`exactTime` in the entry, by its readers'
 /// fields from facts.js; the rest in facts.js). `exactDelivery` answers
