@@ -225,14 +225,14 @@ fn row_focusable(
 
 fn row_role(
     node: &NodeFacts<'_>,
-    in_button: bool,
+    phrasing: bool,
     menu: bool,
     first_root: Option<ViewId>,
     handlers: &SortedMap<ViewId, Vec<EventKind>>,
     implied_link: bool,
     protocol: Option<&str>,
 ) -> Option<&'static str> {
-    let tag = tag_of(node, in_button);
+    let tag = tag_of(node, phrasing);
     if menu_item(node, tag, menu, implied_link, protocol) {
         return Some("menuitem");
     }
@@ -259,7 +259,7 @@ fn named_swipe_content<'a>(
     name: &str,
     remaining_depth: u32,
     menu: bool,
-    in_button: bool,
+    phrasing: bool,
     protocol: Option<&str>,
 ) -> Option<(NodeFacts<'a>, bool, bool)> {
     if remaining_depth == 0 {
@@ -272,9 +272,9 @@ fn named_swipe_content<'a>(
             return None;
         }
         if child.props.str(PropId::Id) == Some(name) {
-            return Some((child, menu, in_button));
+            return Some((child, menu, phrasing));
         }
-        let tag = tag_of(&child, in_button);
+        let tag = tag_of(&child, phrasing);
         let menu = menu_for_children(&child, tag, menu, protocol);
         named_swipe_content(
             src,
@@ -282,7 +282,7 @@ fn named_swipe_content<'a>(
             name,
             remaining_depth - 1,
             menu,
-            in_button || tag == "button",
+            phrasing || super::element::phrasing_only(tag),
             protocol,
         )
     })
@@ -338,7 +338,7 @@ pub(super) fn virtual_row(
     wrapper: &NodeFacts<'_>,
     owner: &NodeFacts<'_>,
     in_menu: bool,
-    in_button: bool,
+    phrasing: bool,
     focus: (&SortedMap<ViewId, Vec<EventKind>>, Option<ViewId>),
     implied: &dyn Fn(ViewId) -> bool,
     protocol: Option<&str>,
@@ -362,7 +362,7 @@ pub(super) fn virtual_row(
             r.id,
             row_role(
                 r,
-                in_button,
+                phrasing,
                 in_menu,
                 first_root,
                 handlers,
@@ -376,21 +376,21 @@ pub(super) fn virtual_row(
             .props
             .str(PropId::SwipeContent)
             .filter(|s| !s.is_empty())?;
-        let row_tag = tag_of(r, in_button);
-        let (content, content_menu, content_in_button) = named_swipe_content(
+        let row_tag = tag_of(r, phrasing);
+        let (content, content_menu, content_phrasing) = named_swipe_content(
             src,
             r.id,
             name,
             exact_kernel::MAX_DEPTH,
             menu_for_children(r, row_tag, in_menu, protocol),
-            in_button || row_tag == "button",
+            phrasing || super::element::phrasing_only(row_tag),
             protocol,
         )?;
         Some((
             content.id,
             row_role(
                 &content,
-                content_in_button,
+                content_phrasing,
                 content_menu,
                 first_root,
                 handlers,

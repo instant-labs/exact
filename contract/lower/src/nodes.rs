@@ -446,7 +446,17 @@ impl Lowerer<'_> {
         // @ref LLP 1055.000 D4 — an `svg` inside an `svg` is a viewport.
         // Inside an `svg`, `svg` is a viewport and `text` is SVG text
         // (LLP 1055.000 D4, D11).
+        // A heading that holds a button or a link is a box (headings.rs).
+        let heading_box = crate::headings::heading_box(tag, attrs, children);
+        if heading_box {
+            crate::headings::check_box(positional, children, *span)?;
+        }
         let t = match tag.as_str() {
+            "text" if heading_box => tags::Tag {
+                node_type: NodeType::View,
+                positional: None,
+                ..t
+            },
             "svg" if svg::in_svg(self.svg_depth > 0, parent_tag) => tags::Tag {
                 node_type: NodeType::SvgViewport,
                 ..t
@@ -1456,7 +1466,8 @@ impl Lowerer<'_> {
         Ok(ElementStep {
             id,
             children,
-            tag,
+            // A heading box's children are a box's (headings.rs).
+            tag: if heading_box { "view" } else { tag.as_str() },
             enters: tag == "svg",
             positioned: parent_tag.is_none()
                 || expanded

@@ -45,7 +45,7 @@ mod roles;
 pub use roles::{implicit_role, implied_link_role, is_authored_link_node, strip_implied_link_role};
 #[path = "template.rs"]
 pub mod template;
-use element::{css_style, host_css, in_button, props_for, svg_authored_id, svg_props, tag_for};
+use element::{css_style, host_css, in_phrasing, props_for, svg_authored_id, svg_props, tag_for};
 #[path = "height_drag.rs"]
 mod height_drag;
 pub use height_drag::HeightDragBinding;
@@ -1316,8 +1316,8 @@ impl<D: DataSource> Host<D> {
         let node = self.runner.kernel().node(id).expect("live");
         // An exit's rules too, while its node lives (LLP 1063 D7).
         crate::css::send_keyframes(&mut self.keyframes, node.style, batch);
-        let in_button = in_button(self.runner.kernel(), &node);
-        let tag = tag_for(&node, in_button);
+        let in_phrasing = in_phrasing(self.runner.kernel(), &node);
+        let tag = tag_for(&node, in_phrasing);
         let kept = match self.computed.last() {
             Some((view, ..)) if *view == id => self.computed.pop(),
             _ => None,
@@ -1372,7 +1372,7 @@ impl<D: DataSource> Host<D> {
             Mirror {
                 props,
                 css,
-                in_button,
+                in_phrasing,
                 handled: !kinds.is_empty(),
                 ..Default::default()
             },

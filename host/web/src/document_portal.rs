@@ -98,11 +98,13 @@ impl<S: Source> Walk<'_, '_, S> {
         in_menu: bool,
     ) -> Result<(), DocumentError> {
         let src = self.src;
-        let in_button = (self.declared_in(id))
-            .any(|v| src.facts(v).is_some_and(|f| tag_of(&f, false) == "button"));
-        let open = std::mem::replace(&mut self.in_button, u32::from(in_button));
+        let phrasing = (self.declared_in(id)).any(|v| {
+            src.facts(v)
+                .is_some_and(|f| crate::host::element::phrasing_only(tag_of(&f, false)))
+        });
+        let open = std::mem::replace(&mut self.phrasing, u32::from(phrasing));
         let written = self.element(id, up, symbol_style, false, row, in_menu);
-        self.in_button = open;
+        self.phrasing = open;
         written
     }
 
