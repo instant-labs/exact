@@ -8,8 +8,9 @@
 //! request, a conditional one, or a `HEAD`: those wait for the render and
 //! get its status, validators and caching as before. Once the head has gone
 //! the status has too, so a flushed page is `200` and `private, no-cache`
-//! (`no-store` for a `request` route), with no ETag. What the render then
-//! decides goes in the page instead:
+//! (`no-store` for a `request` route or a page an embedder's `Exact-Draw`
+//! names), with no ETag. What the render then decides goes in the page
+//! instead:
 //! - a head `status` (404, 410, 503) or a render at its deadline: the
 //!   document the buffered answer would carry (at the deadline, with its
 //!   placeholders and the checkpoint listing what is pending, which the

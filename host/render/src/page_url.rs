@@ -23,23 +23,36 @@ use url::Url;
 /// which no resolver answers.
 pub(crate) const NO_ORIGIN: &str = "http://render.invalid";
 
-thread_local! {
-    /// The URL the embedder named for the page this thread draws ([`drawing`]).
-    static NAMED: RefCell<Option<Url>> = const { RefCell::new(None) };
+/// What the embedder named of the page a render on this thread draws ([`drawing`]).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Drawing {
+    /// The page's whole URL ([`named`]).
+    pub(crate) url: Option<Url>,
+    /// The embedder's draw token (`Exact-Draw`), which only this render's requests to the own server carry.
+    pub(crate) draw: Option<String>,
 }
 
-/// Run `render` with the page this thread draws at `page`, the URL its
-/// embedder named ([`named`]), and put the outer one back however `render`
-/// leaves.
-pub(crate) fn drawing<T>(page: Option<Url>, render: impl FnOnce() -> T) -> T {
-    struct Restore(Option<Url>);
+thread_local! {
+    /// What the embedder named of the page this thread draws ([`drawing`]).
+    static DRAWING: RefCell<Drawing> = RefCell::new(Drawing::default());
+}
+
+/// Run `render` with the page this thread draws as its embedder named it
+/// (`page`), and put the outer one back however `render` leaves.
+pub(crate) fn drawing<T>(page: Drawing, render: impl FnOnce() -> T) -> T {
+    struct Restore(Drawing);
     impl Drop for Restore {
         fn drop(&mut self) {
-            NAMED.with(|n| *n.borrow_mut() = self.0.take());
+            DRAWING.with(|d| *d.borrow_mut() = std::mem::take(&mut self.0));
         }
     }
-    let _restore = Restore(NAMED.with(|n| n.replace(page)));
+    let _restore = Restore(DRAWING.with(|d| d.replace(page)));
     render()
+}
+
+/// The embedder's draw token for the page this thread draws (`Exact-Draw`), if it sent one.
+pub(crate) fn draw() -> Option<String> {
+    DRAWING.with(|d| d.borrow().draw.clone())
 }
 
 /// A page URL an embedder names: an absolute `http:` or `https:` URL with a
@@ -58,7 +71,7 @@ pub(crate) fn named(value: &str) -> Option<Url> {
 /// [`NO_ORIGIN`]; its base is the shell's `<base href>` from there, and its
 /// origin's requests are the host's own (module doc).
 pub(crate) fn render_ctx(origin: Option<&str>, location: &str, shell: Option<&str>) -> Arc<RenderWeb> {
-    let page = NAMED.with(|n| n.borrow().clone());
+    let page = DRAWING.with(|d| d.borrow().url.clone());
     let (origin, location) = match &page {
         Some(url) => (url.origin().ascii_serialization(), &url[url::Position::BeforePath..]),
         None => (
@@ -78,12 +91,16 @@ pub(crate) fn render_ctx(origin: Option<&str>, location: &str, shell: Option<&st
 
 #[cfg(test)]
 mod tests {
-    use super::{drawing, named, render_ctx, NO_ORIGIN};
+    use super::{draw, drawing, named, render_ctx, Drawing, NO_ORIGIN};
 
     /// The base and the origin of the page drawn at `location`, which its embedder named `page`, on a host serving
     /// `origin`.
     fn drawn(page: Option<&str>, origin: Option<&str>, location: &str, shell: Option<&str>) -> (String, String) {
-        let ctx = drawing(page.and_then(named), || render_ctx(origin, location, shell));
+        let page = Drawing {
+            url: page.and_then(named),
+            draw: None,
+        };
+        let ctx = drawing(page, || render_ctx(origin, location, shell));
         assert_eq!(ctx.origin, None, "no request to the page's origin waits for the browser");
         (ctx.url.clone().unwrap(), ctx.page_origin.clone().unwrap())
     }
@@ -121,15 +138,26 @@ mod tests {
 
     #[test]
     fn the_scope_ends_with_its_render() {
-        let origin = || render_ctx(None, "/", None).page_origin.clone().unwrap();
-        drawing(named("https://a.test/"), || {
-            assert_eq!(origin(), "https://a.test");
-            drawing(None, || assert_eq!(origin(), NO_ORIGIN));
-            assert_eq!(origin(), "https://a.test");
+        let page = || (render_ctx(None, "/", None).page_origin.clone().unwrap(), draw());
+        let named_by = |url: &str, draw: &str| Drawing {
+            url: named(url),
+            draw: Some(draw.into()),
+        };
+        let outer = || ("https://a.test".to_owned(), Some("outer".to_owned()));
+        drawing(named_by("https://a.test/", "outer"), || {
+            assert_eq!(page(), outer());
+            drawing(Drawing::default(), || assert_eq!(page(), (NO_ORIGIN.to_owned(), None)));
+            assert_eq!(page(), outer());
+            let caught = std::panic::catch_unwind(|| {
+                drawing(named_by("https://b.test/", "inner"), || {
+                    assert_eq!(page(), ("https://b.test".to_owned(), Some("inner".to_owned())));
+                    panic!("a render's panic")
+                })
+            });
+            assert!(caught.is_err());
+            assert_eq!(page(), outer());
         });
-        assert_eq!(origin(), NO_ORIGIN);
-        let _ = std::panic::catch_unwind(|| drawing(named("https://a.test/"), || panic!("a render's panic")));
-        assert_eq!(origin(), NO_ORIGIN);
+        assert_eq!(page(), (NO_ORIGIN.to_owned(), None));
     }
 
     #[test]
@@ -154,7 +182,11 @@ mod tests {
     #[test]
     fn a_base_at_another_origin_sends_a_relative_fetch_there_and_not_to_the_own_server() {
         let own = |shell: &str| {
-            let ctx = drawing(named("https://site.test/a/b"), || render_ctx(None, "/a/b", Some(shell)));
+            let page = Drawing {
+                url: named("https://site.test/a/b"),
+                draw: None,
+            };
+            let ctx = drawing(page, || render_ctx(None, "/a/b", Some(shell)));
             let url = url::Url::parse(ctx.url.as_deref().unwrap()).unwrap().join("/services/x").unwrap();
             let request = exact_runner::Request::get(url.as_str());
             crate::own_server::own_path(&request, ctx.page_origin.as_deref().unwrap())
@@ -172,7 +204,7 @@ mod tests {
 /// `checkpointFaults`), so there the page's origin shows, as this test checks too.
 #[cfg(test)]
 mod kept_tests {
-    use super::{drawing, named};
+    use super::{drawing, named, Drawing};
     use exact_plan::Value;
     use exact_runner::delivery::Delivery;
     use exact_runner::{Answer, DataError, DataSource, Outcome, Request, Store};
@@ -220,7 +252,11 @@ mod kept_tests {
             production,
             ..Default::default()
         };
-        drawing(named(&format!("{origin}/lists")), || {
+        let page = Drawing {
+            url: named(&format!("{origin}/lists")),
+            draw: None,
+        };
+        drawing(page, || {
             crate::render_with_at(
                 &plan,
                 &Rooted::default,

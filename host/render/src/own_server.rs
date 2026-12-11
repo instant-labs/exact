@@ -7,9 +7,38 @@
 //! else goes to the executor's core, which admits only what a named line
 //! does.
 use exact_runner::{Outcome, Request, Response};
+use std::borrow::Cow;
 use std::sync::OnceLock;
 use std::time::Duration;
 use ureq::http::{HeaderName, HeaderValue};
+
+/// The loopback header an embedder sets on a render request to identify one draw to its own server
+/// (`--own-server`). Forwarded on own-server fetches for that render alone, never on external
+/// requests, and never accepted from a data module's own `fetch` headers.
+pub(crate) const DRAW_HEADER: &str = "exact-draw";
+
+#[cfg(test)]
+thread_local! {
+    static TEST_OWN_SERVER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Scopes a loopback own-server address on this thread for tests without competing for the
+/// process-wide `OnceLock`.
+#[cfg(test)]
+pub(crate) fn with_test_own_server<T>(address: &str, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Option<String>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(outer) = self.0.take() {
+                TEST_OWN_SERVER.with(|slot| *slot.borrow_mut() = outer);
+            }
+        }
+    }
+    let _restore = Restore(Some(
+        TEST_OWN_SERVER.with(|slot| slot.replace(Some(address.to_owned()))),
+    ));
+    f()
+}
 
 /// The own server's `host:port`, set once before the first render.
 static OWN_SERVER: OnceLock<String> = OnceLock::new();
@@ -44,9 +73,14 @@ pub fn serve_own_server(origin: &str) -> Result<(), String> {
         .map_err(|_| "the own server is set once".to_string())
 }
 
-/// The own server's address, when one is set.
-pub(crate) fn address() -> Option<&'static str> {
-    OWN_SERVER.get().map(String::as_str)
+/// The own server's address, when one is set: borrowed from the process-wide one, so a request that reaches the
+/// executor's match allocates nothing for it; only a test's thread-scoped address is owned.
+pub(crate) fn address() -> Option<Cow<'static, str>> {
+    #[cfg(test)]
+    if let Some(address) = TEST_OWN_SERVER.with(|slot| slot.borrow().clone()) {
+        return Some(Cow::Owned(address));
+    }
+    OWN_SERVER.get().map(|address| Cow::Borrowed(address.as_str()))
 }
 
 /// The grant line for the page's own origin. The grant set admits nothing
@@ -95,19 +129,29 @@ fn agent() -> &'static ureq::Agent {
 }
 
 /// GET `path` from the server at `address` over HTTP/1.1, with the
-/// request's headers but its cookie (and the hop's own), and its whole
-/// answer up to `limit` bytes, the request's ceiling, past which it is
-/// refused; a failure to reach it or read it is a 502, as a proxy answers.
-pub(crate) fn forward(address: &str, path: &str, headers: &[(String, String)], limit: usize) -> Outcome {
+/// request's headers but its cookie (and the hop's own), plus the render's
+/// `Exact-Draw` context header when set, and its whole answer up to `limit`
+/// bytes, the request's ceiling, past which it is refused; a failure to
+/// reach it or read it is a 502, as a proxy answers.
+pub(crate) fn forward(
+    address: &str,
+    path: &str,
+    headers: &[(String, String)],
+    limit: usize,
+    draw: Option<&str>,
+) -> Outcome {
     let mut request = agent().get(format!("http://{address}{path}"));
     for (name, value) in headers {
         let hop = matches!(
             name.to_ascii_lowercase().as_str(),
-            "cookie" | "host" | "connection" | "accept-encoding" | "content-length"
+            "cookie" | "host" | "connection" | "accept-encoding" | "content-length" | DRAW_HEADER
         );
         if let (false, Ok(name), Ok(value)) = (hop, HeaderName::try_from(name), HeaderValue::try_from(value)) {
             request = request.header(name, value);
         }
+    }
+    if let Some(value) = draw.and_then(|token| HeaderValue::try_from(token).ok()) {
+        request = request.header(DRAW_HEADER, value);
     }
     let answer = request.call().and_then(|mut answer| {
         // A byte past the ceiling tells an answer over it from one at it.
@@ -183,7 +227,13 @@ mod tests {
     #[test]
     fn a_get_goes_to_the_own_server_without_its_cookie() {
         let (address, served) = stand_in(&["HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nset-cookie: s=1\r\n\r\n{\"lists\":1}trailing"]);
-        let response = answered(forward(&address, "/api/lists?page=2", &[("accept".into(), "application/json".into()), ("Cookie".into(), "session=secret".into())], LIMIT));
+        let response = answered(forward(
+            &address,
+            "/api/lists?page=2",
+            &[("accept".into(), "application/json".into()), ("Cookie".into(), "session=secret".into())],
+            LIMIT,
+            None,
+        ));
         let sent = served.join().unwrap().remove(0);
         assert!(sent.starts_with("GET /api/lists?page=2 HTTP/1.1\r\n"), "{sent}");
         assert!(sent.contains("accept: application/json"));
@@ -194,9 +244,37 @@ mod tests {
     }
 
     #[test]
+    fn a_draw_token_is_forwarded_to_the_own_server_and_never_spoofed_by_js() {
+        let (address, served) = stand_in(&[
+            "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}",
+        ]);
+        let r1 = answered(forward(
+            &address,
+            "/api/directory/profile/view?domain=google.com&locale=en",
+            &[("Exact-Draw".into(), "spoofed".into())],
+            LIMIT,
+            Some("draw-123"),
+        ));
+        let r2 = answered(forward(
+            &address,
+            "/api/directory/profile/view?domain=google.com&locale=en",
+            &[("Exact-Draw".into(), "spoofed".into())],
+            LIMIT,
+            None,
+        ));
+        let sent = served.join().unwrap();
+        assert_eq!(r1.status, 503);
+        assert_eq!(r2.status, 200);
+        assert!(sent[0].to_ascii_lowercase().contains("exact-draw: draw-123\r\n"), "{}", sent[0]);
+        assert!(!sent[0].to_ascii_lowercase().contains("spoofed"), "{}", sent[0]);
+        assert!(!sent[1].to_ascii_lowercase().contains("exact-draw"), "{}", sent[1]);
+    }
+
+    #[test]
     fn a_chunked_answer_is_read_whole() {
         let (address, served) = stand_in(&["HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n5\r\n{\"lis\r\n6\r\nts\":1}\r\n0\r\n\r\n"]);
-        let response = answered(forward(&address, "/api/lists", &[], LIMIT));
+        let response = answered(forward(&address, "/api/lists", &[], LIMIT, None));
         served.join().unwrap();
         assert_eq!((response.status, response.body.as_slice()), (200, b"{\"lists\":1}".as_slice()));
         assert!(response.headers.iter().all(|(n, _)| n != "transfer-encoding"));
@@ -211,8 +289,8 @@ mod tests {
             "HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\nfour",
             "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nfives\r\n0\r\n\r\n",
         ]);
-        assert_eq!(answered(forward(&address, "/api/a", &[], 4)).body, b"four");
-        let over = forward(&address, "/api/b", &[], 4);
+        assert_eq!(answered(forward(&address, "/api/a", &[], 4, None)).body, b"four");
+        let over = forward(&address, "/api/b", &[], 4, None);
         served.join().unwrap();
         assert!(
             matches!(over, Outcome::Failed { kind: FailureKind::Refused, .. }),
@@ -226,8 +304,8 @@ mod tests {
             "HTTP/1.1 200 OK\r\nset-cookie: s=1; Path=/\r\ncontent-length: 2\r\n\r\n{}",
             "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n",
         ]);
-        assert_eq!(answered(forward(&address, "/api/a", &[], LIMIT)).status, 200);
-        assert_eq!(answered(forward(&address, "/api/b", &[], LIMIT)).status, 404);
+        assert_eq!(answered(forward(&address, "/api/a", &[], LIMIT, None)).status, 200);
+        assert_eq!(answered(forward(&address, "/api/b", &[], LIMIT, None)).status, 404);
         let sent = served.join().unwrap();
         assert!(sent[1].starts_with("GET /api/b HTTP/1.1\r\n"), "{sent:?}");
         assert!(!sent[1].to_ascii_lowercase().contains("cookie"), "{sent:?}");
@@ -238,13 +316,13 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         drop(listener);
-        assert_eq!(answered(forward(&address, "/api/x", &[], LIMIT)).status, 502);
+        assert_eq!(answered(forward(&address, "/api/x", &[], LIMIT, None)).status, 502);
     }
 
     #[test]
     fn a_redirect_is_an_answer() {
         let (address, served) = stand_in(&["HTTP/1.1 302 Found\r\nlocation: /elsewhere\r\ncontent-length: 0\r\n\r\n"]);
-        let r = answered(forward(&address, "/get/acme.com", &[], LIMIT));
+        let r = answered(forward(&address, "/get/acme.com", &[], LIMIT, None));
         served.join().unwrap();
         assert_eq!(r.status, 302);
         assert!(r.headers.iter().any(|(n, v)| n == "location" && v == "/elsewhere"));

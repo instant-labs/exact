@@ -55,7 +55,7 @@ pub fn pages<D: DataSource>(
     data.render_web(Some(page.clone()));
     // The deadline waits for the source, not for the transport to start.
     let mut executor = Executor::start(data.grants());
-    executor.set_page_origin(page.page_origin.as_deref());
+    executor.set_render_page(page.page_origin.as_deref(), crate::page_url::draw());
     let until = Instant::now() + deadline;
     data.bind(plan);
     loop {

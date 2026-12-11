@@ -616,6 +616,10 @@ struct Request {
     /// The bake it asks a host of many for (`Exact-Bake`, [`MultiServer`]): the key that host holds the bake under.
     /// Only the embedder in front of this loopback host sends it; a host of one bake reads it and does nothing with it.
     bake: Option<String>,
+    /// An ephemeral draw token (`Exact-Draw`) from the embedder, forwarded only to `--own-server` on
+    /// this render's fetches so the embedder can bind per-draw context without mutating the page URL
+    /// or resource arguments. Kept out of every page cache.
+    draw: Option<String>,
 }
 
 #[derive(Clone)]
@@ -883,6 +887,7 @@ fn indexed<D: DataSource + 'static, F: Fn() -> D + Sync>(
             seed: None,
             page: None,
             bake: None,
+            draw: None,
         };
         let response = crate::with_bake(&bake, assets.clone(), || {
             respond(&request, shared, data, None)
@@ -1022,6 +1027,12 @@ fn read_request(stream: &mut TcpStream, within: Duration) -> Result<Request, ()>
         .map(|(_, value)| value.trim())
         .filter(|key| !key.is_empty())
         .map(str::to_string);
+    let draw = headers
+        .iter()
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case(crate::own_server::DRAW_HEADER))
+        .map(|(_, value)| value.trim())
+        .filter(|token| !token.is_empty() && !token.chars().any(char::is_control))
+        .map(str::to_string);
     Ok(Request {
         faults,
         keep,
@@ -1033,7 +1044,8 @@ fn read_request(stream: &mut TcpStream, within: Duration) -> Result<Request, ()>
         target: target.to_string(),
         if_none_match,
         revalidate,
-        no_store: no_store || seed.is_some(),
+        no_store: no_store || seed.is_some() || draw.is_some(),
+        draw,
         accepts,
         cdn,
         dictionary,
@@ -1200,6 +1212,7 @@ fn render_kept<D: DataSource + 'static, F: Fn() -> D + Sync>(
         seed: request.seed,
         page: request.page.clone(),
         bake: request.bake.clone(),
+        draw: request.draw.clone(),
     };
     let mut response = document(&unconditional, policy, notfound, shared, data, early);
     // Keep no page sent `no-store`, such as one whose render drew randomness
@@ -1475,7 +1488,9 @@ fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
         if preload {
             crate::stream::hint(out, &shared.hints);
         }
-        let cache = if policy == Some(RenderPolicy::Request) {
+        // A page an embedder's `Exact-Draw` names is the reader's alone, as its
+        // buffered answer says below; its head goes out before that answer.
+        let cache = if policy == Some(RenderPolicy::Request) || request.draw.is_some() {
             "no-store"
         } else {
             "private, no-cache"
@@ -1494,8 +1509,13 @@ fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
     // A flushed JavaScript page whose plan allows it is written from its
     // runner's instance tree and sent as it is written (LLP 1048.004).
     let mut streamed_body = false;
-    // The page this render draws (`page_url`): the URL its embedder named, else this location at `--origin`.
-    let rendered = seeded(request.seed, || crate::page_url::drawing(request.page.clone(), || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    // The page this render draws (`page_url`): the URL its embedder named, else this location at `--origin`,
+    // with the embedder's `Exact-Draw` token for its requests to the own server.
+    let drawn = crate::page_url::Drawing {
+        url: request.page.clone(),
+        draw: request.draw.clone(),
+    };
+    let rendered = seeded(request.seed, || crate::page_url::drawing(drawn, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut projection = Projection::Auto;
         if let Some((out, head, at)) = flush.as_mut() {
             let mut send = |bytes: &[u8]| out.send(bytes);
@@ -1628,8 +1648,9 @@ fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
         }
         // A page whose render drew randomness is the reader's alone, whatever
         // its status, as a draw is the device's (LLP 1069.005 D2); a page with a
-        // failed resource is the reader's alone too, so the next render asks again
-        _ if rendered.drew || faults.is_some() || !rendered.failed.is_empty() => {
+        // failed resource or an embedder draw token is the reader's alone too,
+        // so the next render asks again
+        _ if rendered.drew || faults.is_some() || request.draw.is_some() || !rendered.failed.is_empty() => {
             response.headers.push(("Cache-Control", "no-store".into()));
         }
         404 | 410 => {
@@ -1768,6 +1789,12 @@ mod warm_tests {
             assert_eq!(request.seed, None, "{bad:?}");
             assert!(!request.no_store, "{bad:?}");
         }
+        let tagged = ask("GET /directory/google.com HTTP/1.1\r\nExact-Draw: tok-1\r\n\r\n");
+        assert_eq!(tagged.draw.as_deref(), Some("tok-1"));
+        assert!(tagged.no_store, "a draw-tagged page is neither kept nor answered from what is kept");
+        let empty = ask("GET /directory/google.com HTTP/1.1\r\nExact-Draw:   \r\n\r\n");
+        assert_eq!(empty.draw, None);
+        assert!(!empty.no_store);
     }
 
     /// A render booted under the drawn seed reads it and says it for its page to name, 0 too; an unseeded render says
@@ -1811,6 +1838,258 @@ mod warm_tests {
                 rendered.checkpoint
             );
         }
+    }
+
+    #[test]
+    fn a_draw_token_reaches_the_own_server_and_never_poisons_the_cache_or_next_render() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct OwnServerItem(Option<String>);
+        impl DataSource for OwnServerItem {
+            fn grants(&self) -> &str {
+                "net.fetch self"
+            }
+            fn render_web(&mut self, render: Option<Arc<exact_runner::RenderWeb>>) {
+                self.0 = render.and_then(|r| r.url.clone());
+            }
+            fn query(
+                &mut self,
+                source: &str,
+                _: &[exact_plan::Value],
+            ) -> Result<exact_plan::Value, exact_runner::DataError> {
+                Err(exact_runner::DataError::UnknownSource(source.into()))
+            }
+            fn answer(
+                &mut self,
+                _: &mut exact_runner::Store,
+                _: &str,
+                _: &[exact_plan::Value],
+            ) -> Result<exact_runner::Answer, exact_runner::DataError> {
+                let base = url::Url::parse(self.0.as_deref().expect("a page")).unwrap();
+                Ok(exact_runner::Answer::Later(exact_runner::Request::get(
+                    base.join("/api/item").unwrap().as_str(),
+                )))
+            }
+            fn parse(
+                &mut self,
+                _: &mut exact_runner::Store,
+                _: &str,
+                _: &[exact_plan::Value],
+                outcome: exact_runner::Outcome,
+            ) -> Result<exact_runner::Answer, exact_runner::DataError> {
+                let text = match outcome {
+                    exact_runner::Outcome::Response(r) if r.status == 200 => {
+                        String::from_utf8_lossy(&r.body).into_owned()
+                    }
+                    _ => "unavailable".to_owned(),
+                };
+                Ok(exact_runner::Answer::Now(exact_plan::Value::str(&text)))
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let seen_draws: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_server = Arc::clone(&seen_draws);
+        let server_thread = std::thread::spawn(move || {
+            for turn in 0..5 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 512];
+                while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                let text = String::from_utf8_lossy(&raw);
+                let draw = text.lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("exact-draw")
+                        .then(|| value.trim().to_owned())
+                });
+                let response = match draw.as_deref() {
+                    Some("fail-tok") => {
+                        "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 4\r\nconnection: close\r\n\r\ndown"
+                    }
+                    Some("ok-tok") => {
+                        "HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\ndrawn"
+                    }
+                    None if turn == 0 => {
+                        "HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\nready"
+                    }
+                    None => {
+                        "HTTP/1.1 200 OK\r\ncontent-length: 11\r\nconnection: close\r\n\r\nready-again"
+                    }
+                    Some(_) => {
+                        "HTTP/1.1 400 Bad Request\r\ncontent-length: 3\r\nconnection: close\r\n\r\nbad"
+                    }
+                };
+                seen_server.lock().unwrap().push(draw);
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("exact-render-draw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("shell.html"),
+            "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<title>Draw</title>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<link rel=\"modulepreload\" href=\"./app.js\">\n<style>p{margin:0}</style>\n<div id=\"exact-root\"></div>\n<script type=\"module\" data-entry src=\"./app.js\"></script>\n",
+        )
+        .unwrap();
+        let plan = contract::compile(
+            "routes nav\n  item \"/\" render=cached\ncomponent App\n  resource item = item() as shape string\n  view\n    column\n      if item == \"unavailable\"\n        head status=503\n      text item\n",
+        )
+        .unwrap();
+        // What a JavaScript build writes beside its shell, without which a
+        // server of its pages does not start (files::js_site): no rules, no
+        // deferred views, and no node's tables.
+        std::fs::create_dir_all(dir.join(".gen")).unwrap();
+        let nodes = serde_json::json!({
+            "media": {},
+            "nodes": {},
+            "sites": false,
+            "plan": exact_web::document::plan_digest(&plan),
+        });
+        for (name, text) in [
+            ("page-style.json", "[]".to_owned()),
+            ("views.json", "{}".to_owned()),
+            ("nodes.json", nodes.to_string()),
+        ] {
+            std::fs::write(dir.join(".gen").join(name), text).unwrap();
+        }
+        let mut cfg = serve(&dir, false);
+        cfg.lifetime = Duration::from_secs(60);
+        let shared = Shared::load(cfg, plan, "net.fetch self", "the plan served").unwrap();
+        let req = |draw: Option<&str>, revalidate: bool| Request {
+            method: "GET".into(),
+            target: "/".into(),
+            if_none_match: None,
+            revalidate,
+            no_store: draw.is_some(),
+            accepts: Accepts::default(),
+            cdn: false,
+            dictionary: None,
+            navigate: false,
+            keep: false,
+            hints: Default::default(),
+            faults: None,
+            seed: None,
+            page: crate::page_url::named("https://site.test/"),
+            bake: None,
+            draw: draw.map(str::to_owned),
+        };
+
+        let no_store = |response: &Response| {
+            response.headers.iter().any(|(n, v)| *n == "Cache-Control" && v == "no-store")
+        };
+        // The page's inline checkpoint (page.rs), whose location the runtime adopts.
+        let checkpoint = |body: &str| -> String {
+            let open = body
+                .find("<script type=\"application/vnd.exact.checkpoint\"")
+                .expect("an inline checkpoint");
+            let script = &body[open..];
+            let start = script.find('>').unwrap() + 1;
+            let end = script.find("</script>").unwrap();
+            script[start..end].to_owned()
+        };
+
+        crate::own_server::with_test_own_server(&addr, || {
+            // 1. Warm the cacheable page with no draw token.
+            let warm = respond(&req(None, false), &shared, &OwnServerItem::default, None);
+            assert_eq!(warm.status, 200);
+            let warm_body = String::from_utf8_lossy(&warm.body);
+            assert!(warm_body.contains("ready"), "{warm_body}");
+            assert!(
+                warm.headers
+                    .iter()
+                    .any(|(n, v)| *n == "Cache-Control" && v.starts_with("public,")),
+                "{:?}",
+                warm.headers
+            );
+
+            // 2. A tagged draw whose own-server fetch fails bypasses the page cache, forwards Exact-Draw to
+            //    --own-server, and answers no-store 503.
+            let failed = respond(
+                &req(Some("fail-tok"), false),
+                &shared,
+                &OwnServerItem::default,
+                None,
+            );
+            assert_eq!(failed.status, 503);
+            assert!(no_store(&failed), "{:?}", failed.headers);
+            let failed_body = String::from_utf8_lossy(&failed.body);
+            assert!(failed_body.contains("unavailable"), "{failed_body}");
+            assert_eq!(seen_draws.lock().unwrap().len(), 2);
+
+            // 3. A tagged draw whose fetch succeeds is no-store for its token alone (a 503 is no-store for its
+            //    failure too), draws its own answer, and its checkpoint names the page's location, not the token.
+            let drawn = respond(
+                &req(Some("ok-tok"), false),
+                &shared,
+                &OwnServerItem::default,
+                None,
+            );
+            assert_eq!(drawn.status, 200);
+            assert!(no_store(&drawn), "{:?}", drawn.headers);
+            let drawn_body = String::from_utf8_lossy(&drawn.body);
+            assert!(drawn_body.contains("drawn"), "{drawn_body}");
+            assert_eq!(seen_draws.lock().unwrap().len(), 3);
+            for body in [&failed_body, &drawn_body] {
+                let checkpoint = checkpoint(body);
+                assert!(checkpoint.starts_with("{\"location\":\"/\","), "{checkpoint}");
+                assert!(!checkpoint.contains("-tok"), "{checkpoint}");
+            }
+
+            // 4. A subsequent untagged request still gets the cached ordinary page (no new fetch).
+            let cached = respond(&req(None, false), &shared, &OwnServerItem::default, None);
+            assert_eq!(cached.status, 200);
+            let cached_body = String::from_utf8_lossy(&cached.body);
+            assert!(cached_body.contains("ready") && !cached_body.contains("drawn"), "{cached_body}");
+            assert_eq!(seen_draws.lock().unwrap().len(), 3);
+
+            // 5. Forcing a fresh untagged render on the pooled executor sends no leaked Exact-Draw.
+            let fresh = respond(&req(None, true), &shared, &OwnServerItem::default, None);
+            assert_eq!(fresh.status, 200);
+            assert!(String::from_utf8_lossy(&fresh.body).contains("ready-again"));
+
+            // 6. A tagged navigation whose head goes out before its render (crate::stream) is no-store from its
+            //    first byte, as its buffered answer is.
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut reader = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let mut out = listener.accept().unwrap().0;
+            let navigation = Request { navigate: true, ..req(Some("ok-tok"), false) };
+            let flushed = respond(&navigation, &shared, &OwnServerItem::default, Some(&mut out));
+            assert!(flushed.streamed, "{:?}", flushed.headers);
+            drop(out);
+            let mut sent = Vec::new();
+            reader.read_to_end(&mut sent).unwrap();
+            let sent = String::from_utf8_lossy(&sent);
+            let head = sent
+                .split("\r\n\r\n")
+                .find(|head| head.starts_with("HTTP/1.1 200 "))
+                .unwrap_or_else(|| panic!("{sent}"));
+            assert!(head.contains("\r\nCache-Control: no-store\r\n"), "{head}");
+        });
+
+        server_thread.join().unwrap();
+        assert_eq!(
+            *seen_draws.lock().unwrap(),
+            vec![
+                None,
+                Some("fail-tok".to_owned()),
+                Some("ok-tok".to_owned()),
+                None,
+                Some("ok-tok".to_owned()),
+            ]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -119,6 +119,8 @@ pub struct Executor {
     own_origin: bool,
     /// The origin of the page this executor's render draws (`crate::page_url`), set before its requests run.
     page_origin: String,
+    /// Optional embedder-supplied draw token forwarded only on `--own-server` fetches for this render.
+    own_server_draw: Option<String>,
 }
 
 impl Executor {
@@ -174,13 +176,16 @@ impl Executor {
         core.set_shared_http_cache(cache);
         let own_origin = crate::own_server::own_origin(grants);
         let page_origin = crate::page_url::NO_ORIGIN.to_owned();
-        Self { core, wake, own_origin, page_origin }
+        Self { core, wake, own_origin, page_origin, own_server_draw: None }
     }
 
-    /// The origin of the page the next render draws (`RenderWeb::page_origin`), whose plain GETs go to the own server
-    /// under `net.fetch self` (a pooled executor serves one render at a time); with none, [`crate::page_url::NO_ORIGIN`].
-    pub(crate) fn set_page_origin(&mut self, origin: Option<&str>) {
+    /// The page the next render draws: its origin (`RenderWeb::page_origin`), whose plain GETs go to the own server
+    /// under `net.fetch self`, with none [`crate::page_url::NO_ORIGIN`]; and its embedder's draw token (`Exact-Draw`),
+    /// which those requests carry. A pooled executor serves one render at a time, and both are set before each, so
+    /// neither crosses renders.
+    pub(crate) fn set_render_page(&mut self, origin: Option<&str>, draw: Option<String>) {
         origin.unwrap_or(crate::page_url::NO_ORIGIN).clone_into(&mut self.page_origin);
+        self.own_server_draw = draw;
     }
 
     /// Where an app's files are, for a request whose body is one of them
@@ -211,14 +216,20 @@ impl Executor {
         // (`--own-server`), on the request's lane as an asset read does.
         let forwarded = match (&work, crate::own_server::address()) {
             (None, Some(address)) if self.own_origin => {
-                crate::own_server::own_path(&request.request, &self.page_origin)
-                    .map(|path| (address, path, request.request.headers.clone()))
+                crate::own_server::own_path(&request.request, &self.page_origin).map(|path| {
+                    (
+                        address,
+                        path,
+                        request.request.headers.clone(),
+                        self.own_server_draw.clone(),
+                    )
+                })
             }
             _ => None,
         };
-        if let Some((address, path, headers)) = forwarded {
+        if let Some((address, path, headers, draw)) = forwarded {
             let fetch = Work::Now(Box::new(move || {
-                crate::own_server::forward(address, &path, &headers, limit)
+                crate::own_server::forward(&address, &path, &headers, limit, draw.as_deref())
             }));
             return self.core.run_owned(request, Some(fetch));
         }
