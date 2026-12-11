@@ -1241,6 +1241,9 @@ export function drain() {
       }
     }
 }
+/** EXACT: the action an event dispatch runs first (`a.n`, the emitter's name for it), while the page module's
+ * `dispatched` hatch times that dispatch (events.js `on`): null until an action runs, undefined outside such a dispatch. */
+export const Dispatch = { name: undefined };
 // @ref LLP 1038 §3, D7 — a Back or Forward (`withTraversal`) reaches only its own action's `go` (`Answering`, router.js `x_go`)
 let Given = null;
 export let Answering = null;
@@ -1266,6 +1269,7 @@ export function act(fn, types, skip = 0, names, name) {
   const run = (again, body) => {
     const t = Given; Given = null;
     if (deferForReplacement(() => withTraversal(t, again))) { if (t) t.held = true; return true; }
+    if (Dispatch.name === null) Dispatch.name = a.n ?? null;
     try { return body(t); } finally { if (t?.held) t.ran(); }
   };
   const a = (...x) => run(() => a(...x), t => call(() => x, t));

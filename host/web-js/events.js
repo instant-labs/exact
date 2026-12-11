@@ -27,7 +27,7 @@ import {
   moveDialogExitLast,
   popoverSource,
 } from './navigation.js';
-import { Owner, onEnd, onMount, Origin, Media, inflight, Sounds, Flushing, Publishing, FocusQueue, Mut, commit, Writes, Finishes, deferForReplacement, DEVELOPMENT_STORE, Poisoned, Reporting, say, withTraversal } from './rt.js';
+import { Owner, onEnd, onMount, Origin, Media, inflight, Sounds, Flushing, Publishing, FocusQueue, Mut, commit, Writes, Finishes, deferForReplacement, DEVELOPMENT_STORE, Poisoned, Reporting, say, withTraversal, Dispatch } from './rt.js';
 import { clock, advanceBeforeInput, advancing, FIRE_LIMIT, useAdvanceFocus } from './clock.js';
 import { PAINT } from './timer-observations.js';
 import { Mutations } from './resources.js';
@@ -84,6 +84,27 @@ const arrivalCutoff = wall => Sh?.replayCutoff ?? (wall && start !== null ? Math
 const advanceToInput = (to, wall) => {
   if (clock.timers.some(t => t.due <= to && !(wall && (t.frame || t.wait === PAINT))) || Mutations.some(m => m.due <= to || m.next <= to))
     advanceBeforeInput(to, wall);
+};
+// EXACT: the page module's `dispatched` hatch (native-glue.js), where it has one, hears the first action a dispatch runs,
+// the event's time and when the action's commit began and ended, for its interaction spans. Without the hatch nothing is
+// timed.
+const timed = (event, run) => {
+  const listen = globalThis.exact?.dispatched;
+  if (typeof listen !== 'function') return run();
+  const named = Dispatch.name, began = performance.now();
+  Dispatch.name = null;
+  try {
+    return run();
+  } finally {
+    const name = Dispatch.name;
+    Dispatch.name = named;
+    if (name)
+      try {
+        listen({ name, input: event?.timeStamp ?? began, start: began, end: performance.now() });
+      } catch (e) {
+        globalThis.reportError?.(e);
+      }
+  }
 };
 const liveBinding = (e, own) => !own?.gone && (e.isConnected || e._exactEditor?.isConnected);
 
@@ -188,7 +209,7 @@ export function on(e, kind, f, bind, recordPrefix) {
       try {
         if (replayed && event?.$stopped ||
             (alive || replayed || recheck) && !liveBinding(e, own)) return;
-        const invoke = () => withEvent(key, propagation, () => Origin.as(cause, () => run(...a)));
+        const invoke = () => withEvent(key, propagation, () => timed(event, () => Origin.as(cause, () => run(...a))));
         return traversal ? withTraversal(traversal, invoke) : invoke();
       } finally {
         if (replayed && traversal?.held) traversal.ran?.();
