@@ -456,10 +456,11 @@ const bakeOnly = process.argv.includes('--bake');
 const checkOnly = process.argv.includes('--check');
 const sizes = process.argv.includes('--sizes');
 const json = process.argv.includes('--json');
+const profile = process.argv.includes('--profile') || process.env.EXACT_TRACE === '1';
 const callerCwd = process.cwd(), args = process.argv.slice(2);
 const explicitOut = webPathArgument(args, callerCwd, '--out');
 if (explicitOut) process.argv.splice(2 + args.indexOf('--out'), 2);
-process.argv = process.argv.filter((a) => !['--js', '--wasm', '--bake', '--check', '--sizes', '--json'].includes(a));
+process.argv = process.argv.filter((a) => !['--js', '--wasm', '--bake', '--check', '--sizes', '--json', '--profile'].includes(a));
 // `--render <rust|js|none>`: the JS target's pages at build (host/web-js/build.mjs).
 let render = [];
 for (let i; (i = process.argv.indexOf('--render')) >= 0;) render = process.argv.splice(i, 2);
@@ -552,7 +553,7 @@ if (target !== '--wasm' && !game && !bakeOnly) {
   const inputsAt = Date.now(), inputs = outDir ? null : webInputDigests(app, true, inputRoots), sources = appSources(app.dir, dist, { stat: false }).digest;
   // Storage uses the ID in the receipt. The crate name can differ from the app selector.
   const release = outDir ? { flags: ['--production'], env: { EXACT_UPDATE_TRUST: 'production' } } : { flags: [], env: {} };
-  const js = spawnSync(process.execPath, [fileURLToPath(new URL('../web-js/build.mjs', import.meta.url)), app.name, '--out', stage, '--resolved-app-id', app.id, ...render, ...release.flags, ...(sizes ? ['--sizes'] : [])], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 64 << 20, env: { ...process.env, EXACT_APP_DIR: app.dir, EXACT_WEB_DIST:dist, ...release.env } });
+  const js = spawnSync(process.execPath, [fileURLToPath(new URL('../web-js/build.mjs', import.meta.url)), app.name, '--out', stage, '--resolved-app-id', app.id, ...render, ...release.flags, ...(sizes ? ['--sizes'] : []), ...(sizes && json ? ['--json'] : []), ...(profile ? ['--profile'] : [])], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 64 << 20, env: { ...process.env, EXACT_APP_DIR: app.dir, EXACT_WEB_DIST:dist, ...release.env } });
   // What it says names the output, not the stage.
   const said = (text) => (text ?? '').replaceAll(stage, dist);
   js.stderr = said(js.stderr);
