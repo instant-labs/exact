@@ -158,6 +158,23 @@ impl Receipt<'_> {
             .collect();
         let fired = clocks.iter().filter(|a| c.tasks.contains(**a)).count();
         println!("  actions: committed {committed} of {} (never reached: {}); clock actions {fired} of {}", declared.len(), names(&self.never.iter().cloned().collect::<Vec<_>>()), clocks.len());
+        // By name, so a gate can hold coverage to a list: the declared
+        // actions no script committed, and the clock actions no timer fired.
+        let uncommitted: Vec<String> = declared
+            .iter()
+            .filter(|a| !c.committed.contains(**a))
+            .map(|a| a.to_string())
+            .collect();
+        let unfired: Vec<String> = clocks
+            .iter()
+            .filter(|a| !c.tasks.contains(**a))
+            .map(|a| a.to_string())
+            .collect();
+        println!(
+            "  not committed: {}; clock actions not fired: {}",
+            names(&uncommitted),
+            names(&unfired)
+        );
         let (mut held, mut false_, mut counted, mut idle) = (0, 0, 0, 0);
         let mut details = Vec::new();
         for ((p, file), counts) in self
