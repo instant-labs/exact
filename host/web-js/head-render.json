@@ -1,0 +1,56 @@
+{
+  "_comment": "One app and, for each of its pages, the head's tags a crawler and a share sheet read, in order, as both renderers write them, each `data-exact-head`: the render host (host/web/src/page.rs `page_head`, src/emit.rs `the_render_hosts_head_is_the_fixtures`) and the JS render (render.mjs `crawled`, host/web-js/head-tags.js, head-moves.test.mjs). A head's `url` is og:url, else its canonical, cleaned of the tab within it; `languages` is one alternate link each, split at ASCII white space alone (the list's U+0085 splits nothing, so its last `nl` has no URL) and the first of each language kept (the list's computed `DE` gives way to its `de`).",
+  "name": "Head Moves Test",
+  "app": "routes nav\n  home \"/\" render=build activate=idle\n  list \"/list\" render=build activate=idle\n  plain \"/plain\" render=build activate=idle\n  bare \"/bare\" render=build activate=idle\n\ncomponent App\n  view\n    column padding=\"40px\"\n      if top(nav).name == \"home\"\n        head title=\"Home\" description=\"The home page\" robots=\"noindex\" canonical=\"https://example.com/\" image=\"https://example.com/home.png\" languages=\"en https://example.com/ de https://example.com/de\"\n      if top(nav).name == \"list\"\n        head title=\"List\" description=\"The list\" canonical=\"https://example.com/list\" url=\"ht\\ttps://example.com/list?q=a\" image=\"https://example.com/list.png\" languages=`de https://example.com/de ${top(nav).name} https://example.com/en DE https://example.com/at\\u{85}nl https://example.com/nl`\n      if top(nav).name == \"plain\"\n        head title=\"Plain\" canonical=\"https://example.com/plain\"\n      text `${top(nav).name}` testId=\"shown\"\n      link href=\"/\" testId=\"home\"\n        text \"Home\"\n      link href=\"/list\" testId=\"list\"\n        text \"List\"\n      link href=\"/bare\" testId=\"bare\"\n        text \"Bare\"\n      link href=\"/plain\" testId=\"plain\"\n        text \"Plain\"\n",
+  "pages": {
+    "/": [
+      "<meta name=\"description\" content=\"The home page\" data-exact-head>",
+      "<meta name=\"robots\" content=\"noindex\" data-exact-head>",
+      "<link rel=\"canonical\" href=\"https://example.com/\" data-exact-head>",
+      "<meta property=\"og:type\" content=\"website\" data-exact-head>",
+      "<meta property=\"og:site_name\" content=\"Head Moves Test\" data-exact-head>",
+      "<meta property=\"og:title\" content=\"Home\" data-exact-head>",
+      "<meta property=\"og:description\" content=\"The home page\" data-exact-head>",
+      "<meta property=\"og:url\" content=\"https://example.com/\" data-exact-head>",
+      "<meta property=\"og:image\" content=\"https://example.com/home.png\" data-exact-head>",
+      "<meta name=\"twitter:card\" content=\"summary_large_image\" data-exact-head>",
+      "<meta name=\"twitter:title\" content=\"Home\" data-exact-head>",
+      "<meta name=\"twitter:description\" content=\"The home page\" data-exact-head>",
+      "<meta name=\"twitter:image\" content=\"https://example.com/home.png\" data-exact-head>",
+      "<link rel=\"alternate\" hreflang=\"en\" href=\"https://example.com/\" data-exact-head>",
+      "<link rel=\"alternate\" hreflang=\"de\" href=\"https://example.com/de\" data-exact-head>"
+    ],
+    "/list": [
+      "<meta name=\"description\" content=\"The list\" data-exact-head>",
+      "<link rel=\"canonical\" href=\"https://example.com/list\" data-exact-head>",
+      "<meta property=\"og:type\" content=\"website\" data-exact-head>",
+      "<meta property=\"og:site_name\" content=\"Head Moves Test\" data-exact-head>",
+      "<meta property=\"og:title\" content=\"List\" data-exact-head>",
+      "<meta property=\"og:description\" content=\"The list\" data-exact-head>",
+      "<meta property=\"og:url\" content=\"https://example.com/list?q=a\" data-exact-head>",
+      "<meta property=\"og:image\" content=\"https://example.com/list.png\" data-exact-head>",
+      "<meta name=\"twitter:card\" content=\"summary_large_image\" data-exact-head>",
+      "<meta name=\"twitter:title\" content=\"List\" data-exact-head>",
+      "<meta name=\"twitter:description\" content=\"The list\" data-exact-head>",
+      "<meta name=\"twitter:image\" content=\"https://example.com/list.png\" data-exact-head>",
+      "<link rel=\"alternate\" hreflang=\"de\" href=\"https://example.com/de\" data-exact-head>",
+      "<link rel=\"alternate\" hreflang=\"list\" href=\"https://example.com/en\" data-exact-head>"
+    ],
+    "/plain": [
+      "<link rel=\"canonical\" href=\"https://example.com/plain\" data-exact-head>",
+      "<meta property=\"og:type\" content=\"website\" data-exact-head>",
+      "<meta property=\"og:site_name\" content=\"Head Moves Test\" data-exact-head>",
+      "<meta property=\"og:title\" content=\"Plain\" data-exact-head>",
+      "<meta property=\"og:url\" content=\"https://example.com/plain\" data-exact-head>",
+      "<meta name=\"twitter:card\" content=\"summary\" data-exact-head>",
+      "<meta name=\"twitter:title\" content=\"Plain\" data-exact-head>"
+    ],
+    "/bare": [
+      "<meta property=\"og:type\" content=\"website\" data-exact-head>",
+      "<meta property=\"og:site_name\" content=\"Head Moves Test\" data-exact-head>",
+      "<meta property=\"og:title\" content=\"Head Moves Test\" data-exact-head>",
+      "<meta name=\"twitter:card\" content=\"summary\" data-exact-head>",
+      "<meta name=\"twitter:title\" content=\"Head Moves Test\" data-exact-head>"
+    ]
+  }
+}

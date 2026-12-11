@@ -1697,8 +1697,11 @@ records every link followed, while Back and Forward return to each entry's visit
 shows a full retained navigation stack and tab UI.
 
 A `head` element declares document metadata: `title`, `description`, `canonical`,
-`image`, `robots`, `themeColor`, and `status` (a literal 404, 410 or 503). The innermost
-active declaration wins field by field. `themeColor` sets the browser's toolbar colour
+`image`, `robots`, `url` (the URL a share names, where it is not `canonical`),
+`languages` (the page in other languages, a language tag and its URL each:
+`languages="en https://example.com/ de https://example.com/de"`), `themeColor`, and
+`status` (a literal 404, 410 or 503). The innermost active declaration wins field by
+field. `themeColor` sets the browser's toolbar colour
 on the web. It takes a colour, `light-dark(…)`, `var(…)` or an `-exact-*` role. While it
 is active, it replaces the manifest's `theme_color` tags, which return when it is no
 longer active. Without it and without a manifest `theme_color`, the toolbar colour

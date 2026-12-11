@@ -1552,3 +1552,100 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod head_render_tests {
+    use exact_plan::Value;
+    use exact_runner::{DataError, DataSource, Runner};
+    use exact_web::document::{project_for_js_with, Site};
+
+    struct NoData;
+    impl DataSource for NoData {
+        fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
+            Err(DataError::UnknownSource(source.into()))
+        }
+    }
+
+    /// The head's tags a crawler and a share sheet read, in order: each
+    /// description, robots, Open Graph and Twitter tag, and the canonical and
+    /// alternate links.
+    fn crawled(head: &str) -> Vec<&str> {
+        let read = [
+            "<meta name=\"description\"",
+            "<meta name=\"robots\"",
+            "<meta property=\"og:",
+            "<meta name=\"twitter:",
+            "<link rel=\"canonical\"",
+            "<link rel=\"alternate\"",
+        ];
+        let mut tags = Vec::new();
+        let mut rest = head;
+        while let Some(at) = rest.find('<') {
+            let end = rest[at..].find('>').map_or(rest.len(), |end| at + end + 1);
+            let tag = &rest[at..end];
+            if read.iter().any(|start| tag.starts_with(start)) {
+                tags.push(tag);
+            }
+            rest = &rest[end..];
+        }
+        tags
+    }
+
+    /// The render host writes each page's head as head-render.json says, which
+    /// the JS render is held to as well (head-moves.test.mjs), so the two
+    /// renderers write one head: a head's `url` is its og:url, and each of its
+    /// `languages` an alternate link; a head with neither writes its
+    /// canonical as og:url and no alternates; a page with no head, the app's
+    /// name and none of the head's own tags.
+    #[test]
+    fn the_render_hosts_head_is_the_fixtures() {
+        exact_web::link(exact_web_capabilities::ALL);
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../head-render.json")).unwrap();
+        let plan = contract::compile(fixture["app"].as_str().unwrap()).unwrap();
+        let name = fixture["name"].as_str().unwrap();
+        let pages = fixture["pages"].as_object().unwrap();
+        assert_eq!(pages.len(), 4);
+        for (path, tags) in pages {
+            let runner = Runner::boot(
+                plan.clone(),
+                NoData,
+                exact_kernel::Kernel::with_monospace(),
+                Default::default(),
+                path,
+            )
+            .unwrap();
+            let site = Site {
+                name,
+                ..Default::default()
+            };
+            let document = project_for_js_with(&runner, path, None).unwrap();
+            let head = document.page_head(runner.plan(), &site, path).unwrap();
+            let want: Vec<&str> = tags
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tag| tag.as_str().unwrap())
+                .collect();
+            assert_eq!(crawled(&head), want, "{path}: {head}");
+        }
+    }
+
+    /// A literal `languages` names each language once, in any case; a
+    /// computed one keeps the first (the fixture's list).
+    #[test]
+    fn a_literal_languages_names_each_language_once() {
+        let error = contract::compile(concat!(
+            "component App\n  view\n    column\n",
+            "      head languages=\"de https://example.com/de DE https://example.com/at\"\n",
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("`languages` names `DE` twice"), "{error}");
+        assert!(contract::compile(concat!(
+            "component App\n  view\n    column\n",
+            "      head languages=\"de https://example.com/de en https://example.com/\"\n",
+        ))
+        .is_ok());
+    }
+}

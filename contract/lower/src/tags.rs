@@ -616,6 +616,8 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "canonical" => AttrTarget::Prop(p("headCanonical")),
         "robots" => AttrTarget::Prop(p("headRobots")),
         "themeColor" => AttrTarget::Prop(p("headThemeColor")),
+        "url" => AttrTarget::Prop(p("headUrl")),
+        "languages" => AttrTarget::Prop(p("headLanguages")),
         "status" => AttrTarget::Prop(p("headStatus")),
         "edited" => AttrTarget::Prop(p("headEdited")),
         // `scroll document=(expr)`: the page's scroller when it holds (LLP 1048.003 D4); bare is `=true`.
@@ -1164,6 +1166,8 @@ pub const HEAD_FIELDS: &[&str] = &[
     "canonical",
     "robots",
     "themeColor",
+    "url",
+    "languages",
     "status",
     // LLP 1069.010 D6: the document has unsaved changes (a declared deviation).
     "edited",

@@ -455,8 +455,8 @@ impl Batch {
     }
 
     /// `{"op":"head","title":…,"description":…,"image":…,"canonical":…,
-    /// "robots":…,"status":…}`: the active head's fields, `null` where none
-    /// is set (LLP 1048.003 D1).
+    /// "robots":…,"url":…,"languages":…,"status":…}`: the active head's
+    /// fields, `null` where none is set (LLP 1048.003 D1).
     pub fn head(&mut self, head: &exact_runner::Head) {
         let mut s = String::from("{\"op\":\"head\"");
         for (name, value) in head.fields() {

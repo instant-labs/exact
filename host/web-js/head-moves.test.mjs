@@ -10,7 +10,8 @@ import { suiteBrowser } from '../../scripts/agent-launch.mjs';
 // (head-tags.js, document.js `keepTags`). The head the page was served with stands for its address: its title, while
 // the view names the title it named as the runtime started (none included), and the tags a server wrote in place of the
 // render's, while the view names all it then named. A move elsewhere gives the page the head a render of the view it
-// moves to has, each tag once, and Back the served head again, where it was.
+// moves to has, each tag once, and Back the served head again, where it was. `og:url` is the head's `url`, else its
+// canonical, else the address, and `languages` its alternate links.
 const APP = `routes nav
   home "/" render=build activate=idle
   list "/list" render=build activate=idle
@@ -31,10 +32,13 @@ component App
       link href="/bare" testId="bare"
         text "Bare"
 `;
-const NAME = 'Head Moves Test';
+// The app and each page's head as both renderers write it (head-render.json, which src/emit.rs's
+// `the_render_hosts_head_is_the_fixtures` holds the render host to).
+const FIXTURE = JSON.parse(readFileSync(resolve(import.meta.dir, 'head-render.json'), 'utf8'));
+const NAME = FIXTURE.name;
 // A head a server wrote for `/list` in place of the render's, which differs from its view's in every field and carries
 // an image's details no render writes, as a site's own head writer may.
-const OTHER_HEAD = '<title>Other</title><meta name="description" content="Other words"><meta name="robots" content="noindex"><link rel="canonical" href="https://example.com/other"><meta property="og:title" content="Other"><meta property="og:description" content="Other words"><meta property="og:url" content="https://example.com/other?x"><meta property="og:site_name" content="Head Moves Test"><meta property="og:locale" content="en_US"><meta property="og:image" content="https://example.com/other.png"><meta property="og:image:width" content="600"><meta property="og:type" content="website"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="Other"><meta name="twitter:image" content="https://example.com/other.png">';
+const OTHER_HEAD = '<title>Other</title><meta name="description" content="Other words"><meta name="robots" content="noindex"><link rel="canonical" href="https://example.com/other"><meta property="og:title" content="Other"><meta property="og:description" content="Other words"><meta property="og:url" content="https://example.com/other?x"><meta property="og:site_name" content="Head Moves Test"><meta property="og:locale" content="en_US"><meta property="og:image" content="https://example.com/other.png"><meta property="og:image:width" content="600"><meta property="og:type" content="website"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="Other"><meta name="twitter:image" content="https://example.com/other.png"><link rel="alternate" hreflang="fr" href="https://example.com/fr">';
 // What a server removes of a render's head to write its own: the title and each tag the render marked.
 const RENDERED = /<title>[^<]*<\/title>|<(?:meta|link) [^>]*data-exact-head>/g;
 
@@ -50,7 +54,7 @@ async function build(id, source) {
   const [status, stdout, stderr] = await Promise.all([run.exited, new Response(run.stdout).text(), new Response(run.stderr).text()]);
   expect({ id, status, error: status ? stdout + stderr : '' }).toEqual({ id, status: 0, error: '' });
 }
-beforeAll(() => Promise.all([build('app', APP)]), 1_800_000);
+beforeAll(() => Promise.all([build('app', APP), build('fixture', FIXTURE.app)]), 1_800_000);
 afterAll(() => { for (const { dir } of Object.values(built)) rmSync(dir, { recursive: true, force: true }); });
 
 /** A page's file in `dist`: a route's own document, else the shell. */
@@ -123,7 +127,37 @@ async function reaching(page, path, want, order = false) {
 }
 const step = async (page, path, want, order = false) => expect(await reaching(page, path, want, order)).toEqual({ path, head: order ? want : sorted(want) });
 
+/** The head's tags a crawler and a share sheet read, in order, as a page's HTML has them. */
+const crawled = (html) => html.slice(0, html.indexOf('<div id="exact-root"')).match(/<meta (?:name="(?:description|robots|twitter:[^"]*)"|property="og:[^"]*")[^>]*>|<link rel="(?:canonical|alternate)"[^>]*>/g) ?? [];
+
+test('the JS render writes each page\'s head as the render host does (head-render.json)', () => {
+  for (const [path, tags] of Object.entries(FIXTURE.pages)) expect({ path, tags: crawled(rendered(path, 'fixture')) }).toEqual({ path, tags });
+});
+
+test('the wasm host\'s document glue gives a head\'s share URL and other languages as head-tags.js does', async () => {
+  const { headTags } = await import('./head-tags.js');
+  const glue = readFileSync(resolve(root, 'host/web/document-glue.js'), 'utf8'), at = glue.indexOf('function headTags(');
+  const twin = new Function(`${glue.slice(at, glue.indexOf('\n}\n', at) + 3)}\nreturn headTags;`)();
+  for (const head of [
+    { canonical: '/list', url: '/list?q=a', languages: 'en /list\tde https://example.com/de/list\nDE /at fr javascript:alert(1) nl' },
+    { canonical: '/list', languages: ' ' },
+    { url: 'javascript:alert(1)', languages: 'de' },
+  ]) expect(twin(head, 'List', 'App', '/list?q=a', 'https://example.com')).toEqual(headTags(head, 'List', 'App', '/list?q=a', 'https://example.com', null));
+  expect(headTags({ canonical: '/list', url: '/list?q=a', languages: 'en /list de /de DE /at nl' }, 'List', 'App', '/list', 'https://example.com', null).filter(([key, name]) => key === 'hreflang' || name === 'og:url'))
+    .toEqual([['property', 'og:url', 'https://example.com/list?q=a'], ['hreflang', 'en', 'https://example.com/list'], ['hreflang', 'de', 'https://example.com/de']]);
+});
+
 for (const engine of ['chromium', 'webkit']) {
+  test(`${engine}: a move writes the next view's share URL and other languages, and removes those it does not name`, () => open(engine, built.fixture.dist, '/', async (page) => {
+    const render = (path) => parsed(page, rendered(path, 'fixture'));
+    for (const [id, path] of [['list', '/list'], ['plain', '/plain'], ['bare', '/bare'], ['home', '/']]) {
+      await page.getByTestId(id).click();
+      await step(page, path, await render(path));
+    }
+    await page.goBack();
+    await step(page, '/bare', await render('/bare'));
+  }), 120000);
+
   test(`${engine}: once the runtime has started, the head is the one the page was served`, () => open(engine, built.app.dist, '/', async (page) => {
     expect(await live(page)).toEqual(await parsed(page, rendered('/')));
   }), 120000);
