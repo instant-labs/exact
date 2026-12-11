@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod accept;
 mod border;
+mod cache_vary;
 mod container;
 mod counts;
 mod fixed_beside;
@@ -422,6 +423,7 @@ pub(crate) fn with_text_styles(
     svg::use_foreign_object(&checked_view, &mut out);
     menu_shape::check(&checked_view, selection.targets(), &mut out);
     safe_area_readers::check(&checking, checked.file, selection.targets(), &mut out);
+    cache_vary::check(checked, &mut out);
     // These two depend on the build's hosts: an accept a bake for another
     // host needs is not one that accepts nothing.
     let all = crate::platform_reach::ALL_PLATFORMS;
