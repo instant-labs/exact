@@ -1473,3 +1473,28 @@ fn a_bound_position_area_admits_only_schema_names_and_clears() {
         ]
     );
 }
+
+/// A static `animation` and exit take their keyframes as the runner gives
+/// them: keyframes that animate opacity make the node a stacking context of
+/// the host's policy, as the render host decides it (`paint_order::own_from`),
+/// and keyframes of colour alone do not.
+#[test]
+fn a_static_animations_keyframes_decide_its_paint_policy() {
+    let plan = contract::compile(
+        "keyframes fade\n  from opacity=0\n\nkeyframes glow\n  from background-color=\"#2563eb\"\n\ncomponent App\n  view\n    column\n      view animation=\"fade 150ms ease-out\" testId=\"fade\"\n      view animation=\"glow 150ms\" testId=\"glow\"\n      view -exact-exit-animation=\"fade 150ms\" testId=\"exit\"\n",
+    )
+    .unwrap();
+    let sites = crate::emit::Sites::new(&plan).unwrap();
+    let parts = project(&plan, &sites, &mut Vec::new()).unwrap();
+    let policy = |test_id: &str| {
+        let parts = parts
+            .iter()
+            .flatten()
+            .find(|p| p.props.get("data-testid").map(String::as_str) == Some(test_id))
+            .unwrap_or_else(|| panic!("no {test_id}"));
+        parts.props["data-exact-f"].parse::<u32>().unwrap() & 4 != 0
+    };
+    assert!(policy("fade"));
+    assert!(!policy("glow"));
+    assert!(policy("exit"));
+}
