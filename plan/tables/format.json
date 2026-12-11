@@ -292,6 +292,11 @@
           "name": "late",
           "codec": "bool",
           "_comment": "@ref LLP 1035.005.004 D2: the resource of a child used outside every region, whose one instance lives as long as the root's: settled with the root's resources, from the first settlement after its `late` slots are initialized at boot. Always false when owner is set."
+        },
+        {
+          "name": "role",
+          "codec": "u8",
+          "_comment": "Resource priority role: 0 = primary (default, above-the-fold / LCP content), 1 = secondary (supplementary / non-LCP content)."
         }
       ]
     },

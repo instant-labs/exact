@@ -154,7 +154,7 @@ impl Parser {
         } else {
             None
         };
-        self.resource_clause_in_order(&["with", "when", "transient", "keep"])?;
+        self.resource_clause_in_order(&["with", "when", "transient", "keep", "role"])?;
         self.expect_word("as")?;
         self.expect_word("shape")?;
         let shape = self.type_expr()?;
@@ -186,16 +186,44 @@ impl Parser {
         } else {
             None
         };
-        // @ref LLP 1156.005 D4 — an answer the device's store never keeps.
-        let transient = self.at_ident("transient");
-        if transient {
-            self.next();
+        // @ref LLP 1156.005 D4 — trailing resource modifiers (`transient`, `keep`, `role=primary|secondary`).
+        let mut transient = false;
+        let mut keep = false;
+        let mut role: Option<ResourceRole> = None;
+        loop {
+            if self.at_ident("transient") {
+                if transient {
+                    return self.err(
+                        "syntax-resource-clause-duplicate",
+                        "duplicate `transient` on resource",
+                    );
+                }
+                self.next();
+                transient = true;
+            } else if self.at_ident("keep") {
+                if keep {
+                    return self.err(
+                        "syntax-resource-clause-duplicate",
+                        "duplicate `keep` on resource",
+                    );
+                }
+                self.next();
+                keep = true;
+            } else if self.at_ident("role") {
+                if role.is_some() {
+                    return self.err(
+                        "syntax-resource-clause-duplicate",
+                        "duplicate `role=` on resource",
+                    );
+                }
+                self.next();
+                self.expect_punct("=")?;
+                role = Some(self.parse_resource_role()?);
+            } else {
+                break;
+            }
         }
-        let keep = self.at_ident("keep");
-        if keep {
-            self.next();
-        }
-        self.resource_clause_in_order(&["with", "when", "else", "transient"])?;
+        self.resource_clause_in_order(&["with", "when", "else", "transient", "keep", "role"])?;
         self.newline()?;
         Ok(ResourceDecl {
             name,
@@ -208,8 +236,26 @@ impl Parser {
             transient,
             keep,
             gate,
+            role: role.unwrap_or_default(),
             span,
         })
+    }
+
+    fn parse_resource_role(&mut self) -> R<ResourceRole> {
+        match self.peek_kind() {
+            TokenKind::Ident(w) if w == "primary" => {
+                self.next();
+                Ok(ResourceRole::Primary)
+            }
+            TokenKind::Ident(w) if w == "secondary" => {
+                self.next();
+                Ok(ResourceRole::Secondary)
+            }
+            _ => self.err(
+                "syntax-resource-role",
+                "`role=` on a resource must be `primary` or `secondary` (write `role=secondary`, not a quoted string)",
+            ),
+        }
     }
 
     /// Refuses one of `late`, a clause whose place has passed, naming the order:
@@ -218,7 +264,7 @@ impl Parser {
         match self.peek_kind() {
             TokenKind::Ident(w) if late.contains(&w.as_str()) => self.err(
                 "syntax-resource-clause-order",
-                format!("`{w}` is out of place: a resource's clauses come in the order `with ...`, `when ...`, `as shape ...`, `else ...`, then `transient` or `keep`"),
+                format!("`{w}` is out of place: a resource's clauses come in the order `with ...`, `when ...`, `as shape ...`, `else ...`, then `transient`, `keep`, or `role=primary|secondary`"),
             ),
             _ => Ok(()),
         }
@@ -470,5 +516,43 @@ mod resource_clause_tests {
             assert_eq!(err.id, "syntax-resource-clause-order", "{err:?}");
             assert!(err.message.contains(clause), "{err:?}");
         }
+    }
+
+    #[test]
+    fn parses_resource_role_and_refuses_invalid_or_misplaced_role() {
+        let src = r#"component App
+  resource a = fetchA() as shape number[]
+  resource b = fetchB() as shape number[] role=primary
+  resource c = fetchC() as shape number[] role=secondary
+  resource d = fetchD() as shape number[] transient role=secondary
+  resource e = fetchE() as shape number[] role=secondary keep
+  view
+    text "ok"
+"#;
+        let file = crate::parse(src).unwrap();
+        let rs = &file.components[0].resources;
+        assert_eq!(rs[0].role, crate::ResourceRole::Primary);
+        assert_eq!(rs[1].role, crate::ResourceRole::Primary);
+        assert_eq!(rs[2].role, crate::ResourceRole::Secondary);
+        assert_eq!(rs[3].role, crate::ResourceRole::Secondary);
+        assert!(rs[3].transient);
+        assert_eq!(rs[4].role, crate::ResourceRole::Secondary);
+        assert!(rs[4].keep);
+
+        for bad in [
+            "component App\n  resource x = fetch() as shape number[] role=tertiary\n  view\n    text \"ok\"\n",
+            "component App\n  resource x = fetch() as shape number[] role=\"secondary\"\n  view\n    text \"ok\"\n",
+        ] {
+            let err = crate::parse(bad).unwrap_err();
+            assert_eq!(err.id, "syntax-resource-role", "{err:?}");
+        }
+
+        let early = "component App\n  resource x = fetch() role=secondary as shape number[]\n  view\n    text \"ok\"\n";
+        let err = crate::parse(early).unwrap_err();
+        assert_eq!(err.id, "syntax-resource-clause-order", "{err:?}");
+
+        let dup = "component App\n  resource x = fetch() as shape number[] role=primary role=secondary\n  view\n    text \"ok\"\n";
+        let err = crate::parse(dup).unwrap_err();
+        assert_eq!(err.id, "syntax-resource-clause-duplicate", "{err:?}");
     }
 }

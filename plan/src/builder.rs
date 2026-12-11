@@ -869,6 +869,7 @@ impl PlanBuilder {
             gate: ArgsRange { start: 0, len: 0 },
             owner: None,
             late: false,
+            role: crate::RESOURCE_ROLE_PRIMARY,
         });
         ResourcesId(self.plan.resources.len() as u32 - 1)
     }
@@ -1539,6 +1540,11 @@ impl PlanBuilder {
     pub fn set_resource_gate(&mut self, id: ResourcesId, gate: Code) {
         let range = self.args(&[gate]);
         self.plan.resources[id.0 as usize].gate = range;
+    }
+
+    /// Set a resource's priority role (`RESOURCE_ROLE_PRIMARY` or `RESOURCE_ROLE_SECONDARY`).
+    pub fn set_resource_role(&mut self, id: ResourcesId, role: u8) {
+        self.plan.resources[id.0 as usize].role = role;
     }
 
     /// Replace an action's body.

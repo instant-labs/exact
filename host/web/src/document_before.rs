@@ -47,6 +47,30 @@ impl HeroImage {
     }
 }
 
+/// Whether a node carries `data-exact-defer` or `data-exact-unloaded` via its `dataset` prop.
+fn has_secondary_dataset(node: &NodeFacts<'_>) -> bool {
+    node.props.str(PropId::Dataset).is_some_and(|json| {
+        super::dataset(json)
+            .into_iter()
+            .any(|(k, _)| k == "exact-defer" || k == "exact-unloaded")
+    })
+}
+
+/// Whether an `<img>`'s HTML attributes disqualify it from being selected as the LCP hero.
+fn skip_hero_image_props(props: &SortedMap<String, String>) -> bool {
+    props
+        .get("loading")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("lazy"))
+        || props
+            .get("fetchpriority")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("low"))
+        || props
+            .get("role")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("complementary"))
+        || props.contains_key("data-exact-defer")
+        || props.contains_key("data-exact-unloaded")
+}
+
 #[derive(Default)]
 pub(super) struct Before {
     pub routes: SortedMap<ViewId, Route>,
@@ -77,6 +101,7 @@ impl Before {
                 *root,
                 false,
                 false,
+                false,
                 exact_kernel::Visibility::Visible,
                 false,
                 &mut Vec::new(),
@@ -104,6 +129,7 @@ impl Before {
         id: ViewId,
         hidden: bool,
         covered: bool,
+        secondary: bool,
         mut visibility: exact_kernel::Visibility,
         unwritten: bool,
         path: &mut Vec<ViewId>,
@@ -132,12 +158,23 @@ impl Before {
             || node.style.display == exact_kernel::Display::None
             || node.props.get(PropId::Popover).is_some()
             || tag == "dialog";
+        let defer = node.props.str(PropId::Defer);
+        // Secondary or deferred containers never supply the LCP hero candidate.
+        let secondary = secondary
+            || tag == "aside"
+            || node
+                .props
+                .str(PropId::AccessibilityRole)
+                .is_some_and(|r| r.trim().eq_ignore_ascii_case("complementary"))
+            || defer.is_some()
+            || has_secondary_dataset(&node);
         // Unlike `inert`, CSS `visibility` is inherited, and a descendant may
         // set it back to `visible`.
         if node.style.mask.has(exact_kernel::StyleId::Visibility) {
             visibility = node.style.visibility;
         }
         if !covered
+            && !secondary
             && visibility == exact_kernel::Visibility::Visible
             && !self.hero_seen
             && tag == "img"
@@ -145,30 +182,32 @@ impl Before {
             // A symbol is an icon, no hero, though one drawn from its file has
             // that file for its source.
             let props = props_of(&node);
-            if let Some(source) = props.get("src").filter(|source| {
-                !source.is_empty()
-                    && !source.starts_with("data:")
-                    && !props.contains_key("data-symbol-source")
-            }) {
-                // A first image in a repeated row is lazy; no later image replaces it.
-                self.hero_seen = true;
-                if !lazy(id) {
-                    let src = match assets {
-                        Some(assets) => {
-                            super::rewrite_media_asset(assets, "img", "src", source).into_owned()
-                        }
-                        None => source.to_owned(),
-                    };
-                    let hero = HeroImage {
-                        src,
-                        crossorigin: props.get("crossorigin").cloned(),
-                        priority_at: None,
-                    };
-                    self.hero = Some((id, hero));
+            if !skip_hero_image_props(&props) {
+                if let Some(source) = props.get("src").filter(|source| {
+                    !source.is_empty()
+                        && !source.starts_with("data:")
+                        && !props.contains_key("data-symbol-source")
+                }) {
+                    // A first image in a repeated row is lazy; no later image replaces it.
+                    self.hero_seen = true;
+                    if !lazy(id) {
+                        let src = match assets {
+                            Some(assets) => {
+                                super::rewrite_media_asset(assets, "img", "src", source)
+                                    .into_owned()
+                            }
+                            None => source.to_owned(),
+                        };
+                        let hero = HeroImage {
+                            src,
+                            crossorigin: props.get("crossorigin").cloned(),
+                            priority_at: None,
+                        };
+                        self.hero = Some((id, hero));
+                    }
                 }
             }
         }
-        let defer = node.props.str(PropId::Defer);
         if !unwritten && defer == Some("shown") {
             if let Some(site) = src
                 .site(id)
@@ -183,7 +222,17 @@ impl Before {
         path.push(id);
         for child in children.iter().copied() {
             self.scan(
-                src, handlers, lazy, assets, child, hidden, covered, visibility, unwritten, path,
+                src,
+                handlers,
+                lazy,
+                assets,
+                child,
+                hidden,
+                covered,
+                secondary,
+                visibility,
+                unwritten,
+                path,
                 live,
             );
         }
@@ -390,4 +439,183 @@ pub fn tab_routes(
         }
     }
     (selected_route, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{skip_hero_image_props, Before, Source};
+    use exact_kernel::{
+        NodeFacts, NodeType, PropId, PropList, PropValue, SortedMap, StyleProps, ViewId,
+    };
+    use std::borrow::Cow;
+
+    struct TestNode {
+        id: ViewId,
+        node_type: NodeType,
+        props: PropList,
+        style: StyleProps,
+        children: Vec<ViewId>,
+        is_root: bool,
+    }
+
+    struct TestTree(Vec<TestNode>);
+
+    impl TestTree {
+        fn container(id: ViewId, children: Vec<ViewId>, is_root: bool) -> TestNode {
+            TestNode {
+                id,
+                node_type: NodeType::View,
+                props: PropList::default(),
+                style: StyleProps::default(),
+                children,
+                is_root,
+            }
+        }
+
+        fn image(id: ViewId, src: &str) -> TestNode {
+            let mut props = PropList::default();
+            props.set(PropId::ImageSource, PropValue::from(src));
+            TestNode {
+                id,
+                node_type: NodeType::Image,
+                props,
+                style: StyleProps::default(),
+                children: Vec::new(),
+                is_root: false,
+            }
+        }
+    }
+
+    impl Source for TestTree {
+        fn facts(&self, id: ViewId) -> Option<NodeFacts<'_>> {
+            self.0.iter().find(|n| n.id == id).map(|n| NodeFacts {
+                id: n.id,
+                node_type: n.node_type,
+                style: &n.style,
+                props: &n.props,
+                has_looks: false,
+                is_root: n.is_root,
+                inline_run: false,
+                symbol_color: false,
+            })
+        }
+
+        fn children(&self, id: ViewId) -> Cow<'_, [ViewId]> {
+            self.0
+                .iter()
+                .find(|n| n.id == id)
+                .map_or(Cow::Borrowed(&[]), |n| Cow::Borrowed(&n.children))
+        }
+
+        fn resolve(&self, _from: ViewId, _id: &str) -> Option<ViewId> {
+            None
+        }
+
+        fn resolve_among(
+            &self,
+            _from: ViewId,
+            _id: &str,
+            _keep: &dyn Fn(ViewId) -> bool,
+        ) -> Option<ViewId> {
+            None
+        }
+
+        fn site(&self, _id: ViewId) -> Option<exact_plan::NodesId> {
+            None
+        }
+    }
+
+    #[test]
+    fn scan_skips_secondary_and_deferred_containers_and_selects_main_hero() {
+        let mut aside = TestTree::container(2, vec![3], false);
+        aside
+            .props
+            .set(PropId::SemanticTag, PropValue::from("aside"));
+
+        let mut comp = TestTree::container(4, vec![5], false);
+        comp.props
+            .set(PropId::AccessibilityRole, PropValue::from("complementary"));
+
+        let mut deferred = TestTree::container(6, vec![7], false);
+        deferred.props.set(PropId::Defer, PropValue::from("shown"));
+
+        let mut data_defer = TestTree::container(8, vec![9], false);
+        data_defer.props.set(
+            PropId::Dataset,
+            PropValue::from("{\"exact-defer\":\"idle\"}"),
+        );
+
+        let mut data_unloaded = TestTree::container(10, vec![11], false);
+        data_unloaded.props.set(
+            PropId::Dataset,
+            PropValue::from("{\"exact-unloaded\":\"1\"}"),
+        );
+
+        let main = TestTree::container(12, vec![13], false);
+        let root = TestTree::container(1, vec![2, 4, 6, 8, 10, 12], true);
+
+        let tree = TestTree(vec![
+            root,
+            aside,
+            TestTree::image(3, "/aside.jpg"),
+            comp,
+            TestTree::image(5, "/complementary.jpg"),
+            deferred,
+            TestTree::image(7, "/deferred.jpg"),
+            data_defer,
+            TestTree::image(9, "/data-defer.jpg"),
+            data_unloaded,
+            TestTree::image(11, "/data-unloaded.jpg"),
+            main,
+            TestTree::image(13, "/hero.jpg"),
+        ]);
+
+        let handlers = SortedMap::new();
+        let before = Before::new(&tree, &[1], &handlers, &|_| false, None);
+        let (hero_id, hero) = before.hero.expect("primary hero should be selected");
+        assert_eq!(hero_id, 13);
+        assert_eq!(hero.src, "/hero.jpg");
+    }
+
+    #[test]
+    fn scan_selects_no_hero_when_only_secondary_images_exist() {
+        let mut aside = TestTree::container(2, vec![3], false);
+        aside
+            .props
+            .set(PropId::SemanticTag, PropValue::from("aside"));
+        let root = TestTree::container(1, vec![2], true);
+        let tree = TestTree(vec![root, aside, TestTree::image(3, "/aside.jpg")]);
+        let handlers = SortedMap::new();
+        let before = Before::new(&tree, &[1], &handlers, &|_| false, None);
+        assert!(before.hero.is_none());
+    }
+
+    #[test]
+    fn skip_hero_image_props_filters_lazy_low_priority_and_deferred_attrs() {
+        let mut plain = SortedMap::new();
+        plain.insert("src".into(), "/hero.jpg".into());
+        assert!(!skip_hero_image_props(&plain));
+
+        let mut eager_high = plain.clone();
+        eager_high.insert("loading".into(), "eager".into());
+        eager_high.insert("fetchpriority".into(), "high".into());
+        assert!(!skip_hero_image_props(&eager_high));
+
+        for (k, v) in [
+            ("loading", "lazy"),
+            ("loading", "LAZY"),
+            ("fetchpriority", "low"),
+            ("fetchpriority", "LOW"),
+            ("role", "complementary"),
+            ("data-exact-defer", "open"),
+            ("data-exact-unloaded", "1"),
+        ] {
+            let mut props = plain.clone();
+            props.insert(k.into(), v.into());
+            assert!(
+                skip_hero_image_props(&props),
+                "expected ({k}={v}) to be skipped as hero"
+            );
+        }
+    }
 }
