@@ -58,4 +58,15 @@ for (const engine of ['chromium', 'webkit']) {
     });
     expect(rows).toEqual(['background-color', 'color']);
   }, 60000);
+
+  test(`${engine}: clearing the last inline style property removes the empty style attribute`, async () => {
+    const attr = await evaluate(engine, async () => {
+      const rt = await import('/web-js/rt.js');
+      const e = document.createElement('section');
+      rt.css(e, 'color', '', 'rgb(1, 2, 3)', false);
+      rt.css(e, 'color', '', null, false);
+      return e.getAttribute('style');
+    });
+    expect(attr).toBeNull();
+  }, 60000);
 }

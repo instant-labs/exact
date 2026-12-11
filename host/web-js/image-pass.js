@@ -214,6 +214,7 @@ export function template(e, v, literal) {
       const dyn = rt.dynRuleFor?.(e);
       if (dyn) for (const p of TEMPLATE) if (dyn.getPropertyValue(p)) { rt.releaseDynClass?.(e, p); break; }
       for (const p of TEMPLATE) e.style.removeProperty(p);
+      rt.pruneStyle?.(e);
       e.removeAttribute("data-exact-tinted");
       if (e.$cors) e.removeAttribute("crossorigin");
       e.$template = e.$cors = false;

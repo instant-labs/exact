@@ -160,7 +160,7 @@ export function st(p, id, html, cacheable) {
  * spinner's: its class follows the live parent. */
 export function cv(e) {
   if (DOCUMENTS && Adopt) {
-    e.style.removeProperty('justify-self');
+    e.style.removeProperty('justify-self'); pruneStyle(e);
     const s = at(e);
     if (s?.dataset?.surface !== undefined) {
       e.$n = s.nextSibling;
@@ -296,7 +296,7 @@ function adopt(p, tag, cls, attrs, ns) {
   e.$paintHasF = false;
   e.$paintClean = false;
   // Inline rows stay, except spinner alignment: its class follows the live parent.
-  if (attrs?.['data-exact-progress'] !== undefined) e.style.removeProperty('justify-self');
+  if (attrs?.['data-exact-progress'] !== undefined) { e.style.removeProperty('justify-self'); pruneStyle(e); }
   // A renderer's view id goes. A link's `data-view` is among its `attrs`, which give it its value below.
   if (attrs?.['data-view'] === undefined) e.removeAttribute('data-view');
   // With the paint piece, this commit's flush decides the served `isolation` (paint.js `paintFlush`).
@@ -307,7 +307,7 @@ function adopt(p, tag, cls, attrs, ns) {
     !e.hasAttribute('data-exact-policy') &&
     ownStyle(e, 'isolation')
   ) {
-    if (e.style.isolation) e.style.removeProperty('isolation');
+    if (e.style.isolation) { e.style.removeProperty('isolation'); pruneStyle(e); }
     else releaseDynClass(e, 'isolation');
   }
   const cn = className(cls);
@@ -1277,6 +1277,8 @@ function shows(e, prop, t) {
     (now === 'unset' && (/^inherit$/i.test(t) || (prop === 'color' && /^currentcolor$/i.test(t))))
   );
 }
+// Read `hasAttribute` before removing an empty `style` so Blink flushes its lazy dirty-style flag first.
+export function pruneStyle(e) { if (e.style.length === 0 && e.hasAttribute('style')) e.removeAttribute('style'); }
 export const GPU_PLACEMENT = true; // The build clears this for apps without a GPU module.
 export function css(e, prop, unit, v, rendered) {
   // The value this binding last wrote: the same again writes nothing (a write restyles and repaints the node, for every
@@ -1326,8 +1328,8 @@ export function css(e, prop, unit, v, rendered) {
       const ps = s.getPropertyValue('animation-play-state');
       s.cssText = '';
       if (ps) e.style.setProperty(prop, ps);
-      else e.style.removeProperty(prop);
-    } else e.style.removeProperty(prop);
+      else { e.style.removeProperty(prop); pruneStyle(e); }
+    } else { e.style.removeProperty(prop); pruneStyle(e); }
   } else {
     // A value not yet seen is probed on the detached style `normal` keeps, so the live node gets only the final
     // write (LLP 1071.001 A8). Every property takes `unset`: one that reads back empty is a property this browser
@@ -1358,7 +1360,7 @@ function moved(e, prop) {
       if (held < SETTLED) return void (m.timer = setTimeout(settle, SETTLED - held));
       m.timer = 0;
       m.props.clear();
-      e.style.removeProperty('will-change');
+      e.style.removeProperty('will-change'); pruneStyle(e);
     };
     m.timer = setTimeout(settle, SETTLED);
   }
