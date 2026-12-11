@@ -14,6 +14,7 @@
 //   surface's published record, decoded against each reader's shape.
 import { data, Resources, commit, R, Refusal, Kept, say, Sounds } from "./rt.js";
 import * as rt from "./rt.js";
+import { refreshOnResume } from "./resources.js";
 import { environment, screenOrientation, keyboardInset, onKeyboard, displayMode, rootFullscreen, preferences, UPDATES, updateCode, anyInputCode, onPreferences, pageReporter, fold, foldEnv, onFold, preferFold, preferDisplayMode, preferAnyInput, drawnBox, launchPlatform, reportTime, reportPlace } from "./navigation.js";
 
 const asShown = (shown, f) => rt.Origin ? rt.Origin.asShown(shown, f) : f();
@@ -228,7 +229,21 @@ export function watchPage(freezes = false) {
     else Sounds.frozen = previous.frozen;
   };
   facts.onChange(pageChanged);
+  watchResume();
   shareReporter();
+}
+
+let resumeWatching = false;
+/** Subscribe once to browser resume edges to refresh resources with declarative `resume` freshness policies. */
+export function watchResume() {
+  if (resumeWatching) return;
+  const facts = reporter();
+  if (!facts?.onResume) return;
+  resumeWatching = true;
+  facts.onResume(reason => {
+    if (rt.deferForReplacement(() => refreshOnResume(reason))) return;
+    refreshOnResume(reason);
+  });
 }
 
 // `exactTime` (runner/src/time.rs) is answered by the entry (build.mjs), the reader's device on a page and the

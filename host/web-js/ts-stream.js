@@ -378,9 +378,27 @@ export function open({ input, init, redirect, protocols, origin }, conv, grantSe
     // An injected end overtakes frames waiting on an unfinished mapper.
     return controller.dropped ? end() : inOrder(end);
   };
+  const scheduleBfcacheReconnect = () => {
+    const owner = controller.owner;
+    if (!controller.resource || !owner || owner.gone || typeof globalThis.addEventListener !== 'function') return;
+    if (owner._bfcacheReconnect) globalThis.removeEventListener('pageshow', owner._bfcacheReconnect);
+    const onPageShow = e => {
+      if (!e?.persisted) return;
+      globalThis.removeEventListener('pageshow', onPageShow);
+      if (owner._bfcacheReconnect === onPageShow) owner._bfcacheReconnect = null;
+      if (owner.gone) return;
+      rt.recommit?.(() => rt.R?.(owner), 'bfcache websocket reconnect');
+    };
+    owner._bfcacheReconnect = onPageShow;
+    globalThis.addEventListener('pageshow', onPageShow);
+  };
   let endDone = false, endResult;
   const finishEnd = o => {
-    if (!endDone) { endDone = true; endResult = mapEnd(o); }
+    if (!endDone) {
+      endDone = true;
+      if (o?.bfcache) scheduleBfcacheReconnect();
+      endResult = mapEnd(o);
+    }
     return endResult;
   };
   const outerFinish = controller.finishFixture;

@@ -27,7 +27,7 @@ import {
   moveDialogExitLast,
   popoverSource,
 } from './navigation.js';
-import { Owner, onEnd, onMount, Origin, Media, inflight, Sounds, Flushing, Publishing, FocusQueue, Mut, commit, Writes, Finishes, deferForReplacement, DEVELOPMENT_STORE, Poisoned, Reporting, say, withTraversal, Dispatch } from './rt.js';
+import { Owner, onEnd, onMount, Origin, Media, inflight, Sounds, Flushing, Publishing, FocusQueue, Mut, commit, Writes, Finishes, deferForReplacement, DEVELOPMENT_STORE, Poisoned, Reporting, say, withTraversal, Dispatch, withInputAt } from './rt.js';
 import { clock, advanceBeforeInput, advancing, FIRE_LIMIT, useAdvanceFocus } from './clock.js';
 import { PAINT } from './timer-observations.js';
 import { Mutations } from './resources.js';
@@ -209,8 +209,10 @@ export function on(e, kind, f, bind, recordPrefix) {
       try {
         if (replayed && event?.$stopped ||
             (alive || replayed || recheck) && !liveBinding(e, own)) return;
+        const inputAt = !isObserved && typeof event?.timeStamp === 'number' ? event.timeStamp : null;
         const invoke = () => withEvent(key, propagation, () => timed(event, () => Origin.as(cause, () => run(...a))));
-        return traversal ? withTraversal(traversal, invoke) : invoke();
+        const traced = inputAt != null ? () => withInputAt(inputAt, invoke) : invoke;
+        return traversal ? withTraversal(traversal, traced) : traced();
       } finally {
         if (replayed && traversal?.held) traversal.ran?.();
       }

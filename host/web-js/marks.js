@@ -7,6 +7,7 @@
 // during startup reports no further startup marks.
 // Events go to each launch module's web service, which receives earlier events first.
 import { inflight, Resources, clock, After, Hosts, Routes, pageHistory, routeAt, busy, Adopted } from './rt.js';
+import { onInputToEffect } from './commit-phase.js';
 import { Counting } from './held.js';
 
 const STARTUP_TIMER_WINDOW_MS = 1000, TTI_TIMEOUT_MS = 30000;
@@ -127,6 +128,10 @@ export function install(modules) {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { background(); if (!outcome && !document.prerendering) { hidden = true; finish('interrupted'); } } });
   addEventListener('pagehide', background);
   for (const t of ['pointerup', 'keydown']) addEventListener(t, e => { lastInput = e.timeStamp; }, { capture: true, passive: true });
+  onInputToEffect((duration, inputAt) => {
+    marks.lastInputToEffect = duration;
+    record('input_to_effect', { duration, inputAt });
+  });
   setTimeout(() => finish('timeout'), TTI_TIMEOUT_MS);
   // Errors and Contract's observe commands. The commands' arguments end in a
   // record's key/value pairs.
