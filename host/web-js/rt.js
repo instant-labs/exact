@@ -12,6 +12,7 @@ export { canvasColor } from './said.js';
 export { syncThemeColor } from './theme-color.js';
 import { rt as Link, createAlerts } from './rt-link.js';
 import { revealRow } from './served-keys.js';
+const DOCUMENTS = true, STORE_WRITES = true, LISTS = true, SCROLL_COMMANDS = true, FULLSCREEN_COMMAND = true;
 import { resolveShortcuts, formatShortcut as x_formatShortcut } from './navigation.js';
 export { resolveShortcuts, x_formatShortcut };
 /** Resolve `aria-keyshortcuts` for the DOM; during server render, stash portable `Mod` chords on
@@ -1246,8 +1247,6 @@ export function namedActions(table) {
   let i = 0;
   return (fn, types, skip, labels) => act(fn, types, skip, labels, names[i++]);
 }
-const STORE_WRITES = true;
-const LISTS = true, SCROLL_COMMANDS = true, FULLSCREEN_COMMAND = true;
 /** The host commands, by name; a loaded piece adds its own (list.js `scrollIntoView`). */
 export const Hosts = {
   ...(FULLSCREEN_COMMAND && {
@@ -1332,6 +1331,7 @@ export function tick() {
 // The runtime's objects for lazy chunks (rt-link.js).
 Object.assign(Link, {
   ...(globalThis.__exactRender && { renderHttp }),
+  ...(DOCUMENTS && { dynRuleFor, ownStyle, releaseDynClass }),
   clock,
   commit,
   journal,
@@ -1339,9 +1339,6 @@ Object.assign(Link, {
   poisoned: () => Poisoned,
   untracked,
   LetGo,
-  dynRuleFor,
-  ownStyle,
-  releaseDynClass,
   pruneStyle,
 });
 const wireTimers = () => {

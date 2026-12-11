@@ -393,13 +393,13 @@ const rustLinked = rust && (!production || asks || canvas2d);
 const hasStoreWrites = !production || ts || rustLinked || !!otherWriter;
 const hasToolProvenance = !production || !!otherWriter || plan.includes('./calls.js') || plan.includes('./modules.js');
 const hasProvenance = hasToolProvenance || ts || rustLinked || plan.includes('./fetches.js');
-flagFalse('rt.js', [['LISTS', hasLists], ['SCROLL_COMMANDS', hasScrollCommands], ['FULLSCREEN_COMMAND', hasFullscreen], ['STORE_WRITES', hasStoreWrites]]);
+flagFalse('rt.js', [['DOCUMENTS', documents], ['LISTS', hasLists], ['SCROLL_COMMANDS', hasScrollCommands], ['FULLSCREEN_COMMAND', hasFullscreen], ['STORE_WRITES', hasStoreWrites]]);
 flagFalse('resources.js', [['STORE_WRITES', hasStoreWrites]]);
 flagFalse('clock.js', [['PROVENANCE', hasProvenance], ['TOOL_PROVENANCE', hasToolProvenance]]);
 if (themeColorInert({ otherWriter, plan, planCss: readFileSync(resolve(gen, 'app.css'), 'utf8'), planPath, production, stagedBake, manifest, webThemeColors, webHead })) { vgen.write('theme-color.js', NOOP_THEME_COLOR); flagFalse('said.js', [['THEME_COLOR', false]]); flagFalse('document.js', [['THEME_COLOR', false]]); if (!languages && plan.includes('syncThemeColor();')) writeFileSync(resolve(gen, 'app.js'), plan.replace('syncThemeColor();', '')); }
 // The arms sheet's host stamp (lower.js, LLP 1071.001 part B): a digest of the runtime array above as copied (the mode
 // and inspect transforms included), lower.js's own unstamped source among it; not the files copied after this.
-{ const lower = hostSrc(resolve(here, 'lower.js')); vgen.write('lower.js', withRuntimeStamp(lower, runtime.map(f => ({ path: f, text: f === 'lower.js' ? lower : vgen.read(f) })))); }
+{ const lower = hostSrc(resolve(here, 'lower.js')); vgen.write('lower.js', withRuntimeStamp(lower, runtime.map(f => ({ path: f, text: f === 'lower.js' ? lower : vgen.read(f) })))); flagFalse('lower.js', [['DOCUMENTS', documents]]); }
 vgen.stageCopy(resolve(here, 'canvas2d.js'), 'canvas2d.js');
 // An image's pictures in the browser's floating window, loaded on first use (commands.js, LLP 1042 §9).
 vgen.stageCopy(resolve(here, 'picture-in-picture.js'), 'picture-in-picture.js');

@@ -1145,6 +1145,7 @@ export const cssText = (prop, unit, v) => {
 };
 let DynSheetEl = null, DynRules = null;
 export function dynRuleFor(e) {
+  if (!DOCUMENTS) return null;
   const cls = e?.getAttribute?.('class');
   if (!cls || !cls.includes('xd')) return null;
   const match = /(?:^|\s)(xd\d+)(?=\s|$)/.exec(cls);
@@ -1171,9 +1172,10 @@ function hasProp(style, prop) {
 }
 export function ownStyle(e, prop) {
   if (!e?.style) return '';
-  return e.style.getPropertyValue(prop) || dynRuleFor(e)?.getPropertyValue(prop) || '';
+  return e.style.getPropertyValue(prop) || (DOCUMENTS ? dynRuleFor(e)?.getPropertyValue(prop) || '' : '');
 }
 export function releaseDynClass(e, skipProp) {
+  if (!DOCUMENTS) return;
   const cls = e?.getAttribute?.('class');
   if (!cls || !cls.includes('xd')) return;
   const rule = dynRuleFor(e);
@@ -1192,6 +1194,7 @@ export function releaseDynClass(e, skipProp) {
   else e.removeAttribute('class');
 }
 function shows(e, prop, t) {
+  if (!DOCUMENTS) return false;
   if (prop.startsWith('--')) {
     const dyn = dynRuleFor(e);
     const onEl = hasProp(e.style, prop);
@@ -1235,8 +1238,8 @@ export function css(e, prop, unit, v, rendered) {
   // restyles and repaints the node). (`transparent` is the color the renderer writes as rgba(0, 0, 0, 0).)
   const valid = t == null || prop.startsWith('--') || t === 'unset' || normal(prop, t);
   if (!valid) invalidStyle(e, prop, v);
-  if (rendered && shows(e, prop, t)) return;
-  if (t == null) {
+  if (DOCUMENTS && rendered && shows(e, prop, t)) return;
+  if (DOCUMENTS && t == null) {
     const dyn = dynRuleFor(e);
     if (dyn) {
       const prefix = prop + '-';

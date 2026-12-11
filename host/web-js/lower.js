@@ -5,6 +5,7 @@
 // `<style id="exact-arms">` at three ids and a class: over every static class, under every `!important` rule.
 // That DOM work is once a site an arm, never an instance; after it the node's write is its class alone, cached.
 import { adopting, css, cssText, dynRuleFor, effect, normal, invalidStyle, GPU_PLACEMENT, pruneStyle } from "./rt.js";
+const DOCUMENTS = true;
 
 const ARMS_SHEET = Symbol.for("exact.arms");
 let Arms = null;
@@ -84,7 +85,7 @@ export function Pc(e, key, statics, name, values, props, recipe) {
     rule(`${name}-${k}`, recipe, values[k], e);
     const placement = GPU_PLACEMENT && e.exactPlaced && props.includes("position") ? globalThis.exact?.gpu : null;
     placement?.beforeStyle(e);
-    if (rendered) {
+    if (DOCUMENTS && rendered) {
       const dyn = dynRuleFor(e);
       if (dyn) {
         const dropped = new Set(props);
