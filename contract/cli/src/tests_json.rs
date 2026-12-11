@@ -18,7 +18,8 @@ fn q(s: &str, out: &mut String) {
     out.push('"');
 }
 
-/// One test as JSON: `{"name":…,"steps":[{"op":…}]}`.
+/// One test as JSON: `{"name":…,"line":n,"steps":[{"op":…}]}`, `line` its
+/// `test` word's.
 pub fn test_json(t: &TestDecl) -> String {
     let mut s = String::new();
     write_test_json(t, &mut s);
@@ -28,6 +29,7 @@ pub fn test_json(t: &TestDecl) -> String {
 fn write_test_json(t: &TestDecl, s: &mut String) {
     s.push_str("{\"name\":");
     q(&t.name, s);
+    s.push_str(&format!(",\"line\":{}", t.span.line));
     if !t.hosts.is_empty() {
         s.push_str(",\"hosts\":[");
         for (i, h) in t.hosts.iter().enumerate() {
@@ -43,7 +45,7 @@ fn write_test_json(t: &TestDecl, s: &mut String) {
     s.push('}');
 }
 
-/// The tests as JSON for the driver: `[{"name":…,"steps":[{"op":…}]}]`,
+/// The tests as JSON for the driver: `[{"name":…,"line":n,"steps":[{"op":…}]}]`,
 /// written by hand — no serde anywhere in the runtime (LLP 1012).
 pub fn tests_json(tests: &[TestDecl]) -> String {
     let mut s = String::from("[");
@@ -1395,4 +1397,16 @@ fn keyboard_height_and_await_keyboard_steps_parse_and_refuse_wall_wait_in_perf()
             "{bad}"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_test_carries_the_line_of_its_test_word() {
+    let parsed =
+        crate::tests("size 1280x800\n\ntest \"a\"\n  tap \"x\"\n\ntest \"b\"\n  tap \"y\"\n").unwrap();
+    let json: serde_json::Value = serde_json::from_str(&crate::tests_json(&parsed)).unwrap();
+    assert_eq!(json[0]["line"], 3);
+    assert_eq!(json[1]["line"], 6);
+    // The inherited launch line keeps the file's line, not the test's.
+    assert_eq!(json[0]["steps"][0]["line"], 1);
 }
