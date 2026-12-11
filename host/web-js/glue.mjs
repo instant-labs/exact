@@ -77,6 +77,17 @@ export const SHEET_MARK = sheetMark();
 export const startPreloads = ({ storage, native, pageModule, named = f => f }) => !storage ? ''
   : sheetMark(named('./style.css')) + [native, pageModule && './modules/index.js'].filter(Boolean).map(f => `<link rel="modulepreload" href="${f}">\n`).join('');
 
+/** The behaviours that `flag`'s `text` says the plan cannot use (input.flag, navigation.flag; LLP 1047.002 D2.1, D4.2),
+ * which the page leaves out. `otherWriter` names code other than the plan that writes inside #exact-root (a page module's
+ * hatches, a launch service, a native module's view). It may write any element, so the page keeps every behaviour;
+ * `planDrawsNavigation` is app.json's `host.web.pageModuleDrawsNavigation: false`, an app's word that its page module
+ * draws no route, stack or sheet, which navigation's behaviours alone act on, so one the plan cannot reach is left out
+ * then, and every input behaviour is still kept. */
+export function leftOut(flag, text, otherWriter, planDrawsNavigation = false) {
+  if (otherWriter && !(flag === 'navigation.flag' && planDrawsNavigation)) return [];
+  return text.split('\n').filter(Boolean);
+}
+
 /** `code`, the source of `file`, with each constant in `names` that it declares true written false, so the bundler
  * drops what the constant gates; one it no longer declares fails the build by name. */
 export function writeFalse(code, file, names) {

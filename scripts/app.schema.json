@@ -1248,6 +1248,10 @@
               "additionalProperties": false,
               "properties": {"color_scheme_dark": {"$ref": "#/$defs/darkLaunchImage"}, "src": {"type": "string", "pattern": "\\.png$", "description": "The PNG, relative to the app's directory."}, "width": {"type": "number", "minimum": 1, "description": "Its width on the launch splash, in CSS px; its height follows its aspect."}}
             },
+            "pageModuleDrawsNavigation": {
+              "description": "false says the app's page module (modules/web) draws no route, navigation stack or sheet inside #exact-root, so the JS web build leaves out each navigation behaviour the plan cannot reach, as it does for an app with no page module. Defaults to true: a page module may write any element, and the page keeps every behaviour. Input behaviours are kept either way.",
+              "type": "boolean"
+            },
             "head": {
               "description": "Tags the web build writes into the <head> of every document: the shell, each pre-rendered page and the 404 page. Each entry is one tag, {\"script\": {...}}, {\"link\": {...}} or {\"meta\": {...}}, whose value is its attributes (a string, or true for a bare one such as async); a script's `text` is its content. For what a site says once to the browser (an analytics script, a preconnect, site-wide JSON-LD); a page's own title and metas are the Contract `head` element's. The same on every page and web only.",
               "type": "array",
