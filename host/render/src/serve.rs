@@ -101,9 +101,8 @@ impl Serve {
 
 /// A bound server, not yet serving.
 pub struct Server {
-    listener: TcpListener,
+    pool: Pool,
     shared: Shared,
-    stop: Arc<AtomicBool>,
 }
 
 /// Drains a running server (D10): it stops accepting, answers what it has
@@ -228,9 +227,72 @@ impl Server {
         grants: &str,
         rendered: &str,
     ) -> std::io::Result<Server> {
+        let shared = Shared::load(serve, plan, grants, rendered)?;
+        let serve = &shared.serve;
+        let pool = Pool::bind(serve.port, serve.renders, serve.queue, serve.deadline)?;
+        Ok(Server { pool, shared })
+    }
+
+    /// Where it listens.
+    pub fn addr(&self) -> SocketAddr {
+        self.pool.addr()
+    }
+
+    /// What drains it.
+    pub fn stopper(&self) -> Stopper {
+        self.pool.stopper()
+    }
+
+    /// Serve until drained ([`Stopper`]). `data` makes each render's source.
+    pub fn run<D: DataSource + 'static>(self, data: fn() -> D) -> std::io::Result<()> {
+        self.pool.run(Arc::new(OneBake {
+            shared: self.shared,
+            data,
+        }))
+    }
+}
+
+/// What a server's workers do with the connections its [`Pool`] takes.
+trait Work: Send + Sync + 'static {
+    /// Answer one request on a connection: the stream, and whether it stays
+    /// open for the client's next request ([`crate::stream::idle`]).
+    fn handle(&self, stream: TcpStream) -> (TcpStream, bool);
+
+    /// A worker is free and no connection waits: what it does ahead of its
+    /// next request.
+    fn idle(&self);
+}
+
+/// [`Server`]'s work: every request is its one bake's.
+struct OneBake<D> {
+    shared: Shared,
+    data: fn() -> D,
+}
+
+impl<D: DataSource + 'static> Work for OneBake<D> {
+    fn handle(&self, stream: TcpStream) -> (TcpStream, bool) {
+        handle(stream, &self.shared, &self.data)
+    }
+
+    /// Its next render's realm, made while nothing waits.
+    fn idle(&self) {
+        crate::make_realm(self.data, &self.shared.plan);
+    }
+}
+
+impl Shared {
+    /// What a server over `serve.dist` holds for every request, with `plan`
+    /// (the one the dist's wasm carries), `grants` (the app's, for the
+    /// pages' CSP) and `rendered`, how a refused node table's error names
+    /// `plan` ([`Server::bind_named`]).
+    fn load(
+        serve: Serve,
+        plan: Plan,
+        grants: &str,
+        rendered: &str,
+    ) -> std::io::Result<Shared> {
         let shell = shell_of(&serve.dist)?;
         let delivery = crate::delivery::beside(&serve.dist.join("app.plan"))?;
-        let listener = TcpListener::bind(("127.0.0.1", serve.port))?;
         let csp_policy = csp::resolve(grants, &serve.dist, &shell, serve.origin.as_deref())
             .map_err(std::io::Error::other)?;
         let csp = csp_policy.header_lines();
@@ -287,47 +349,67 @@ impl Server {
             .map(|to| format!("/{to}"))
             .collect();
         let auth_callback = crate::files::auth_callback(&serve.dist);
-        Ok(Server {
-            listener,
+        Ok(Shared {
+            serve,
+            plan: plan.into(),
+            delivery,
+            shell,
+            csp,
+            csp_policy,
+            page_headers,
+            reads,
+            pages: Mutex::new(VecDeque::new()),
+            checkpoints: Checkpoints::default(),
+            best: Arc::default(),
+            variants,
+            generations,
+            hints,
+            content,
+            auth_callback,
+            js,
+            tables,
+            composed,
+            early,
+        })
+    }
+}
+
+/// A bound listener, its workers and its queue: [`Server`] and
+/// [`MultiServer`] take, answer and drain their connections alike.
+struct Pool {
+    listener: TcpListener,
+    stop: Arc<AtomicBool>,
+    /// Renders at once.
+    renders: usize,
+    /// Requests that may wait for a render before the server answers 503.
+    queue: usize,
+    /// Each render's deadline, which bounds a drain.
+    deadline: Duration,
+}
+
+impl Pool {
+    /// Bind `127.0.0.1:<port>`; 0 picks one.
+    fn bind(port: u16, renders: usize, queue: usize, deadline: Duration) -> std::io::Result<Pool> {
+        Ok(Pool {
+            listener: TcpListener::bind(("127.0.0.1", port))?,
             stop: Arc::new(AtomicBool::new(false)),
-            shared: Shared {
-                serve,
-                plan: plan.into(),
-                delivery,
-                shell,
-                csp,
-                csp_policy,
-                page_headers,
-                reads,
-                pages: Mutex::new(VecDeque::new()),
-                checkpoints: Checkpoints::default(),
-                best: Arc::default(),
-                variants,
-                generations,
-                hints,
-                content,
-                auth_callback,
-                js,
-                tables,
-                composed,
-                early,
-            },
+            renders,
+            queue,
+            deadline,
         })
     }
 
-    /// Where it listens.
-    pub fn addr(&self) -> SocketAddr {
+    fn addr(&self) -> SocketAddr {
         self.listener.local_addr().expect("a bound listener")
     }
 
-    /// What drains it.
-    pub fn stopper(&self) -> Stopper {
+    fn stopper(&self) -> Stopper {
         Stopper(self.stop.clone(), self.addr())
     }
 
-    /// Serve until drained ([`Stopper`]). `data` makes each render's source.
-    pub fn run<D: DataSource + 'static>(self, data: fn() -> D) -> std::io::Result<()> {
-        let shared = Arc::new(self.shared);
+    /// Serve until drained ([`Stopper`]): each worker answers its
+    /// connections as `work` does.
+    fn run(self, work: Arc<impl Work>) -> std::io::Result<()> {
         // The connections waiting, and how many workers are free to take one.
         let waiting = Arc::new((
             Mutex::new((VecDeque::<TcpStream>::new(), 0usize)),
@@ -337,8 +419,8 @@ impl Server {
         // every connection, and no worker or accept loop does (crate::linger).
         let closing = crate::linger::Linger::start()?;
         let http_cache = exact_executor::SharedHttpCache::new();
-        for _ in 0..shared.serve.renders.max(1) {
-            let (shared, waiting, stop) = (shared.clone(), waiting.clone(), self.stop.clone());
+        for _ in 0..self.renders.max(1) {
+            let (work, waiting, stop) = (work.clone(), waiting.clone(), self.stop.clone());
             let closer = closing.closer();
             let http_cache = http_cache.clone();
             std::thread::spawn(move || {
@@ -346,7 +428,7 @@ impl Server {
                 let (state, ready) = &*waiting;
                 let mut answered = None;
                 // Its first render's realm, before any request.
-                crate::make_realm(data, &shared.plan);
+                work.idle();
                 loop {
                     // Free for the next request, and the last one's
                     // connection handed off to close, under one lock: a
@@ -378,7 +460,7 @@ impl Server {
                             state = ready.wait(state).unwrap();
                         }
                     };
-                    let (mut stream, mut keep) = handle(stream, &shared, data);
+                    let (mut stream, mut keep) = work.handle(stream);
                     // A kept connection's next request: on this worker when
                     // no other connection waits, else behind the ones that
                     // do. Serving it at once let as many connections as
@@ -390,7 +472,7 @@ impl Server {
                         // now, and the next one made while nothing waits.
                         crate::retire_renders();
                         if state.lock().unwrap().0.is_empty() {
-                            crate::make_realm(data, &shared.plan);
+                            work.idle();
                         }
                         if !keep || !crate::stream::idle(&stream, state, &stop) {
                             break Some(stream);
@@ -398,7 +480,7 @@ impl Server {
                         let mut waiting = state.lock().unwrap();
                         if waiting.0.is_empty() {
                             drop(waiting);
-                            (stream, keep) = handle(stream, &shared, data);
+                            (stream, keep) = work.handle(stream);
                             continue;
                         }
                         waiting.0.push_back(stream);
@@ -413,12 +495,13 @@ impl Server {
         // idle macOS process's timer coalescing stretched to 60–70 ms before
         // a request was even accepted (measured, 2026-09-28).
         self.listener.set_nonblocking(false)?;
-        // What a full queue answers, made once.
+        // What a full queue answers, made once: plain text, which carries no
+        // page's headers.
         let mut busy = Vec::new();
         Response::text(503, "busy\n")
             .header("Cache-Control", "no-store")
             .header("Retry-After", "1")
-            .write(&mut busy, false, &shared.csp, &shared.page_headers, false);
+            .write(&mut busy, false, "", "", false);
         let closer = closing.closer();
         while !self.stop.load(Ordering::SeqCst) {
             let stream = match self.listener.accept() {
@@ -435,7 +518,7 @@ impl Server {
             let _ = stream.set_nonblocking(false);
             let (state, ready) = &*waiting;
             let mut state = state.lock().unwrap();
-            if state.0.len() >= state.1 + shared.serve.queue {
+            if state.0.len() >= state.1 + self.queue {
                 drop(state);
                 // Answered without reading its request: this thread never
                 // waits on a peer, or a slow one would hold every accept.
@@ -448,8 +531,8 @@ impl Server {
         // Draining: no new connection is taken, and what was taken is
         // answered — within a render's deadline, twice over, and a margin.
         drop(self.listener);
-        let renders = shared.serve.renders.max(1);
-        let until = Instant::now() + shared.serve.deadline * 2 + Duration::from_secs(10);
+        let renders = self.renders.max(1);
+        let until = Instant::now() + self.deadline * 2 + Duration::from_secs(10);
         while Instant::now() < until {
             let state = waiting.0.lock().unwrap();
             if state.0.is_empty() && state.1 == renders {
@@ -530,6 +613,9 @@ struct Request {
     /// `http(s):` URL, `page_url::named`): the page the render draws, whose origin is the page's own. Only the
     /// embedder in front of this loopback host sends it; without it the page is at `--origin`, or at none.
     page: Option<url::Url>,
+    /// The bake it asks a host of many for (`Exact-Bake`, [`MultiServer`]): the key that host holds the bake under.
+    /// Only the embedder in front of this loopback host sends it; a host of one bake reads it and does nothing with it.
+    bake: Option<String>,
 }
 
 #[derive(Clone)]
@@ -668,38 +754,53 @@ const HEAD: Duration = Duration::from_secs(5);
 
 /// Answer one request on a connection: the stream, and whether it stays
 /// open for the client's next request ([`idle`]); the worker closes it.
-fn handle<D: DataSource + 'static>(
+fn handle<D: DataSource + 'static, F: Fn() -> D + Sync>(
     mut stream: TcpStream,
     shared: &Shared,
-    data: fn() -> D,
+    data: &F,
 ) -> (TcpStream, bool) {
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-    let Ok(request) = read_request(&mut stream, HEAD) else {
-        Response::text(400, "bad request\n").write(
-            &mut stream,
-            false,
-            &shared.csp,
-            &shared.page_headers,
-            false,
-        );
+    let Some(request) = accept(&mut stream) else {
         return (stream, false);
     };
+    answer(&request, &mut stream, shared, data);
+    (stream, request.keep)
+}
+
+/// A connection's next request. A head that is not one is answered 400, in
+/// plain text, which carries no page's headers, and is `None`: the worker
+/// closes the connection.
+fn accept(stream: &mut TcpStream) -> Option<Request> {
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let request = read_request(stream, HEAD).ok();
+    if request.is_none() {
+        Response::text(400, "bad request\n").write(stream, false, "", "", false);
+    }
+    request
+}
+
+/// Answer `request` on its connection as `shared`'s app answers it, with
+/// its renders' sources from `data`.
+fn answer<D: DataSource + 'static, F: Fn() -> D + Sync>(
+    request: &Request,
+    stream: &mut TcpStream,
+    shared: &Shared,
+    data: &F,
+) {
     let head = request.method == "HEAD";
     let response = if request.method != "GET" && !head {
         Response::text(405, "GET or HEAD\n").header("Allow", "GET, HEAD")
     } else {
-        finish(respond(&request, shared, data, Some(&mut stream)), &request)
+        finish(respond(request, shared, data, Some(&mut *stream)), request)
     };
     if !response.streamed {
         response.write(
-            &mut stream,
+            stream,
             head,
             &shared.csp,
             &shared.page_headers,
             request.keep,
         );
     }
-    (stream, request.keep)
 }
 
 /// A response as the client accepts it (D11): a page, the sitemap or any
@@ -758,11 +859,13 @@ fn encoded(response: &mut Response, encoding: &'static str, body: Vec<u8>) {
 /// origin's cache), and a page that is gone, failed, or says `noindex` is
 /// left out. A page at its deadline stays: it exists, and asks to be read
 /// again. Renders run `--renders` at a time.
-fn indexed<D: DataSource + 'static>(
+fn indexed<D: DataSource + 'static, F: Fn() -> D + Sync>(
     shared: &Shared,
-    data: fn() -> D,
+    data: &F,
     locations: Vec<String>,
 ) -> Vec<String> {
+    // Each batch's threads render what this one does: its bake, from its files.
+    let (bake, assets) = crate::bake_scope();
     let keep = |location: &String| {
         let request = Request {
             method: "GET".into(),
@@ -779,8 +882,11 @@ fn indexed<D: DataSource + 'static>(
             faults: None,
             seed: None,
             page: None,
+            bake: None,
         };
-        let response = respond(&request, shared, data, None);
+        let response = crate::with_bake(&bake, assets.clone(), || {
+            respond(&request, shared, data, None)
+        });
         let noindex = response.headers.iter().any(|(name, value)| {
             *name == "X-Robots-Tag" && value.to_ascii_lowercase().contains("noindex")
         });
@@ -910,11 +1016,18 @@ fn read_request(stream: &mut TcpStream, within: Duration) -> Result<Request, ()>
         .iter()
         .find(|(name, _)| name.trim().eq_ignore_ascii_case("exact-page-url"))
         .and_then(|(_, value)| crate::page_url::named(value));
+    let bake = headers
+        .iter()
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("exact-bake"))
+        .map(|(_, value)| value.trim())
+        .filter(|key| !key.is_empty())
+        .map(str::to_string);
     Ok(Request {
         faults,
         keep,
         seed,
         page,
+        bake,
         hints: crate::viewport::Hints::parse(&headers),
         method: method.to_string(),
         target: target.to_string(),
@@ -928,10 +1041,10 @@ fn read_request(stream: &mut TcpStream, within: Duration) -> Result<Request, ()>
     })
 }
 
-fn respond<D: DataSource + 'static>(
+fn respond<D: DataSource + 'static, F: Fn() -> D + Sync>(
     request: &Request,
     shared: &Shared,
-    data: fn() -> D,
+    data: &F,
     early: Option<&mut TcpStream>,
 ) -> Response {
     let path = request
@@ -1060,13 +1173,13 @@ fn respond<D: DataSource + 'static>(
 
 /// A miss on a kept route: render, keep the page, and send it as the other
 /// kept pages go.
-fn render_kept<D: DataSource + 'static>(
+fn render_kept<D: DataSource + 'static, F: Fn() -> D + Sync>(
     request: &Request,
     policy: Option<RenderPolicy>,
     notfound: bool,
     wanted: Option<&str>,
     shared: &Shared,
-    data: fn() -> D,
+    data: &F,
     early: Option<&mut TcpStream>,
 ) -> Response {
     // Render without holding the cache lock. A concurrent miss may render too;
@@ -1086,6 +1199,7 @@ fn render_kept<D: DataSource + 'static>(
         faults: request.faults.clone(),
         seed: request.seed,
         page: request.page.clone(),
+        bake: request.bake.clone(),
     };
     let mut response = document(&unconditional, policy, notfound, shared, data, early);
     // Keep no page sent `no-store`, such as one whose render drew randomness
@@ -1319,12 +1433,12 @@ fn seeded<T>(seed: Option<u32>, render: impl FnOnce() -> T) -> T {
     }
 }
 
-fn document<D: DataSource + 'static>(
+fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
     request: &Request,
     policy: Option<RenderPolicy>,
     notfound: bool,
     shared: &Shared,
-    data: fn() -> D,
+    data: &F,
     early: Option<&mut TcpStream>,
 ) -> Response {
     let faults = match faults::launch(request, shared) {
@@ -1388,7 +1502,7 @@ fn document<D: DataSource + 'static>(
             let late = |activate: exact_plan::ActivatePolicy| !preload && crate::page::preloaded(activate);
             if let Some(page) = crate::direct::render_js(
                 &shared.plan,
-                &data,
+                data,
                 viewport,
                 location,
                 &site,
@@ -1412,7 +1526,7 @@ fn document<D: DataSource + 'static>(
         let ids = if shared.js { Ids::Any } else { Ids::Runtime };
         render_with_faults_at(
             &shared.plan,
-            &data,
+            data,
             viewport,
             location,
             &site,
@@ -1604,6 +1718,10 @@ mod tests;
 
 #[path = "sitemap.rs"]
 mod sitemap;
+
+#[path = "multi.rs"]
+mod multi;
+pub use multi::{BakeSource, LoadedBake, MultiServe, MultiServer};
 
 #[cfg(test)]
 mod warm_tests {

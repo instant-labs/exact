@@ -52,7 +52,10 @@ pub use own_server::serve_own_server;
 pub use page::{capture, capture_js, page, page_with_rules, scroll_document_js};
 pub use pages::{pages, Listed};
 pub use requests::{render_with_at, settle};
-pub use serve::{expire_renders, page_policy, Serve, Server, Stopper};
+pub use serve::{
+    expire_renders, page_policy, BakeSource, LoadedBake, MultiServe, MultiServer, Serve, Server,
+    Stopper,
+};
 use page_url::render_ctx;
 pub use source::Anonymous;
 
@@ -608,16 +611,25 @@ pub(crate) fn settle_at<D: DataSource + 'static, F: Fn() -> D>(
     let warm = warm_realms() && faults.is_none();
     // The last render's runner, if its worker did not drop it after sending.
     retire_renders();
+    // A realm is its bake's alone ([`with_bake`]): a render takes only one
+    // its own bake's render left or made.
+    let bake = current_bake();
     let pooled = warm
-        .then(|| REALMS.with(|p| p.borrow_mut().pop()))
+        .then(|| {
+            REALMS.with(|p| {
+                let mut realms = p.borrow_mut();
+                let at = realms.iter().rposition(|(of, _)| *of == bake)?;
+                Some(realms.remove(at).1)
+            })
+        })
         .flatten()
         .and_then(|b| b.downcast::<Anonymous<D>>().ok())
         .map(|b| *b);
     // Else the realm this worker made while it was idle ([`make_realm`]):
     // nothing has run in it but the module's own initialization.
     let made = || {
-        MADE.with(|m| m.borrow_mut().take())
-            .and_then(|b| b.downcast::<Anonymous<D>>().ok())
+        MADE.with(|m| m.borrow_mut().take_if(|(of, _)| *of == bake))
+            .and_then(|(_, b)| b.downcast::<Anonymous<D>>().ok())
             .map(|b| *b)
     };
     let settling = pooled
@@ -640,7 +652,7 @@ pub(crate) fn settle_at<D: DataSource + 'static, F: Fn() -> D>(
             .with(|pool| {
                 let mut pool = pool.borrow_mut();
                 let at = pool.iter().position(|(g, _)| *g == grants)?;
-                Some(pool.swap_remove(at).1)
+                Some(pool.remove(at).1)
             })
             .unwrap_or_else(|| Executor::start(&grants))
     };
@@ -725,7 +737,7 @@ pub(crate) fn settle_at<D: DataSource + 'static, F: Fn() -> D>(
         executor.set_render(None);
         executor.forget(|_| false);
         let _ = executor.drain();
-        EXECUTORS.with(|pool| pool.borrow_mut().push((grants, executor)));
+        EXECUTORS.with(|pool| keep(&mut pool.borrow_mut(), (grants, executor)));
     }
     let checkpoint = checkpoint(&runner, location);
     let clocked = runner.timer_due_ms().is_some() || runner.wants_frames();
@@ -770,7 +782,7 @@ pub(crate) fn retire<D: DataSource + 'static, F: Fn() -> D>(page: Settling<D>, d
         && !ambient_tainted(&mut runner)
     {
         let used = std::mem::replace(runner.data(), Anonymous::new(data()));
-        REALMS.with(|p| p.borrow_mut().push(Box::new(used)));
+        REALMS.with(|p| keep(&mut p.borrow_mut(), (current_bake(), Box::new(used))));
     }
     RETIRED.with(|r| r.borrow_mut().push(Box::new(runner)));
 }
@@ -833,6 +845,10 @@ pub(crate) fn persisted_state(plan: &Plan) -> (Vec<String>, Vec<String>) {
     (app, window)
 }
 
+/// The plans a process keeps the bytes of: past the bakes one server of many
+/// holds (for example, 35 bakes), so no render of any of them encodes its plan.
+const KNOWN_PLANS: usize = 64;
+
 /// `plan`'s bytes, for the digest: encoded once per plan a process renders,
 /// not per page (57 KB for RealWorld's).
 fn encoded(plan: &Plan) -> std::sync::Arc<Vec<u8>> {
@@ -844,7 +860,7 @@ fn encoded(plan: &Plan) -> std::sync::Arc<Vec<u8>> {
         return std::sync::Arc::clone(bytes);
     }
     let bytes = std::sync::Arc::new(plan.encode());
-    if known.len() == 4 {
+    if known.len() == KNOWN_PLANS {
         known.remove(0);
     }
     known.push((plan.clone(), std::sync::Arc::clone(&bytes)));
@@ -852,14 +868,71 @@ fn encoded(plan: &Plan) -> std::sync::Arc<Vec<u8>> {
 }
 
 thread_local! {
-    /// Each render worker's settled executors, by grants.
+    /// Each render worker's settled executors, by grants, oldest first.
     static EXECUTORS: std::cell::RefCell<Vec<(String, Executor)>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// Each render worker's warm data sources (`EXACT_RENDER_REALMS=warm`).
-    static REALMS: std::cell::RefCell<Vec<Box<dyn std::any::Any>>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// Each render worker's realm made ahead, never used ([`make_realm`]).
-    static MADE: std::cell::RefCell<Option<Box<dyn std::any::Any>>> = const { std::cell::RefCell::new(None) };
+    /// Each render worker's warm data sources (`EXACT_RENDER_REALMS=warm`),
+    /// each with the bake it is of, oldest first.
+    static REALMS: std::cell::RefCell<Vec<(String, Box<dyn std::any::Any>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Each render worker's realm made ahead, never used ([`make_realm`]),
+    /// with the bake it is of.
+    static MADE: std::cell::RefCell<Option<(String, Box<dyn std::any::Any>)>> = const { std::cell::RefCell::new(None) };
     /// Each render worker's finished runners, dropped after the page is sent.
     static RETIRED: std::cell::RefCell<Vec<Box<dyn std::any::Any>>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The bake this thread renders ([`with_bake`]): empty in a process that
+    /// serves one.
+    static CURRENT_BAKE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// The executors, and the warm realms, one worker keeps between renders: a
+/// server of many bakes meets more grants and bakes than this, and a worker's
+/// memory stays bounded by dropping the oldest.
+const KEPT_PER_WORKER: usize = 16;
+
+/// Keep `entry` in a worker's `pool`, dropping its oldest at the bound.
+fn keep<T>(pool: &mut Vec<T>, entry: T) {
+    if pool.len() >= KEPT_PER_WORKER {
+        pool.remove(0);
+    }
+    pool.push(entry);
+}
+
+/// The bake this thread renders ([`with_bake`]).
+fn current_bake() -> String {
+    CURRENT_BAKE.with(|bake| bake.borrow().clone())
+}
+
+/// The bake this thread renders and where its renders read the app's own
+/// files, for a thread that renders on this one's behalf to enter
+/// ([`with_bake`]).
+pub(crate) fn bake_scope() -> (String, Option<std::path::PathBuf>) {
+    (current_bake(), executor::assets())
+}
+
+/// Run `render` as the bake `key`, whose own files are in `assets`: a realm
+/// kept or made on this thread is taken only by a render of the same bake,
+/// and a render's fetch of a rooted `/assets/` path is answered from
+/// `assets`. A server of many bakes wraps each request in it; what the thread
+/// rendered before is restored when `render` returns or panics.
+pub(crate) fn with_bake<R>(
+    key: &str,
+    assets: Option<std::path::PathBuf>,
+    render: impl FnOnce() -> R,
+) -> R {
+    struct Restore {
+        bake: String,
+        assets: Option<std::path::PathBuf>,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CURRENT_BAKE.with(|bake| bake.replace(std::mem::take(&mut self.bake)));
+            executor::swap_assets(self.assets.take());
+        }
+    }
+    let _restore = Restore {
+        bake: CURRENT_BAKE.with(|bake| bake.replace(key.to_owned())),
+        assets: executor::swap_assets(assets),
+    };
+    render()
 }
 
 fn warm_realms() -> bool {
@@ -909,7 +982,7 @@ pub(crate) fn make_realm<D: DataSource + 'static>(data: fn() -> D, plan: &Plan) 
     }
     source.bind(plan);
     if matches!(source.preload(), Ok(true)) && source.activate().is_ok() {
-        MADE.with(|m| *m.borrow_mut() = Some(Box::new(source)));
+        MADE.with(|m| *m.borrow_mut() = Some((current_bake(), Box::new(source))));
     }
 }
 
@@ -1047,10 +1120,27 @@ fn log(line: std::fmt::Arguments<'_>) {
 }
 
 fn run_server<D: DataSource + 'static>(server: Server, data: fn() -> D) -> std::process::ExitCode {
+    run_until_drained(server.addr(), server.stopper(), || server.run(data))
+}
+
+/// Serve `server`'s bakes until SIGTERM or SIGINT drains it: what a binary
+/// that holds many bakes runs, as [`main`] runs one bake's server under
+/// `--serve`. Its first line says where it listens.
+pub fn run_multi_server<D: DataSource + 'static>(server: MultiServer<D>) -> std::process::ExitCode {
+    run_until_drained(server.addr(), server.stopper(), || server.run())
+}
+
+/// Say where a server listens, drain it on SIGTERM or SIGINT, and `run` it
+/// to its end.
+fn run_until_drained(
+    addr: std::net::SocketAddr,
+    stopper: Stopper,
+    run: impl FnOnce() -> std::io::Result<()>,
+) -> std::process::ExitCode {
     use std::process::ExitCode;
-    log(format_args!("serving http://{}/", server.addr()));
-    drain_on_signal(server.stopper());
-    match server.run(data) {
+    log(format_args!("serving http://{addr}/"));
+    drain_on_signal(stopper);
+    match run() {
         Ok(()) => {
             log(format_args!("drained"));
             ExitCode::SUCCESS
@@ -1097,6 +1187,7 @@ fn json(text: &str) -> String {
 mod realm_tests {
     use super::*;
     use exact_runner::{Answer, DataError, Store};
+    use std::sync::atomic::AtomicUsize;
 
     thread_local! {
         /// The sources this thread made.
@@ -1227,6 +1318,80 @@ mod realm_tests {
         assert!(refused.contains("AppMismatch"), "{refused}");
         assert_eq!(asked(), []);
         retire_renders();
+    }
+
+    static NUMBERED_SOURCES: AtomicUsize = AtomicUsize::new(0);
+
+    /// A source that answers with its number, in the order made.
+    struct Numbered(usize);
+
+    fn numbered() -> Numbered {
+        Numbered(NUMBERED_SOURCES.fetch_add(1, Ordering::SeqCst))
+    }
+
+    impl DataSource for Numbered {
+        fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
+            Err(DataError::UnknownSource(source.into()))
+        }
+        fn answer(&mut self, _: &mut Store, _: &str, _: &[Value]) -> Result<Answer, DataError> {
+            Ok(Answer::Now(Value::str(&format!("source-{}", self.0))))
+        }
+    }
+
+    /// A realm made on a worker is its bake's: another bake's render on the
+    /// same thread leaves it, and its own bake's next render takes it.
+    #[test]
+    fn a_realm_made_for_one_bake_serves_no_other() {
+        let plan = contract::compile(
+            "component App\n  resource row = row() as shape string\n  view\n    text row\n",
+        )
+        .unwrap();
+        let site = Site::default();
+        let render = || {
+            render(&plan, numbered, Default::default(), "/", &site, DEADLINE)
+                .unwrap()
+                .document
+                .root
+        };
+        with_bake("a", None, || make_realm(numbered, &plan));
+        let made = format!(">source-{}<", NUMBERED_SOURCES.load(Ordering::SeqCst) - 1);
+        let other = with_bake("b", None, render);
+        assert!(!other.contains(&made), "{other}");
+        assert!(MADE.with(|m| m.borrow().is_some()), "b's render left a's realm");
+        let own = with_bake("a", None, render);
+        assert!(own.contains(&made), "{own}");
+        assert!(MADE.with(|m| m.borrow().is_none()));
+        retire_renders();
+    }
+
+    /// A bake's scope ends with what it wraps, one that panics too, and a
+    /// scope inside another gives the outer one back.
+    #[test]
+    fn a_bake_scope_ends_with_its_render() {
+        let files = |name: &str| Some(std::path::PathBuf::from(name));
+        let inner = with_bake("a", files("/a/assets"), || {
+            let inner = with_bake("b", files("/b/assets"), bake_scope);
+            assert_eq!(bake_scope(), ("a".to_owned(), files("/a/assets")));
+            inner
+        });
+        assert_eq!(inner, ("b".to_owned(), files("/b/assets")));
+        let panicked = std::panic::catch_unwind(|| {
+            with_bake("c", files("/c/assets"), || panic!("a render panics"))
+        });
+        assert!(panicked.is_err());
+        assert_eq!(current_bake(), "");
+        // The thread's own, not the process's, which another test may set.
+        assert_eq!(executor::swap_assets(None), None);
+    }
+
+    #[test]
+    fn a_worker_keeps_a_bounded_pool_and_drops_its_oldest() {
+        let mut pool = Vec::new();
+        for n in 0..KEPT_PER_WORKER + 2 {
+            keep(&mut pool, n);
+        }
+        assert_eq!(pool.len(), KEPT_PER_WORKER);
+        assert_eq!((pool[0], pool[KEPT_PER_WORKER - 1]), (2, KEPT_PER_WORKER + 1));
     }
 }
 
