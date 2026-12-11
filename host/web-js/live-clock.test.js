@@ -417,3 +417,51 @@ test('advance returns the queued-send refusal line even when recommit logs a lat
     journal.splice(0, journal.length, ...savedJournal);
   }
 });
+
+test('a change microtask queued before timerWaits installs still drains and schedules timers', async () => {
+  const { drive, useTimerWait, timerWaits } = await import('./rt.js');
+  const { rt } = await import('./rt-link.js');
+  const prevWait = rt.timerWait;
+  const names = ['document', 'window', 'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'setTimeout', 'clearTimeout'];
+  const originals = names.map(name => Object.getOwnPropertyDescriptor(globalThis, name));
+  const timeouts = new Map();
+  let serial = 0, changeRan = 0;
+  Object.assign(globalThis, {
+    document: { hidden: false, timeline: {}, documentElement: { append() {}, prepend() {} },
+      createElement() { return { style: {}, setAttribute() {} }; },
+      addEventListener() {}, getAnimations() { return []; } },
+    window: { onscrollend: null },
+    requestAnimationFrame() { return ++serial; }, cancelAnimationFrame() {},
+    requestIdleCallback() { return ++serial; },
+    setTimeout(callback, delay) { timeouts.set(++serial, { callback, at: wall + delay }); return serial; },
+    clearTimeout(id) { timeouts.delete(id); },
+  });
+  try {
+    delete rt.timerWait;
+    useTimerWait(null);
+    clock.timers.push(
+      { due: 0, ms: 0, once: true, change: true, ready: true, i: 0, action: () => { changeRan++; return true; } },
+      { due: 1, ms: 1, once: true, change: false, ready: true, i: 1, action: () => { changeRan += 10; return true; } },
+    );
+    // Queue landChanges() before timerWaits() installs (as a child-owned change task does during mount).
+    drive();
+    timerWaits();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(changeRan).toBe(1);
+    const next = [...timeouts.values()].sort((a, b) => a.at - b.at)[0];
+    expect(next?.at).toBe(1);
+    wall = 1;
+    next.callback();
+    expect(changeRan).toBe(11);
+  } finally {
+    clock.timers.length = 0;
+    if (prevWait) { rt.timerWait = prevWait; useTimerWait(prevWait); }
+    else { delete rt.timerWait; useTimerWait(null); }
+    for (let i = 0; i < names.length; i++) {
+      if (originals[i]) Object.defineProperty(globalThis, names[i], originals[i]);
+      else delete globalThis[names[i]];
+    }
+  }
+});
+

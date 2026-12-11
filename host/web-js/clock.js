@@ -304,12 +304,12 @@ export function drive() {
       if (!canWake || canWake(t, wake)) next = Math.min(next, wake);
     }
   if (!isFinite(next)) return;
-  const token = wait?.generation();
+  const token = wait?.generation() ?? 0;
   driving = setTimeout(
     () => {
-      if (clock.agent || token !== TimerWait?.generation()) return;
-      const cutoff = Math.max(clock.now, performance.now() - start);
-      if (wait && !clock.stopped) wait.check(false, cutoff, false);
+      if (clock.agent || token !== (TimerWait?.generation() ?? 0)) return;
+      const cutoff = Math.max(clock.now, performance.now() - start), curWait = TimerWait;
+      if (curWait && !clock.stopped) curWait.check(false, cutoff, false);
       else { advance(cutoff, true); drive(); }
     },
     Math.min(2147483647, Math.max(0, next - (performance.now() - start))),
@@ -322,10 +322,10 @@ function landChanges() {
   // A call while one is queued loses nothing: it runs all the work due by its time
   if (landing) return;
   landing = true;
-  const token = TimerWait?.generation();
+  const token = TimerWait?.generation() ?? 0;
   queueMicrotask(() => {
     landing = false;
-    if (clock.agent || Poisoned || token !== TimerWait?.generation()) return;
+    if (clock.agent || Poisoned || token !== (TimerWait?.generation() ?? 0)) return;
     const cutoff = Math.max(clock.now, performance.now() - start), wait = TimerWait;
     if (wait && !clock.stopped) wait.check(false, cutoff, false);
     else { advance(cutoff, true); drive(); }
@@ -335,9 +335,9 @@ function landChanges() {
 // every frame task once at it (Runner::frame).
 export function paint() {
   if (painting || typeof requestAnimationFrame !== 'function') return;
-  const token = TimerWait?.generation();
+  const token = TimerWait?.generation() ?? 0;
   painting = requestAnimationFrame(function frame(ts) {
-    if (Poisoned || token !== TimerWait?.generation()) return;
+    if (Poisoned || token !== (TimerWait?.generation() ?? 0)) return;
     painting = 0;
     if (clock.agent || !clock.timers.some(t => t.frame)) return;
     painting = requestAnimationFrame(frame);
