@@ -62,6 +62,28 @@ export function bindRuntimeConstants(dir, bindings) {
   }
 }
 
+/** A stream's reader (ts-stream.js) and each module it imports statically that the runtime also loads on its own, so
+ * the bundle makes a chunk of it (ts-body-from.js, ts-fetch.js's body from a file). Loaded by a first stream, each
+ * waits for the one before it to arrive, a round trip apiece; a page that prepares only the chunks it uses
+ * (`chunkPreparation`) and whose sources stream fetches them all at once. Pinned to ts-stream.js's imports by
+ * stream-chunks.test.mjs. */
+export const STREAM_CHUNKS = ['./ts-stream.js', './ts-body-from.js'];
+
+/** app.json's `host.web.prepareChunks`. `"all"`, the default (LLP 1047.003 D3): the entry prepares each build-split
+ * chunk its head does not preload as it starts (content-names.mjs `deferredChunks`), a low-priority `modulepreload`
+ * each, so a piece first used offline is there. `"used"`: it prepares none, so a piece the app loads on use is fetched
+ * when it is used, off the first result's path, and a page whose sources stream fetches the stream's chunks together
+ * once idle after its first render. Any other value fails the build. */
+export function chunkPreparation(web) {
+  const mode = web?.prepareChunks ?? 'all';
+  if (mode !== 'all' && mode !== 'used') throw new Error(`app.json host.web.prepareChunks: ${JSON.stringify(mode)} is "all" or "used"`);
+  return mode;
+}
+
+/** The chunks a page fetches together once idle after its first render: the stream's, under `"used"`, for a page whose
+ * sources stream. */
+export const warmChunks = (mode, streams) => (mode === 'used' && streams ? STREAM_CHUNKS : []);
+
 /** The shell's mark that a page whose head drops the shell's sheet names the whole sheet's file ahead, which its entry
  * fetches as it boots (build.mjs, the entry's `sheet`). Inert in the shell itself, which keeps its sheet; each renderer
  * writes it as a style preload (host/render/src/page.rs `push_low`, render.mjs `low`). */

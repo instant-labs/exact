@@ -1248,6 +1248,10 @@
               "additionalProperties": false,
               "properties": {"color_scheme_dark": {"$ref": "#/$defs/darkLaunchImage"}, "src": {"type": "string", "pattern": "\\.png$", "description": "The PNG, relative to the app's directory."}, "width": {"type": "number", "minimum": 1, "description": "Its width on the launch splash, in CSS px; its height follows its aspect."}}
             },
+            "prepareChunks": {
+              "description": "Which chunks the JS web build's entry prepares as it starts. \"all\" (the default): each chunk the build splits off that the page's head does not preload, a low-priority modulepreload each, so a piece first used offline is there. \"used\": none, so a piece the app loads on use is fetched when it is used, off the first result's path; a page whose sources stream fetches the stream's chunks together once idle after its first render.",
+              "enum": ["all", "used"]
+            },
             "pageModuleDrawsNavigation": {
               "description": "false says the app's page module (modules/web) draws no route, navigation stack or sheet inside #exact-root, so the JS web build leaves out each navigation behaviour the plan cannot reach, as it does for an app with no page module. Defaults to true: a page module may write any element, and the page keeps every behaviour. Input behaviours are kept either way.",
               "type": "boolean"
