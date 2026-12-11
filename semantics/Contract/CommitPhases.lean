@@ -394,80 +394,65 @@ theorem foldl_setSlot_preserves_shape (ws : List (String × Value)) (slots : Lis
     simp only [List.foldl_cons]
     rw [ih, setSlot_preserves_shape]
 
-private theorem initSlots_states_shape (p : Program) (o : Oracle) :
-    ∀ (sts : List StateDecl) (acc res : List (String × Value)),
-      sts.foldlM (fun slots st => do
-        if st.owner.isSome then return slots
-        if st.late then return slots ++ [(st.name, Value.unit)]
-        if p.router == Option.some st.name then
-          match Route.launch p.routes "/" with
-          | .ok r => return slots ++ [(st.name, Route.routerValue p.routes r)]
-          | .error why => throw (Err.refused s!"router launch refused: {why}")
-        let env : Env := { prog := p, slots, now := 0 }
-        let v ← eval fuel env false [] st.init
-        if !conforms p v st.ty then
-          throw (unfit (typed p v st.ty) s!"slot `{st.name}` initialized with a number that is not finite"
-            s!"slot `{st.name}` initialized with the wrong type")
-        pure (slots ++ [(st.name, restore p o st v)])) acc = .ok res →
-      slotShape res = slotShape acc ++ (sts.filter fun st => !st.owner.isSome).map (·.name) := by
-  intro sts
-  induction sts with
+private theorem foldlM_shape_step {α : Type}
+    {f : List (String × Value) → α → Result (List (String × Value))}
+    {keep : α → Bool} {name : α → String}
+    (hstep : ∀ acc a acc', f acc a = .ok acc' →
+      slotShape acc' = if keep a then slotShape acc ++ [name a] else slotShape acc) :
+    ∀ (xs : List α) (acc res : List (String × Value)),
+      xs.foldlM f acc = .ok res →
+      slotShape res = slotShape acc ++ (xs.filter keep).map name := by
+  intro xs
+  induction xs with
   | nil =>
     intro acc res h
     simp only [List.foldlM_nil, Except.pure_ok_iff] at h
     subst h
     simp
-  | cons st rest ih =>
+  | cons a rest ih =>
     intro acc res h
     simp only [List.foldlM_cons, Except.bind_ok_iff] at h
-    obtain ⟨acc', hstep, hrest⟩ := h
-    have hTail := ih acc' res hrest
-    cases hown : st.owner.isSome with
-    | true =>
-      simp only [hown, ↓reduceIte, Except.pure_ok_iff] at hstep
-      subst hstep
-      simp only [List.filter_cons, hown, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      exact hTail
-    | false =>
-      have hStepShape : slotShape acc' = slotShape acc ++ [st.name] := by
-        simp only [hown, Bool.false_eq_true, ↓reduceIte] at hstep
-        cases hlate : st.late with
-        | true =>
-          simp only [hlate, ↓reduceIte, Except.pure_ok_iff] at hstep
-          subst hstep
-          simp [slotShape]
-        | false =>
-          simp only [hlate, Bool.false_eq_true, ↓reduceIte] at hstep
-          cases hrt : (p.router == Option.some st.name) with
-          | true =>
-            simp only [hrt, ↓reduceIte] at hstep
-            cases hlaunch : Route.launch p.routes "/" with
-            | error e => simp [hlaunch, throw, throwThe, MonadExceptOf.throw] at hstep
-            | ok r =>
-              simp only [hlaunch, Except.pure_ok_iff] at hstep
-              subst hstep
-              simp [slotShape]
-          | false =>
-            simp only [hrt, Bool.false_eq_true, ↓reduceIte, Except.bind_ok_iff] at hstep
-            obtain ⟨v, _, hstep⟩ := hstep
-            cases hconf : (!conforms p v st.ty) with
-            | true =>
-              simp only [hconf, ↓reduceIte, throw, throwThe, MonadExceptOf.throw] at hstep
-              cases hstep
-            | false =>
-              simp only [hconf, Bool.false_eq_true, ↓reduceIte, Except.pure_ok_iff] at hstep
-              subst hstep
-              simp [slotShape]
-      simp only [List.filter_cons, hown, Bool.not_false, ↓reduceIte, List.map_cons]
-      rw [hTail, hStepShape, List.append_assoc]
-      rfl
+    obtain ⟨acc', hf, hrest⟩ := h
+    rw [ih acc' res hrest, hstep acc a acc' hf]
+    cases hk : keep a <;> simp [hk, List.append_assoc]
 
 theorem initSlots_shape {p : Program} {o : Oracle} {slots : List (String × Value)}
     (h : initSlots p o = .ok slots) :
     slotShape slots = declaredSlotShape p := by
   simp only [initSlots, Except.bind_ok_iff, Except.pure_ok_iff] at h
   obtain ⟨s, hs, rfl⟩ := h
-  have hst := initSlots_states_shape p o p.states [] s hs
+  have hst := foldlM_shape_step (keep := fun st => !st.owner.isSome) (name := (·.name)) (by
+    intro acc st acc' hstep
+    cases hown : st.owner.isSome with
+    | true =>
+      simp only [hown, ↓reduceIte, Except.pure_ok_iff] at hstep
+      subst hstep; simp
+    | false =>
+      simp only [hown, Bool.false_eq_true, ↓reduceIte] at hstep ⊢
+      cases hlate : st.late with
+      | true =>
+        simp only [hlate, ↓reduceIte, Except.pure_ok_iff] at hstep
+        subst hstep; simp [slotShape]
+      | false =>
+        simp only [hlate, Bool.false_eq_true, ↓reduceIte] at hstep
+        cases hrt : (p.router == Option.some st.name) with
+        | true =>
+          simp only [hrt, ↓reduceIte] at hstep
+          cases hlaunch : Route.launch p.routes o.location with
+          | error e => simp [hlaunch, throw, throwThe, MonadExceptOf.throw] at hstep
+          | ok r =>
+            simp only [hlaunch, Except.pure_ok_iff] at hstep
+            subst hstep; simp [slotShape]
+        | false =>
+          simp only [hrt, Bool.false_eq_true, ↓reduceIte, Except.bind_ok_iff] at hstep
+          obtain ⟨v, _, hstep⟩ := hstep
+          cases hconf : (!conforms p v st.ty) with
+          | true =>
+            simp only [hconf, ↓reduceIte, throw, throwThe, MonadExceptOf.throw] at hstep
+            cases hstep
+          | false =>
+            simp only [hconf, Bool.false_eq_true, ↓reduceIte, Except.pure_ok_iff] at hstep
+            subst hstep; simp [slotShape]) p.states [] s hs
   simp only [slotShape, List.map_append, List.map_map] at hst ⊢
   simp only [List.map_nil, List.nil_append] at hst
   rw [hst]

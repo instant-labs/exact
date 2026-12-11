@@ -142,10 +142,16 @@ let Title, Address;
 // runtime finds as it first keeps the tags: that address, what its view then names, and a server's tags (`servedHead`).
 const ServedTitle = globalThis.document?.title ?? null;
 const ServedAt = globalThis.location ? (location.pathname + location.search).split("#")[0] : null;
-let Served;
+let Served, ServedPage;
+// True only on a rendered page (checkpoint present) or a document whose server wrote its own unmarked head tags;
+// an un-rendered shell keeps its fallback <title> only until the view names one.
+const isServed = () => (ServedPage ??= !globalThis.__exactRender && (
+  !!globalThis.document?.querySelector?.('script[type="application/vnd.exact.checkpoint"]') ||
+  (!!globalThis.document?.head && servedHead().nodes.length > 0)
+));
 // The router's first projection (router.js) titles the page before a commit has kept its tags: it keeps the served
 // title too, as the title said last (navigation.js `pageTitle`).
-if (ServedTitle && !globalThis.__exactRender) pageTitle(ServedTitle);
+if (ServedTitle && isServed()) pageTitle(ServedTitle);
 /** The document's head tags are the view's (head-tags.js), found again as the head, the page's title or its
  * address changes: after each commit, once `publish` and the projection have set those. At the served address, the
  * served title stands while the view names the title it named as the runtime started (none included), and a server's
@@ -154,12 +160,17 @@ function keepTags() {
   if (globalThis.__exactRender) return;
   const fields = { description: Head.headDescription, robots: Head.headRobots, canonical: Head.headCanonical, url: Head.headUrl, image: Head.headImage, languages: Head.headLanguages, locale: Head.headLocale, imageType: Head.headImageType, imageWidth: Head.headImageWidth, imageHeight: Head.headImageHeight };
   const address = pageSaid()[2], named = JSON.stringify([Head.headTitle ?? null, fields]);
-  // Kept across the start's own commits (the boot's, and the reader-device commit right after it, before any replay:
-  // mount.js `startHead`) where the view starts with a head or a navigation root; kept first after the start, the view
-  // named nothing at its start.
-  if (startHead()) Served = { ...(Served ?? servedHead()), address, title: Head.headTitle ?? null, named };
-  else Served ??= { address: ServedAt, title: null, named: JSON.stringify([null, {}]), ...servedHead() };
-  const here = address === Served.address;
+  const served = isServed();
+  if (served) {
+    // Kept across the start's own commits (the boot's, and the reader-device commit right after it, before any replay:
+    // mount.js `startHead`) where the view starts with a head or a navigation root; kept first after the start, the view
+    // named nothing at its start.
+    if (startHead()) Served = { ...(Served ?? servedHead()), address, title: Head.headTitle ?? null, named };
+    else Served ??= { address: ServedAt, title: null, named: JSON.stringify([null, {}]), ...servedHead() };
+  } else {
+    Served ??= { address: null, title: null, named: null, nodes: [] };
+  }
+  const here = served && address === Served.address;
   pageTitle(here && (Head.headTitle ?? null) === Served.title ? ServedTitle : Head.headTitle ?? null);
   const [title, name] = pageSaid();
   if (title === Title && address === Address) return;
