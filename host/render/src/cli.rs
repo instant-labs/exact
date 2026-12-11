@@ -5,8 +5,8 @@ use super::*;
 /// An app's pages as documents, for the web build and the parity check:
 ///
 /// `<app>-render [--plan <app.plan>] [--viewport <w>x<h>] [--name <name>]
-/// [--origin <url>] [--deadline <ms>] [--shell <index.html>] (--build |
-/// <location>…)`
+/// [--origin <url>] [--deadline <ms>] [--assets <dir>] [--own-server <origin>] [--shell <index.html>]
+/// (--build | <location>…)`
 ///
 /// renders each location with a fresh runner and executor at the page
 /// viewport (the bake's 390 × 844 unless told) within the deadline (2 s
@@ -39,13 +39,28 @@ use super::*;
 /// server's grants — so an entry is one call, `exact_render::main(PLAN, ||
 /// …)`, with no wrapper to forward the source's methods.
 ///
+/// `--own-server <origin>` is the server that started this host, an
+/// `http://` origin on loopback: a render forwards its data module's plain
+/// GET of `/api/`, `/services/` or `/user/` at the page's origin there,
+/// with no cookie ([`serve_own_server`]); without it such a fetch is
+/// refused. A page is at the URL its embedder names for it
+/// (`Exact-Page-Url`, served), else at its location on `--origin`, else at
+/// none of its own (`page_url`).
+///
+/// `--assets <dir>` is the app's `assets/` as its web build writes them:
+/// a render answers its data module's fetch of a rooted `/assets/<path>`
+/// from there ([`serve_assets`]); `--serve` takes its dist's own unless told.
+///
 /// `--serve <dist> [--port <n>] [--renders <n>] [--queue <n>] [--lifetime
-/// <s>] [--generations <dir>]` is the server instead ([`Server`]): the built
-/// web app on loopback, its plan the dist's own `app.plan` unless `--plan`
-/// names one; `--generations` keeps builds at their versioned URLs and sends
-/// deltas between them ([`Serve::generations`]). A JavaScript build with a
-/// route the server renders needs the same two files in the dist, and the
-/// server does not start without them.
+/// <s>] [--generations <dir>] [--inline-checkpoints] [--pages-only]` is the
+/// server instead ([`Server`]): the built web app on loopback, its plan the
+/// dist's own `app.plan` unless `--plan` names one; `--generations` keeps builds at their
+/// versioned URLs and sends deltas between them ([`Serve::generations`]);
+/// `--inline-checkpoints` writes every page's checkpoint into it
+/// ([`Serve::inline_checkpoints`]); `--pages-only` answers pages and no file,
+/// for a server in front that serves the files ([`Serve::pages_only`]). A
+/// JavaScript build with a route the server renders needs the same two files
+/// in the dist, and the server does not start without them.
 /// It prints `serving http://127.0.0.1:<port>/`, then a line per render.
 pub fn main<D: DataSource + 'static>(baked: &[u8], data: fn() -> D) -> std::process::ExitCode {
     contract::output::blocking_output();
@@ -80,9 +95,13 @@ pub fn main_with<D: DataSource + 'static>(
     let (mut serve, mut planned) = (None::<std::path::PathBuf>, false);
     let mut generations = None::<std::path::PathBuf>;
     let mut plan_path = None::<std::path::PathBuf>;
+    let mut assets = None::<std::path::PathBuf>;
+    let mut own_server = None::<String>;
+    let mut inline_checkpoints = false;
+    let mut pages_only = false;
     let (mut port, mut renders, mut queue, mut lifetime) = (0u16, 4usize, 32usize, 60u64);
     let usage = || {
-        eprintln!("usage: render [--plan <app.plan>] [--viewport <w>x<h>] [--name <name>] [--origin <url>] [--deadline <ms>] ([--shell <index.html>] [--compare] (--build | <location>…) | --serve <dist> [--port <n>] [--renders <n>] [--queue <n>] [--lifetime <s>] [--generations <dir>])");
+        eprintln!("usage: render [--plan <app.plan>] [--viewport <w>x<h>] [--name <name>] [--origin <url>] [--deadline <ms>] [--assets <dir>] [--own-server <origin>] ([--shell <index.html>] [--compare] (--build | <location>…) | --serve <dist> [--port <n>] [--renders <n>] [--queue <n>] [--lifetime <s>] [--generations <dir>] [--inline-checkpoints] [--pages-only])");
         ExitCode::from(2)
     };
     while let Some(arg) = args.next() {
@@ -139,9 +158,19 @@ pub fn main_with<D: DataSource + 'static>(
                 None => return usage(),
             },
             "--build" => build = true,
+            "--inline-checkpoints" => inline_checkpoints = true,
+            "--pages-only" => pages_only = true,
             "--compare" => compare = true,
             "--serve" => match args.next() {
                 Some(dist) => serve = Some(dist.into()),
+                None => return usage(),
+            },
+            "--assets" => match args.next() {
+                Some(dir) => assets = Some(dir.into()),
+                None => return usage(),
+            },
+            "--own-server" => match args.next() {
+                Some(origin) => own_server = Some(origin),
                 None => return usage(),
             },
             "--generations" => match args.next() {
@@ -202,6 +231,15 @@ pub fn main_with<D: DataSource + 'static>(
         }
     }
     let js_site = js_site.map(|(_, site)| site);
+    if let Some(dir) = assets.or_else(|| serve.as_ref().map(|dist| dist.join("assets"))) {
+        serve_assets(dir);
+    }
+    if let Some(origin) = own_server {
+        if let Err(why) = serve_own_server(&origin) {
+            eprintln!("render: --own-server {why}");
+            return ExitCode::FAILURE;
+        }
+    }
     if let Some(dist) = serve {
         let grants = exact_runner::grants::with_declared(data().grants(), &decoded);
         let config = Serve {
@@ -215,6 +253,8 @@ pub fn main_with<D: DataSource + 'static>(
             viewport,
             lifetime: Duration::from_secs(lifetime),
             generations,
+            inline_checkpoints,
+            pages_only,
         };
         let server = match Server::bind_named(config, decoded, &grants, &rendered) {
             Ok(server) => server,
@@ -247,7 +287,9 @@ pub fn main_with<D: DataSource + 'static>(
             .iter()
             .filter(|r| r.render == RenderPolicy::Build)
         {
-            match pages(&decoded, data(), row, deadline) {
+            // A route's pages are listed at the root of the page the host draws (`page_url`).
+            let page = page_url::render_ctx(origin.as_deref(), "/", shell.as_deref());
+            match pages(&decoded, data(), row, deadline, page) {
                 Ok(listed) => {
                     locations.extend(listed.locations.into_iter().map(|l| (l, false)));
                     for (location, error) in listed.refused {

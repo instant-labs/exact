@@ -2505,6 +2505,7 @@ dependencies = [
  "exact-plan",
  "exact-render",
  "exact-runner",
+ "exact-ureq",
  "exact-web",
  "exact-web-capabilities",
  "flate2",

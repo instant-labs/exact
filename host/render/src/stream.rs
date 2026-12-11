@@ -18,7 +18,7 @@
 //! - a render that fails or panics: the same "couldn't be rendered" text a
 //!   500 carries, after the head;
 //! - a 200: kept at the origin as a buffered render is, so the next request
-//!   is a hit with its ETag.
+//!   is a hit with its ETag, unless a resource failed for its render.
 //!
 //! A crawler, `curl` or a CDN sends no `Sec-Fetch-Dest`, so every client
 //! that reads a status still gets the right one; the server's log line has

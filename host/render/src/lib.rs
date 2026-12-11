@@ -33,7 +33,9 @@ mod executor;
 mod files;
 mod generations;
 mod linger;
+mod own_server;
 mod page;
+mod page_url;
 mod page_style;
 mod pages;
 mod requests;
@@ -45,12 +47,13 @@ mod viewport;
 pub use cli::{main, main_with};
 pub use csp::{extract_inline_style_hashes, page_csp, CspPolicy};
 pub use direct::boot_swap_js;
-pub use executor::{pump, Executor};
+pub use executor::{pump, serve_assets, Executor};
+pub use own_server::serve_own_server;
 pub use page::{capture, capture_js, page, page_with_rules, scroll_document_js};
 pub use pages::{pages, Listed};
 pub use requests::{render_with_at, settle};
-pub use serve::{expire_renders, Serve, Server, Stopper};
-use source::render_ctx;
+pub use serve::{expire_renders, page_policy, Serve, Server, Stopper};
+use page_url::render_ctx;
 pub use source::Anonymous;
 
 // The render never lays out (the projection is style rows, not boxes): its
@@ -138,6 +141,10 @@ pub struct Rendered {
     /// The render drew secure randomness, which is the device's (LLP
     /// 1069.005 D2): its page is its reader's alone.
     pub drew: bool,
+    /// The resources a request failed for ([`requests::failed_outcome`]), or that the
+    /// runner held failed when the render settled, by name: the page shows
+    /// what its source made of the failure, which no cache may keep.
+    pub failed: Vec<String>,
 }
 
 /// Render `plan` at `location` with a source from `data`, waiting at most
@@ -472,6 +479,7 @@ fn written<D: DataSource + 'static, F: Fn() -> D>(
     let ctx = page.ctx.clone();
     debug_assert!(!page.runner.faults().has_source_hold());
     let mut drew = ambient_tainted(&mut page.runner);
+    let failed = std::mem::take(&mut page.failed);
     retire(page, data);
     // @ref LLP 1048.000 D6 — the document is the checkpoint's projection,
     // from a runner booted from the page's checkpoint with a fresh source,
@@ -531,7 +539,7 @@ fn written<D: DataSource + 'static, F: Fn() -> D>(
     let clocked = clocked || !js;
     finish(
         plan, site, location, document, handlers, checkpoint, state, settled, clocked, viewport,
-        drew, js,
+        drew, js, failed,
     )
 }
 
@@ -545,6 +553,8 @@ pub(crate) struct Settling<D: DataSource> {
     /// Something was still due on its clock when it settled: a timer, a
     /// frame task (LLP 1048.007 D1).
     pub(crate) clocked: bool,
+    /// The resources whose requests failed ([`Rendered::failed`]).
+    pub(crate) failed: Vec<String>,
 }
 
 /// Boot a fresh runner at `location` with a fresh source (LLP 1048.000 D10)
@@ -619,7 +629,7 @@ pub(crate) fn settle_at<D: DataSource + 'static, F: Fn() -> D>(
     // (LLP 1153.001 D7); no runner or module state enters that cache.
     let grants =
         exact_runner::grants::with_declared(exact_runner::DataSource::grants(&settling), plan);
-    let executor = if faults.is_some() {
+    let mut executor = if faults.is_some() {
         Executor::start_with_cache(&grants, exact_executor::SharedHttpCache::new())
     } else {
         EXECUTORS
@@ -630,6 +640,8 @@ pub(crate) fn settle_at<D: DataSource + 'static, F: Fn() -> D>(
             })
             .unwrap_or_else(|| Executor::start(&grants))
     };
+    // The page this render draws (`page_url`): its origin's requests are the render's own.
+    executor.set_page_origin(ctx.page_origin.as_deref());
     let until = Instant::now() + deadline;
     let watchdog = Watchdog::arm(settling.interrupt(), until);
     let kernel = || {
@@ -684,12 +696,14 @@ pub(crate) fn settle_at<D: DataSource + 'static, F: Fn() -> D>(
     if let Some(on_boot) = on_boot {
         on_boot(&mut runner);
     }
+    let mut failed = Vec::new();
     let settled = match if booted_late {
         Ok(Settled::Deadline)
     } else {
         executor.set_render(Some(ctx.clone()));
-        activate(&mut runner, until)
-            .and_then(|()| settle(&mut runner, &executor, until).map_err(|e| format!("{e:?}")))
+        activate(&mut runner, until).and_then(|()| {
+            settle(&mut runner, &executor, until, &mut failed).map_err(|e| format!("{e:?}"))
+        })
     } {
         Ok(settled) => settled,
         // The call running at the deadline was stopped and refused, so what
@@ -711,12 +725,18 @@ pub(crate) fn settle_at<D: DataSource + 'static, F: Fn() -> D>(
     }
     let checkpoint = checkpoint(&runner, location);
     let clocked = runner.timer_due_ms().is_some() || runner.wants_frames();
+    for (name, _) in runner.failed_resources() {
+        if !failed.iter().any(|seen| seen == name) {
+            failed.push(name.to_string());
+        }
+    }
     Ok(Settling {
         runner,
         ctx,
         settled,
         checkpoint,
         clocked,
+        failed,
     })
 }
 
@@ -769,6 +789,7 @@ pub(crate) fn finish(
     viewport: exact_runner::Viewport,
     drew: bool,
     js: bool,
+    failed: Vec<String>,
 ) -> Result<Rendered, String> {
     let head = document
         .page_head(plan, site, location)
@@ -788,6 +809,7 @@ pub(crate) fn finish(
         chooses_scheme: exact_runner::uses::chooses_scheme(plan),
         persisted_state: persisted_state(plan),
         drew,
+        failed,
     })
 }
 
@@ -1206,7 +1228,7 @@ mod realm_tests {
 mod fence_tests {
     use super::*;
     use exact_plan::Value;
-    use exact_runner::{Answer, DataError, Dispatch, Outcome, Request, Store};
+    use exact_runner::{Answer, DataError, Dispatch, FailureKind, Outcome, Request, Store};
     use std::sync::atomic::AtomicUsize;
     /// The host work these tests hand out (LLP 1047.001 D12).
     struct TestWork;
@@ -1362,6 +1384,77 @@ mod fence_tests {
         let short = Duration::from_millis(300);
         let rendered = render(&plan, || Waiting, Default::default(), "/", &site, short).unwrap();
         assert_eq!(rendered.settled, Settled::Deadline);
+    }
+
+    const ENDINGS: [&str; 5] = ["down", "busy", "up", "missing", "gone"];
+
+    /// Each source's request ends as its name says: a server's 503, 429 or
+    /// 200, a 404, or a connection that failed.
+    struct Ending;
+    impl DataSource for Ending {
+        fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
+            Err(DataError::UnknownSource(source.into()))
+        }
+        fn answer(
+            &mut self,
+            _: &mut Store,
+            source: &str,
+            _: &[Value],
+        ) -> Result<Answer, DataError> {
+            let token = ENDINGS.iter().position(|name| *name == source).unwrap() as u64;
+            Ok(Answer::Later(Request::continuation::<TestWork>(token)))
+        }
+        fn continuation(&mut self, token: u64) -> Option<Box<dyn FnOnce() -> Outcome + Send>> {
+            let status = [503, 429, 200, 404, 0][token as usize];
+            Some(Box::new(move || match status {
+                0 => Outcome::Failed {
+                    kind: FailureKind::Network,
+                    message: "connection refused".into(),
+                },
+                status => Outcome::Response(exact_runner::Response {
+                    status,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                }),
+            }))
+        }
+        // Every ending is shaped as data, as the site's sources shape theirs.
+        fn parse(
+            &mut self,
+            _: &mut Store,
+            _: &str,
+            _: &[Value],
+            _: Outcome,
+        ) -> Result<Answer, DataError> {
+            Ok(Answer::Now(Value::Number(1.)))
+        }
+    }
+
+    /// A render names the resources whose requests failed, though their
+    /// source shaped each failure as an answer: a 5xx, a 429 and a failed
+    /// connection, never a 200 or a 404. A render with none names none.
+    #[test]
+    fn a_render_names_the_resources_whose_requests_failed() {
+        let plan_of = |names: &[&str]| {
+            let resources: String = names
+                .iter()
+                .map(|name| format!("  resource {name} = {name}() as shape number\n"))
+                .collect();
+            contract::compile(&format!("component App\n{resources}  view\n    text \"x\"\n"))
+                .unwrap()
+        };
+        let site = Site {
+            name: "Ending",
+            origin: None,
+        };
+        let rendered = render(&plan_of(&ENDINGS), || Ending, Default::default(), "/", &site, DEADLINE).unwrap();
+        assert_eq!(rendered.settled, Settled::Complete);
+        let mut failed = rendered.failed.clone();
+        failed.sort();
+        assert_eq!(failed, ["busy", "down", "gone"]);
+        let rendered = render(&plan_of(&["up", "missing"]), || Ending, Default::default(), "/", &site, DEADLINE).unwrap();
+        assert_eq!(rendered.status(false), 200);
+        assert!(rendered.failed.is_empty(), "{:?}", rendered.failed);
     }
 
     /// A refusal with nothing in flight before it fences the next request:

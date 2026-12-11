@@ -44,6 +44,18 @@ impl Checkpoints {
     }
 }
 
+/// Whether a page rendered under `policy` may keep a large checkpoint here
+/// for the page to fetch: one rendered per request or kept in the cache, and
+/// only where the server keeps its checkpoints at all (`inline`, the
+/// server's `--inline-checkpoints`, says not).
+pub(crate) fn kept(policy: Option<exact_plan::RenderPolicy>, inline: bool) -> bool {
+    !inline
+        && matches!(
+            policy,
+            Some(exact_plan::RenderPolicy::Request | exact_plan::RenderPolicy::Cached)
+        )
+}
+
 /// The checkpoint attribute and inline body. Only a request's writer gets a store.
 pub(crate) fn checkpoint<'a>(
     text: &'a str,
@@ -136,6 +148,22 @@ mod tests {
             let (src, body) = checkpoint(text, activate, owner);
             assert_eq!(!src.is_empty(), deferred);
             assert_eq!(body, if deferred { "" } else { text });
+        }
+    }
+
+    #[test]
+    fn a_server_keeps_checkpoints_only_for_request_and_cached_pages_unless_told_inline() {
+        use exact_plan::RenderPolicy;
+        for (policy, inline, expected) in [
+            (Some(RenderPolicy::Request), false, true),
+            (Some(RenderPolicy::Cached), false, true),
+            (Some(RenderPolicy::Request), true, false),
+            (Some(RenderPolicy::Cached), true, false),
+            (Some(RenderPolicy::Build), false, false),
+            (Some(RenderPolicy::Client), false, false),
+            (None, false, false),
+        ] {
+            assert_eq!(kept(policy, inline), expected, "{policy:?} inline={inline}");
         }
     }
 

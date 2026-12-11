@@ -22,12 +22,16 @@ pub struct Listed {
 }
 
 /// The pages route `row` lists, or none when it names no source; `Err` when
-/// its source fails or its answer is no list of strings.
+/// its source fails or its answer is no list of strings. The source answers
+/// as a render of `page` does: the page the host draws at `/`, whose base a
+/// relative fetch resolves against and whose origin's requests are the
+/// host's own (`page_url::render_ctx`).
 pub fn pages<D: DataSource>(
     plan: &Plan,
     data: D,
     row: &RoutesRow,
     deadline: Duration,
+    page: std::sync::Arc<exact_runner::RenderWeb>,
 ) -> Result<Listed, String> {
     let source = plan.str(row.pages);
     if source.is_empty() {
@@ -48,8 +52,10 @@ pub fn pages<D: DataSource>(
         _ => return Err(fail("its arguments don't decode".into())),
     };
     let mut data = Anonymous::new(data);
+    data.render_web(Some(page.clone()));
     // The deadline waits for the source, not for the transport to start.
-    let executor = Executor::start(data.grants());
+    let mut executor = Executor::start(data.grants());
+    executor.set_page_origin(page.page_origin.as_deref());
     let until = Instant::now() + deadline;
     data.bind(plan);
     loop {
@@ -235,6 +241,7 @@ mod tests {
             },
             row,
             Duration::from_secs(5),
+            crate::page_url::render_ctx(None, "/", None),
         )
         .unwrap_err();
         assert!(err.contains("AppMismatch"), "{err}");
@@ -250,6 +257,7 @@ mod tests {
             },
             row,
             Duration::from_secs(5),
+            crate::page_url::render_ctx(None, "/", None),
         )
         .unwrap();
         assert_eq!(listed.locations, ["/post/1"]);

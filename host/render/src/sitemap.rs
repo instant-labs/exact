@@ -21,7 +21,8 @@ pub(super) fn sitemap<D: DataSource + 'static>(shared: &Shared, data: fn() -> D)
             continue;
         }
         let listed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::pages(plan, data(), row, shared.serve.deadline)
+            let page = crate::page_url::render_ctx(Some(origin), "/", Some(&shared.shell));
+            crate::pages(plan, data(), row, shared.serve.deadline, page)
         }))
         .unwrap_or_else(|_| Err("the pages source panicked".into()));
         match listed {
