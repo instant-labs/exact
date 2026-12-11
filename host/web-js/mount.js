@@ -30,6 +30,7 @@ import {
   journal,
   inflight,
   Store,
+  R,
   After,
   Paint,
   Hooks,
@@ -85,6 +86,8 @@ export function unadopted(f) {
 }
 /** Whether construction is adopting a rendered page. */
 export const adopting = () => DOCUMENTS && Adopt;
+/** Whether initial boot adoption (including its waiting slices) is adopting a rendered page. */
+export const bootAdopting = () => DOCUMENTS && Adopt && !Restoring && (Booting || Lazy.length > 0);
 /** Placement by `portal` (portal.js), installed by a plan that says it. */
 export let Portals = null;
 export const usePortals = p => (Portals = p);
@@ -786,6 +789,7 @@ const Lazy = DOCUMENTS ? [] : null,
 let LazyAt = 0,
   LazyTask = null,
   LazyActive = false,
+  AfterLazy = null,
   AdoptingLazy = 0;
 function startLazy(root) {
   if (!LazyActive) {
@@ -1107,9 +1111,15 @@ function lazyDone() {
   Hooks.beforeCommitWrite = null;
   const wasActive = LazyActive;
   LazyActive = false;
-  if (wasActive) inflight.n--;
   Documents?.hear(document.getElementById('exact-root'));
   if (DOCUMENTS && !HeadsMounted) Documents?.resetHead?.();
+  const after = AfterLazy;
+  AfterLazy = null;
+  try {
+    after?.();
+  } finally {
+    if (wasActive) inflight.n--;
+  }
   if (BOOT_AUTOFOCUS && !Poisoned) resumeAutofocus();
 }
 // What page-checkpoint.js adopts waiting rows with as the reader reaches them: the row a node is in, its adoption
@@ -1387,6 +1397,8 @@ export function mount(f, after, defer, opts) {
         LazyRows.clear();
         FirstSliceHooks.length = 0;
         Hooks.beforeCommitWrite = null;
+        AfterLazy = null;
+        ReadAgain.clear();
         if (BOOT_AUTOFOCUS) {
           LazyLists.clear();
           LazyUnits.clear();
@@ -1420,8 +1432,24 @@ export function mount(f, after, defer, opts) {
     if (!globalThis.__exactProduction || clock.agent)
       say(`boot: ${root.getElementsByTagName('*').length} nodes, epoch ${clock.epoch}`);
     if (DOCUMENTS && Adopted) say('adopted the document');
+    // The reader's own device, asked once the document is adopted with the render's answers (resources.js `res`); a
+    // fresh boot asked it already. When slices still wait to adopt, wait until the last slice finishes so waiting arms
+    // and subtrees adopt under the render's answers before the device's replace them.
+    const askDevice = () => {
+      const asked = [...ReadAgain];
+      ReadAgain.clear();
+      if (!Adopted || !asked.length) return;
+      commit(() => {
+        for (const r of asked) R(r);
+      }, "the reader's device, after the document's");
+    };
     // Rows waiting are in flight, for the agent's `clock settle`.
-    if (DOCUMENTS && Lazy.length) startLazy(root);
+    if (DOCUMENTS && Lazy.length) {
+      AfterLazy = askDevice;
+      startLazy(root);
+    } else if (DOCUMENTS) {
+      askDevice();
+    }
     root.dataset.bootMs = String(Math.round(performance.now()));
     // The document's autofocus (LLP 1035.000 D9), then each commit's mounts (`commit`, focus.js). A rendered page offers
     // it once the rows the reader reached are adopted and before the reader's early acts replay (page-checkpoint.js).
@@ -1483,9 +1511,10 @@ export function mount(f, after, defer, opts) {
  * document, which links no reader. */
 let Checkpoint = null,
   Documents = null;
-// A document's answer from the reader's own device was the render's: `res` asks it again, as a bake's
-// (LLP 1048.007 D2).
-export const READER = new Set(['exactViewport', 'exactPage']);
+// A document's answer from the reader's own device was the render's: `res` adopts with it and asks it again, as a
+// bake's (LLP 1048.007 D2); `ReadAgain` holds those the boot adopted with, for the commit after it.
+export const READER = new Set(['exactViewport', 'exactPage']),
+  ReadAgain = new Set();
 export const documents = d => {
   Documents = d;
 };
