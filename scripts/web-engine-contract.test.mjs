@@ -118,7 +118,7 @@ describe('web-engine-contract verifier', () => {
       writeFileSync(cssPath, '#exact-root { display: block; }\n');
       const lowerLines = [];
       expect(check({ root: dir, report: l => lowerLines.push(l) })).toBe(1);
-      expect(lowerLines.some(l => l.includes('base-sheet.style-attr-selectors: 0 /') && l.includes('lower bound'))).toBe(true);
+      expect(lowerLines.some(l => l.includes('base-sheet.has-selectors: 0 /') && l.includes('lower bound'))).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

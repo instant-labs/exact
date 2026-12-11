@@ -7,7 +7,7 @@ Ratcheted ceilings (`<=`) fail both on growth and when left unlowered after remo
 ## Target Invariants
 
 ### `base-sheet-style-invalidation`
-Binds: `base-sheet.style-attr-selectors <= 3`, `base-sheet.has-selectors <= 59`.
+Binds: `base-sheet.style-attr-selectors <= 0`, `base-sheet.has-selectors <= 59`.
 
 WebCore's `StyleSharingResolver` disables style sharing on elements carrying inline `style` attributes, Blink's `StyleInvalidator` triggers subtree invalidation for `[style*=]` and `:has()` selectors across DOM insertions, and strict `style-src 'self'` CSP forbids served inline `style="..."` attributes. Base stylesheets (`host/web/neutral.css`) must never introduce new `[style*=]`/`[style$=]` attribute selectors or `:has()` selectors; existing entries are ratcheted strictly downward toward zero as inline styles and structural `:has()` rules are migrated to static classes and data attributes.
 
