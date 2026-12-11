@@ -3,7 +3,7 @@
 import { notifySettle } from './held.js';
 import { sendRequest } from './request-send.js';
 import { rt as Link } from './rt-link.js';
-import { sameBytes, renderHttp, shouldRefreshPolicy } from './resource-inspection.js';
+import { sameBytes, renderHttp, renderInputs, shouldRefreshPolicy } from './resource-inspection.js';
 export { renderHttp };
 import { takeSourceFault, takeSourceAnswer } from '../web/faults.js';
 import { conforms, eq, equal, unchangedArguments, failureCode, failureReason, loneSurrogate, Refusal, Failed, checkArguments, finiteArguments } from './shape.js';

@@ -60,7 +60,7 @@ export function sameBytes(a, b) {
   return bytes(a).every((byte, i) => byte === right[i]);
 }
 
-function renderInputs(inputs, owner) {
+export function renderInputs(inputs, owner) {
   const seen = new Set([owner]), nodes = [...inputs];
   let pending = false, fact = false, unresolved = false;
   while (nodes.length) {
