@@ -157,9 +157,14 @@ pub(crate) fn page_at(
     } else {
         ""
     };
-    let (src, body) = deferred::checkpoint(&rendered.checkpoint, rendered.activate, checkpoints);
+    let (attributes, body) = deferred::checkpoint(
+        &rendered.checkpoint,
+        rendered.seed,
+        rendered.activate,
+        checkpoints,
+    );
     let checkpoint = format!(
-        "<script type=\"application/vnd.exact.checkpoint\" data-digest=\"{}\" data-activate=\"{}\"{build}{wake}{src}>{body}</script>\n{entry}",
+        "<script type=\"application/vnd.exact.checkpoint\" data-digest=\"{}\" data-activate=\"{}\"{build}{wake}{attributes}>{body}</script>\n{entry}",
         rendered.digest, rendered.activate.name()
     );
     cut(&mut html, glue, glue, &checkpoint)?;
@@ -814,6 +819,7 @@ pub(crate) fn body_after_boot_js(
         rendered.activate,
         &rendered.wake,
         (&rendered.state.location, &rendered.checkpoint),
+        rendered.seed,
         checkpoints,
     );
     out.push_str(&crate::direct::close_after_boot(
@@ -903,7 +909,8 @@ pub(crate) fn body_open_js(
 
 /// [`body_js`] from the root's `</div>`: the `portal` holder `held`
 /// ([`Document::held`](exact_web::document::Document::held)), then the rest
-/// of the shell, with the checkpoint in the entry's place. Its element names
+/// of the shell, with the checkpoint in the entry's place, and the seed its
+/// server said the page was drawn under (`seed`). Its element names
 /// the page's path (`data-path`: the checkpoint's `location` as the runtime
 /// compares it with the browser's,
 /// [`canonical_location`](exact_web::document::canonical_location) without
@@ -917,9 +924,10 @@ pub(crate) fn body_close_js(
     activate: exact_plan::ActivatePolicy,
     wake: &str,
     (location, checkpoint): (&str, &str),
+    seed: Option<f64>,
     checkpoints: Option<&Checkpoints>,
 ) -> String {
-    let (src, checkpoint) = deferred::checkpoint(checkpoint, activate, checkpoints);
+    let (attributes, checkpoint) = deferred::checkpoint(checkpoint, seed, activate, checkpoints);
     let canonical = exact_web::document::canonical_location(location);
     let path = escape_attr(
         canonical
@@ -936,7 +944,7 @@ pub(crate) fn body_close_js(
     let _ = std::fmt::Write::write_fmt(
         &mut out,
         format_args!(
-            "<script type=\"application/vnd.exact.checkpoint\" data-digest=\"{}\" data-activate=\"{}\" data-path=\"{path}\" data-entry=\"{}\"{}{src}>{}</script>",
+            "<script type=\"application/vnd.exact.checkpoint\" data-digest=\"{}\" data-activate=\"{}\" data-path=\"{path}\" data-entry=\"{}\"{}{attributes}>{}</script>",
             digest,
             activate_js(activate),
             &shell[at.entry_url.clone()],
@@ -1281,6 +1289,7 @@ mod preload_never_tests {
                 },
                 head: String::new(),
                 checkpoint: "{}".into(),
+                seed: None,
                 digest: "0".into(),
                 state: Default::default(),
                 settled: crate::Settled::Complete,

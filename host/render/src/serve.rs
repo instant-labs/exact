@@ -522,6 +522,10 @@ struct Request {
     /// What it says of its reader's viewport (LLP 1048.006).
     hints: crate::viewport::Hints,
     faults: Option<String>,
+    /// The page launch's seed its server drew for this request (`Exact-Seed`, a whole number below 2^32): the render
+    /// boots under it, its checkpoint names it for the runtime that adopts the page (`data-seed`), and the page is
+    /// neither kept nor answered from what is kept, since another request's draw is not this one's.
+    seed: Option<u32>,
     /// The URL its server was asked for, as that server sees its scheme and host (`Exact-Page-Url`, an absolute
     /// `http(s):` URL, `page_url::named`): the page the render draws, whose origin is the page's own. Only the
     /// embedder in front of this loopback host sends it; without it the page is at `--origin`, or at none.
@@ -773,6 +777,7 @@ fn indexed<D: DataSource + 'static>(
             keep: false,
             hints: Default::default(),
             faults: None,
+            seed: None,
             page: None,
         };
         let response = respond(&request, shared, data, None);
@@ -897,6 +902,10 @@ fn read_request(stream: &mut TcpStream, within: Duration) -> Result<Request, ()>
                 .any(|part| part.trim().eq_ignore_ascii_case("close"))
     });
     let keep = version == "HTTP/1.1" && !close && !pipelined && matches!(method, "GET" | "HEAD");
+    let seed = headers
+        .iter()
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("exact-seed"))
+        .and_then(|(_, value)| value.trim().parse::<u32>().ok());
     let page = headers
         .iter()
         .find(|(name, _)| name.trim().eq_ignore_ascii_case("exact-page-url"))
@@ -904,13 +913,14 @@ fn read_request(stream: &mut TcpStream, within: Duration) -> Result<Request, ()>
     Ok(Request {
         faults,
         keep,
+        seed,
         page,
         hints: crate::viewport::Hints::parse(&headers),
         method: method.to_string(),
         target: target.to_string(),
         if_none_match,
         revalidate,
-        no_store,
+        no_store: no_store || seed.is_some(),
         accepts,
         cdn,
         dictionary,
@@ -1074,6 +1084,7 @@ fn render_kept<D: DataSource + 'static>(
         keep: request.keep,
         hints: request.hints,
         faults: request.faults.clone(),
+        seed: request.seed,
         page: request.page.clone(),
     };
     let mut response = document(&unconditional, policy, notfound, shared, data, early);
@@ -1290,6 +1301,24 @@ fn asks_agent(query: &str) -> bool {
         .is_some_and(|(_, value)| value.is_empty() || value == "1")
 }
 
+/// `render`, booting under the page launch's `seed` when its server drew one ([`Request::seed`]), else under the
+/// render's default launch (seed 0).
+fn seeded<T>(seed: Option<u32>, render: impl FnOnce() -> T) -> T {
+    match seed {
+        Some(seed) => exact_runner::time::launching_with(
+            exact_runner::time::Launch {
+                place: Some(exact_runner::time::Place {
+                    seed: f64::from(seed),
+                    ..Default::default()
+                }),
+                ..exact_runner::time::Launch::NONE
+            },
+            render,
+        ),
+        None => render(),
+    }
+}
+
 fn document<D: DataSource + 'static>(
     request: &Request,
     policy: Option<RenderPolicy>,
@@ -1352,7 +1381,7 @@ fn document<D: DataSource + 'static>(
     // runner's instance tree and sent as it is written (LLP 1048.004).
     let mut streamed_body = false;
     // The page this render draws (`page_url`): the URL its embedder named, else this location at `--origin`.
-    let rendered = crate::page_url::drawing(request.page.clone(), || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let rendered = seeded(request.seed, || crate::page_url::drawing(request.page.clone(), || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut projection = Projection::Auto;
         if let Some((out, head, at)) = flush.as_mut() {
             let mut send = |bytes: &[u8]| out.send(bytes);
@@ -1420,7 +1449,7 @@ fn document<D: DataSource + 'static>(
             }
             Ok((rendered, html))
         })
-    })))
+    }))))
     .unwrap_or_else(|_| Err("the render panicked".into()));
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     let (rendered, html) = match rendered {
@@ -1594,6 +1623,75 @@ mod warm_tests {
             generations: None,
             inline_checkpoints: true,
             pages_only,
+        }
+    }
+
+    /// The seed a server draws for a request (`Exact-Seed`), a whole number below 2^32, and the page it asks for is
+    /// kept by no cache; any other value draws none.
+    #[test]
+    fn a_seed_the_server_drew_is_read_and_keeps_its_page_from_every_cache() {
+        use std::io::Write;
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ask = |head: &str| {
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            client.write_all(head.as_bytes()).unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream, Duration::from_secs(5)).unwrap()
+        };
+        let seeded = ask("GET /?q=a HTTP/1.1\r\nExact-Seed: 4294967295\r\n\r\n");
+        assert_eq!(seeded.seed, Some(u32::MAX));
+        assert!(seeded.no_store, "a seeded page is neither kept nor answered from what is kept");
+        let plain = ask("GET /?q=a HTTP/1.1\r\n\r\n");
+        assert_eq!(plain.seed, None);
+        assert!(!plain.no_store);
+        for bad in ["-1", "4294967296", "7.5", "seven", ""] {
+            let request = ask(&format!("GET / HTTP/1.1\r\nExact-Seed: {bad}\r\n\r\n"));
+            assert_eq!(request.seed, None, "{bad:?}");
+            assert!(!request.no_store, "{bad:?}");
+        }
+    }
+
+    /// A render booted under the drawn seed reads it and says it for its page to name, 0 too; an unseeded render says
+    /// none. The checkpoint's own text holds no seed either way.
+    #[test]
+    fn a_seeded_render_reads_its_seed_and_says_it_for_its_page() {
+        struct Nothing;
+        impl DataSource for Nothing {
+            fn query(
+                &mut self,
+                source: &str,
+                _: &[exact_plan::Value],
+            ) -> Result<exact_plan::Value, exact_runner::DataError> {
+                Err(exact_runner::DataError::UnknownSource(source.into()))
+            }
+        }
+        let plan =
+            contract::compile(include_str!("../../web-js/conformance/time.contract")).unwrap();
+        let site = crate::Site {
+            name: "Time",
+            origin: None,
+            ..Default::default()
+        };
+        let render = || {
+            crate::render(&plan, || Nothing, Default::default(), "/", &site, crate::DEADLINE)
+                .unwrap()
+        };
+        let drawn = seeded(Some(4_000_000_001), render);
+        assert!(drawn.document.root.contains(" 4000000001<"), "{}", drawn.document.root);
+        assert_eq!(drawn.seed, Some(4_000_000_001.0));
+        // A drawn 0 is the server's draw too, which the runtime must take rather than draw its own.
+        let zero = seeded(Some(0), render);
+        assert_eq!(zero.seed, Some(0.0));
+        let plain = seeded(None, render);
+        assert!(plain.document.root.contains(" 0<"), "{}", plain.document.root);
+        assert_eq!(plain.seed, None);
+        for rendered in [&drawn, &zero, &plain] {
+            assert!(
+                rendered.checkpoint.starts_with("{\"location\":\"/\",\"time\":"),
+                "{}",
+                rendered.checkpoint
+            );
         }
     }
 

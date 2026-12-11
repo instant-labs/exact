@@ -56,12 +56,21 @@ pub(crate) fn kept(policy: Option<exact_plan::RenderPolicy>, inline: bool) -> bo
         )
 }
 
-/// The checkpoint attribute and inline body. Only a request's writer gets a store.
+/// The checkpoint's attributes and inline body. Only a request's writer gets a store. A checkpoint of a launch whose
+/// `seed` a host said names it (`data-seed`) and stays in the page: the runtime reads the seed before it boots
+/// (environment.js `placeReporter`), and the checkpoint is no shared file, being one request's.
 pub(crate) fn checkpoint<'a>(
     text: &'a str,
+    seed: Option<f64>,
     activate: ActivatePolicy,
     store: Option<&Checkpoints>,
 ) -> (String, &'a str) {
+    if let Some(seed) = seed {
+        return (
+            format!(" data-seed=\"{}\"", exact_runner::json::num(seed)),
+            text,
+        );
+    }
     match store.filter(|_| activate == ActivatePolicy::Interaction && text.len() > 1024) {
         Some(store) => (
             format!(
@@ -145,10 +154,39 @@ mod tests {
             (large.as_str(), ActivatePolicy::Never, Some(&store), false),
             (large.as_str(), ActivatePolicy::Interaction, None, false),
         ] {
-            let (src, body) = checkpoint(text, activate, owner);
+            let (src, body) = checkpoint(text, None, activate, owner);
             assert_eq!(!src.is_empty(), deferred);
             assert_eq!(body, if deferred { "" } else { text });
         }
+    }
+
+    /// A seeded launch's checkpoint names its seed, 0 too, and stays in the page however large; a checkpoint whose
+    /// text spells a seed, with none said, is named by the store as any other.
+    #[test]
+    fn a_seeded_checkpoint_names_its_seed_and_stays_inline() {
+        let store = Checkpoints::default();
+        let large = format!(
+            "{{\"location\":\"/\",\"seed\":7,\"time\":1,\"x\":\"{}\"}}",
+            "x".repeat(1025)
+        );
+        for (seed, named) in [(4_294_967_295.0, "4294967295"), (0.0, "0")] {
+            let (attributes, body) = checkpoint(
+                &large,
+                Some(seed),
+                ActivatePolicy::Interaction,
+                Some(&store),
+            );
+            assert_eq!(attributes, format!(" data-seed=\"{named}\""));
+            assert_eq!(body, large);
+        }
+        let (attributes, body) =
+            checkpoint(&large, None, ActivatePolicy::Interaction, Some(&store));
+        assert!(
+            attributes.starts_with(" data-src=\"/.exact/checkpoint/"),
+            "{attributes}"
+        );
+        assert!(!attributes.contains("data-seed"), "{attributes}");
+        assert_eq!(body, "");
     }
 
     #[test]

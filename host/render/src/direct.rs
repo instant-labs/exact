@@ -270,6 +270,7 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
     hand(rest.as_bytes());
     let checkpoint = page.checkpoint.clone();
     let digest = digest(&encoded(plan), location, &checkpoint, &document.root);
+    let seed = page.runner.said_seed();
     let close = body_close_js(
         shell,
         js,
@@ -278,6 +279,7 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
         activate,
         &wake,
         (&state.location, &checkpoint),
+        seed,
         checkpoints,
     );
     let to = boot.as_ref().map(|boot| boot.to(&document.controls));
@@ -294,6 +296,7 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
             document,
             head,
             checkpoint,
+            seed,
             digest,
             state,
             settled,
