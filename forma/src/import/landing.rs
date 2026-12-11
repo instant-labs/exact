@@ -635,15 +635,15 @@ mod tests {
 
     #[test]
     fn a_when_the_importer_takes_back_or_keeps_is_laid_as_it_will_be() {
-        let design = "forma app\n\naxes\n  theme = default | ocean\n\ntheme\n  s.primary: length = 1rem\n    when theme=default: 4px\n    when theme=ocean: 8px\n  derived: length = calc(s.primary + 1px)\n";
+        let design = "forma app\n\naxes\n  theme = default | ocean\n\ntheme\n  s.primary: length = 1em\n    when theme=default: 4px\n    when theme=ocean: 8px\n  derived: length = calc(s.primary + 1px)\n";
         let w = why(
             design,
-            &[token("s.primary", Some("length"), "1rem")],
+            &[token("s.primary", Some("length"), "1em")],
             &["theme"],
         );
         assert!(
             w[0].is_some(),
-            "its `when` lines taken back, 1rem is read: {w:?}"
+            "its `when` lines taken back, 1em is read: {w:?}"
         );
         let design = "forma app\n\naxes\n  dark-style = black | dim  under scheme=dark\n\ntheme\n  t.brand = #ffffff\n    when dark-style=dim: light-dark(#ffffff, #222222)\n";
         let w = why(design, &[token("t.brand", None, "#000000")], &[]);

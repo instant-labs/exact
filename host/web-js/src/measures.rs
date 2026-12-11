@@ -572,3 +572,28 @@ pub fn map(
         )
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passes_viewport_units_and_clamp_lengths_through_verbatim() {
+        for value in [
+            "100vw",
+            "100vh",
+            "50svw",
+            "50svh",
+            "80lvw",
+            "80lvh",
+            "100dvw",
+            "100dvh",
+            "10vmin",
+            "12vmax",
+            "clamp(16px, 1rem + 2vw, 48px)",
+            "calc(100vw - 32px)",
+        ] {
+            assert_eq!(css(Kind::Length, value), value);
+        }
+    }
+}

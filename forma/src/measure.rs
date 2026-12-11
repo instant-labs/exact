@@ -4,14 +4,14 @@
 //! and over base names the design leaves unset to a [`Residual`] (D11,
 //! stage 12 B2). A number is a number, or such a function over numbers.
 
+use crate::calc_length::{CalcLength, ViewportUnit, MAX_CALC_DEPTH, MAX_CALC_VALUES};
 use crate::css::Item;
 use crate::fold::{fail, FoldError, Folded, Named, Names};
 use crate::residual::Residual;
 use crate::residual::MAX_RESIDUAL_ATOMS;
 
-/// What QUEUE's `rem`/`em` item says a relative length inside a function
-/// waits on.
-const RELATIVE_IN_CALC: &str = "the kernel takes only px inside `calc()`, `min()`, `max()` and `clamp()` until QUEUE's item \"`rem`/`em` where the kernel still takes only `px`\"";
+/// Why `em` or a non-base named length inside a math function is refused.
+const EM_IN_CALC: &str = "`em` is not supported inside `calc()`, `min()`, `max()` or `clamp()`; write `rem`, `px`, or a viewport unit";
 
 /// A token's kind (D3), as the IR and the plan name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -86,7 +86,7 @@ pub enum Length {
     /// in its column (D11, stage 12 B2).
     Base(Residual),
     /// A CSS length math expression (`calc()`, `min()`, `max()`, `clamp()`)
-    /// over `px` and `rem` on a type token.
+    /// or viewport-percentage length over `px`, `rem`, and viewport units.
     Calc(crate::calc_length::CalcLength),
     /// `min(<text style>, <px>)` on a type token (matching `Unit::TextStyleAtMost`).
     Capped(String, f64),
@@ -211,7 +211,12 @@ pub(crate) fn inferred(items: &[Item], named: &dyn Fn(&str) -> bool) -> Option<K
         })
     }
     match items {
-        [Item::Dim(_, unit)] if matches!(unit.as_str(), "px" | "rem" | "em") => Some(Kind::Length),
+        [Item::Dim(_, unit)]
+            if matches!(unit.as_str(), "px" | "rem" | "em")
+                || ViewportUnit::parse(unit).is_some() =>
+        {
+            Some(Kind::Length)
+        }
         [Item::Number(_)] => Some(Kind::Number),
         [Item::Ident(name)] if named(name) => Some(Kind::Length),
         [Item::Func(f, args, _)] if matches!(f.as_str(), "calc" | "min" | "max" | "clamp") => {
@@ -239,13 +244,20 @@ pub(crate) fn length(
             "px" => Ok(Length::Px(*n)),
             "rem" => Ok(Length::Rem(*n)),
             "em" => Ok(Length::Em(*n)),
-            other => fail(
-                "forma-kind",
-                format!(
-                    "`{}{other}`: a length is px, `rem`, `em` or a named length",
-                    num(*n)
+            other => match ViewportUnit::parse(other) {
+                Some(vp) => Ok(if *n == 0.0 {
+                    Length::Px(0.0)
+                } else {
+                    Length::Calc(CalcLength::viewport(vp, *n))
+                }),
+                None => fail(
+                    "forma-kind",
+                    format!(
+                        "`{}{other}`: a length is px, `rem`, `em`, a viewport unit (`vw`, `vh`, `svw`, `svh`, `lvw`, `lvh`, `dvw`, `dvh`, `vmin`, `vmax`) or a named length",
+                        num(*n)
+                    ),
                 ),
-            ),
+            },
         },
         Item::Number(n) if *n == 0.0 => Ok(Length::Px(0.0)),
         Item::Number(n) => fail(
@@ -286,9 +298,30 @@ pub(crate) fn length(
                     Some(name) => Length::Named(name.to_string()),
                     None => Length::Base(r),
                 }),
+                Quantity::Calc(c) => {
+                    if c.value_count() > MAX_CALC_VALUES {
+                        return fail(
+                            "forma-length-size",
+                            format!("`{text}` holds more than {MAX_CALC_VALUES} values"),
+                        );
+                    }
+                    if c.css_depth() > MAX_CALC_DEPTH {
+                        return fail(
+                            "forma-value-depth",
+                            format!("`{text}` nests deeper than {MAX_CALC_DEPTH} functions"),
+                        );
+                    }
+                    if let Some(px) = c.as_px() {
+                        Ok(Length::Px(px))
+                    } else if let Some(rem) = c.as_rem() {
+                        Ok(Length::Rem(rem))
+                    } else {
+                        Ok(Length::Calc(c))
+                    }
+                }
                 Quantity::Number(_) => fail(
                     "forma-kind",
-                    format!("`{text}` is a number; a length's function folds to px"),
+                    format!("`{text}` is a number; a length's function folds to a length"),
                 ),
             }
         }
@@ -339,7 +372,7 @@ pub(crate) fn number(items: &[Item], names: &mut dyn Names) -> Result<f64, FoldE
         Item::Func(f, args, text) if matches!(f.as_str(), "calc" | "min" | "max" | "clamp") => {
             match func(f, args, text, names)? {
                 Quantity::Number(n) => Ok(n),
-                Quantity::Px(_) | Quantity::Base(_) => {
+                Quantity::Px(_) | Quantity::Base(_) | Quantity::Calc(_) => {
                     fail("forma-kind", format!("`{text}` is a length, not a number"))
                 }
             }
@@ -360,13 +393,14 @@ pub(crate) fn number(items: &[Item], names: &mut dyn Names) -> Result<f64, FoldE
     }
 }
 
-/// A function's operand: px, a plain number, or a length over base names
-/// the design leaves unset.
+/// A function's operand: px, a plain number, a length over base names
+/// the design leaves unset, or a symbolic `px`/`rem`/viewport calculation.
 #[derive(Debug, Clone, PartialEq)]
 enum Quantity {
     Px(f64),
     Number(f64),
     Base(Residual),
+    Calc(CalcLength),
 }
 
 impl Quantity {
@@ -379,7 +413,16 @@ impl Quantity {
         match self {
             Quantity::Px(n) => Some(Residual::px(n)),
             Quantity::Base(r) => Some(r),
-            Quantity::Number(_) => None,
+            Quantity::Number(_) | Quantity::Calc(_) => None,
+        }
+    }
+
+    /// A `px` or symbolic `rem`/viewport length as a [`CalcLength`].
+    fn calc(self) -> Option<CalcLength> {
+        match self {
+            Quantity::Px(n) => Some(CalcLength::px(n)),
+            Quantity::Calc(c) => Some(c),
+            Quantity::Number(_) | Quantity::Base(_) => None,
         }
     }
 }
@@ -389,6 +432,14 @@ fn based(r: Residual) -> Quantity {
     match r.constant() {
         Some(n) => Quantity::Px(n),
         None => Quantity::Base(r),
+    }
+}
+
+/// A [`CalcLength`] as a quantity: px when no `rem`, viewport unit, or comparison term remains.
+fn calc_qty(c: CalcLength) -> Quantity {
+    match c.as_px() {
+        Some(n) => Quantity::Px(n),
+        None => Quantity::Calc(c),
     }
 }
 
@@ -409,24 +460,44 @@ fn func(
     // a sum of many such tokens never builds one past the bound.
     let mut each = Vec::with_capacity(args.len());
     let mut atoms = 0;
+    let mut calc_values = 0;
     for a in args {
         let q = sum(a, text, names)?;
-        if let Quantity::Base(r) = &q {
-            atoms += r.atoms();
-            if atoms > MAX_RESIDUAL_ATOMS {
-                return too_large();
+        match &q {
+            Quantity::Base(r) => {
+                atoms += r.atoms();
+                if atoms > MAX_RESIDUAL_ATOMS {
+                    return too_large();
+                }
             }
+            Quantity::Calc(c) => {
+                calc_values += c.value_count();
+                if calc_values > MAX_CALC_VALUES {
+                    return fail(
+                        "forma-length-size",
+                        format!("`{text}` holds more than {MAX_CALC_VALUES} values"),
+                    );
+                }
+            }
+            _ => {}
         }
         each.push(q);
     }
-    bounded(func_of(f, each, text)?)
+    bounded(func_of(f, each, text)?, text)
 }
 
-/// `q`, or the refusal when it is a length over base names past
-/// [`MAX_RESIDUAL_ATOMS`].
-fn bounded(q: Quantity) -> Result<Quantity, FoldError> {
+/// `q`, or the refusal when it exceeds the residual or calc bounds.
+fn bounded(q: Quantity, text: &str) -> Result<Quantity, FoldError> {
     match &q {
         Quantity::Base(r) if r.atoms() > MAX_RESIDUAL_ATOMS => too_large(),
+        Quantity::Calc(c) if c.value_count() > MAX_CALC_VALUES => fail(
+            "forma-length-size",
+            format!("`{text}` holds more than {MAX_CALC_VALUES} values"),
+        ),
+        Quantity::Calc(c) if c.css_depth() > MAX_CALC_DEPTH => fail(
+            "forma-value-depth",
+            format!("`{text}` nests deeper than {MAX_CALC_DEPTH} functions"),
+        ),
         _ => Ok(q),
     }
 }
@@ -453,11 +524,17 @@ fn func_of(f: &str, mut each: Vec<Quantity>, text: &str) -> Result<Quantity, Fol
             format!("`{text}` mixes a length and a number"),
         );
     }
-    // Over a base name: kept, its px parts folded.
     let residual = each.iter().any(|q| matches!(q, Quantity::Base(_)));
+    let symbolic = each.iter().any(|q| matches!(q, Quantity::Calc(_)));
+    if residual && symbolic {
+        return fail(
+            "forma-kind",
+            format!("`{text}` mixes an unset base length with `rem` or a viewport unit"),
+        );
+    }
     let v = |q: &Quantity| match q {
         Quantity::Px(n) | Quantity::Number(n) => *n,
-        Quantity::Base(_) => f64::NAN,
+        Quantity::Base(_) | Quantity::Calc(_) => f64::NAN,
     };
     let pick = |pick: fn(f64, f64) -> f64| -> Quantity {
         let n = each[1..].iter().fold(v(&each[0]), |m, q| pick(m, v(q)));
@@ -474,6 +551,10 @@ fn func_of(f: &str, mut each: Vec<Quantity>, text: &str) -> Result<Quantity, Fol
             each.into_iter().filter_map(Quantity::residual).collect(),
             f == "max",
         ))),
+        ("min" | "max", _) if symbolic => Ok(calc_qty(CalcLength::pick(
+            each.into_iter().filter_map(Quantity::calc).collect(),
+            f == "max",
+        ))),
         ("min", _) => Ok(pick(f64::min)),
         ("max", _) => Ok(pick(f64::max)),
         ("clamp", 3) if residual => {
@@ -482,6 +563,13 @@ fn func_of(f: &str, mut each: Vec<Quantity>, text: &str) -> Result<Quantity, Fol
                 unreachable!("three lengths")
             };
             Ok(Quantity::Base(Residual::clamp(lo, mid, hi)))
+        }
+        ("clamp", 3) if symbolic => {
+            let mut c = each.into_iter().filter_map(Quantity::calc);
+            let (Some(lo), Some(mid), Some(hi)) = (c.next(), c.next(), c.next()) else {
+                unreachable!("three lengths")
+            };
+            Ok(calc_qty(CalcLength::clamp(lo, mid, hi)))
         }
         ("clamp", 3) => {
             let (lo, mid, hi) = (v(&each[0]), v(&each[1]), v(&each[2]));
@@ -516,6 +604,7 @@ fn sum(items: &[Item], text: &str, names: &mut dyn Names) -> Result<Quantity, Fo
     let mut out = first;
     for (op, term) in ops.into_iter().zip(terms) {
         let t = product(term, text, names)?;
+        let sign = if op == '+' { 1.0 } else { -1.0 };
         out = match (out, t) {
             (Quantity::Px(a), Quantity::Px(b)) => {
                 Quantity::Px(if op == '+' { a + b } else { a - b })
@@ -523,14 +612,25 @@ fn sum(items: &[Item], text: &str, names: &mut dyn Names) -> Result<Quantity, Fo
             (Quantity::Number(a), Quantity::Number(b)) => {
                 Quantity::Number(if op == '+' { a + b } else { a - b })
             }
+            (Quantity::Base(_), Quantity::Calc(_)) | (Quantity::Calc(_), Quantity::Base(_)) => {
+                return fail(
+                    "forma-kind",
+                    format!("`{text}` mixes an unset base length with `rem` or a viewport unit"),
+                );
+            }
+            (a @ Quantity::Calc(_), b) | (a, b @ Quantity::Calc(_)) if a.length() && b.length() => {
+                let (Some(a), Some(b)) = (a.calc(), b.calc()) else {
+                    unreachable!("two lengths")
+                };
+                bounded(calc_qty(a.plus(b, sign)), text)?
+            }
             (a, b) if a.length() && b.length() => {
-                let sign = if op == '+' { 1.0 } else { -1.0 };
                 let (Some(a), Some(b)) = (a.residual(), b.residual()) else {
                     unreachable!("two lengths")
                 };
                 // Bounded term by term: a sum of many such lengths stops
                 // as it passes the bound.
-                bounded(based(a.plus(b, sign)))?
+                bounded(based(a.plus(b, sign)), text)?
             }
             _ => return fail("forma-kind", format!("`{text}` adds a length and a number")),
         };
@@ -543,6 +643,7 @@ fn finite(q: Quantity, text: &str) -> Result<Quantity, FoldError> {
     let finite = match &q {
         Quantity::Px(n) | Quantity::Number(n) => n.is_finite(),
         Quantity::Base(r) => r.finite(),
+        Quantity::Calc(c) => c.finite(),
     };
     match finite {
         true => Ok(q),
@@ -593,14 +694,16 @@ fn product(items: &[Item], text: &str, names: &mut dyn Names) -> Result<Quantity
                 (Quantity::Base(r), Quantity::Number(b), '*')
                 | (Quantity::Number(b), Quantity::Base(r), '*') => based(r.times(b)),
                 (Quantity::Base(r), Quantity::Number(b), _) => based(r.over(b)),
-                (Quantity::Number(_), Quantity::Base(_), _) => {
+                (Quantity::Calc(c), Quantity::Number(b), '*')
+                | (Quantity::Number(b), Quantity::Calc(c), '*') => calc_qty(c.times(b)),
+                (Quantity::Calc(c), Quantity::Number(b), _) => calc_qty(c.over(b)),
+                (Quantity::Number(_), Quantity::Base(_) | Quantity::Calc(_), _) => {
                     return fail(
                         "forma-kind",
                         format!("`{text}`: a number over a length is no length"),
                     )
                 }
-                // A base name is a length: one times or over a length, a
-                // base name's or px, is no length.
+                // A length times or over a length is no length.
                 _ => {
                     return fail(
                         "forma-kind",
@@ -627,12 +730,18 @@ fn operand(item: &Item, text: &str, names: &mut dyn Names) -> Result<Quantity, F
     match item {
         Item::Number(n) => Ok(Quantity::Number(*n)),
         Item::Dim(n, unit) if unit == "px" => Ok(Quantity::Px(*n)),
-        Item::Dim(_, unit) if unit == "rem" || unit == "em" => {
-            fail("forma-kind", format!("`{text}`: {RELATIVE_IN_CALC}"))
+        Item::Dim(n, unit) if unit == "rem" => Ok(calc_qty(CalcLength::rem(*n))),
+        Item::Dim(n, unit) if ViewportUnit::parse(unit).is_some() => {
+            let vp = ViewportUnit::parse(unit).expect("checked");
+            Ok(calc_qty(CalcLength::viewport(vp, *n)))
         }
+        Item::Dim(_, unit) if unit == "em" => fail("forma-kind", format!("`{text}`: {EM_IN_CALC}")),
         Item::Dim(n, unit) => fail(
             "forma-kind",
-            format!("`{}{unit}` in `{text}`: a length is px here", num(*n)),
+            format!(
+                "`{}{unit}` in `{text}`: a length math operand uses `px`, `rem`, or a viewport unit",
+                num(*n)
+            ),
         ),
         Item::Func(f, args, inner)
             if matches!(f.as_str(), "calc" | "min" | "max" | "clamp" | "") =>
@@ -644,6 +753,8 @@ fn operand(item: &Item, text: &str, names: &mut dyn Names) -> Result<Quantity, F
         Item::Ident(name) => match names.named(name)? {
             Named::Number(n) => Ok(Quantity::Number(n)),
             Named::Length(Length::Px(n)) => Ok(Quantity::Px(n)),
+            Named::Length(Length::Rem(r)) => Ok(calc_qty(CalcLength::rem(r))),
+            Named::Length(Length::Calc(c)) => Ok(calc_qty(c)),
             // A token over base names, an alias of one among them: inlined.
             Named::Length(Length::Named(n)) if names.base(&n) => {
                 Ok(Quantity::Base(Residual::base(&n)))
@@ -655,9 +766,12 @@ fn operand(item: &Item, text: &str, names: &mut dyn Names) -> Result<Quantity, F
                 }
                 Ok(Quantity::Base(r))
             }
+            Named::Length(Length::Em(_)) => {
+                fail("forma-kind", format!("`{name}` in `{text}`: {EM_IN_CALC}"))
+            }
             Named::Length(_) => fail(
                 "forma-kind",
-                format!("`{name}` in `{text}`: {RELATIVE_IN_CALC}"),
+                format!("`{name}` in `{text}`: a named length cannot be used inside `calc()`, `min()`, `max()` or `clamp()`"),
             ),
             Named::Shadow(_) => fail(
                 "forma-kind",
@@ -682,5 +796,78 @@ fn operand(item: &Item, text: &str, names: &mut dyn Names) -> Result<Quantity, F
             format!("`{text}`: a percentage has no px at build"),
         ),
         _ => fail("forma-syntax", format!("`{text}` is not a calculation")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Mock;
+    impl Names for Mock {
+        fn named(&mut self, name: &str) -> Result<Named, FoldError> {
+            Ok(match name {
+                "space.rem" => Named::Length(Length::Rem(1.0)),
+                "hero.vw" => Named::Length(Length::Calc(CalcLength::viewport(ViewportUnit::Vw, 4.0))),
+                "bad.em" => Named::Length(Length::Em(1.5)),
+                _ => Named::Unknown,
+            })
+        }
+    }
+
+    #[test]
+    fn infers_and_folds_viewport_units_rem_and_clamp_lengths() {
+        for unit in [
+            "vw", "vh", "svw", "svh", "lvw", "lvh", "dvw", "dvh", "vmin", "vmax",
+        ] {
+            let src = format!("50{unit}");
+            let items = crate::css::parse(&src).unwrap();
+            assert_eq!(inferred(&items, &|_| false), Some(Kind::Length), "{src}");
+            let folded = length(&items, &mut Mock, &|_| false).unwrap();
+            assert_eq!(folded.css(), src, "{src}");
+        }
+
+        for (src, expected) in [
+            ("0vw", "0px"),
+            ("calc(100vw - 32px)", "calc(100vw - 32px)"),
+            ("clamp(16px, 2vw + 1rem, 48px)", "clamp(16px, 1rem + 2vw, 48px)"),
+            ("calc(space.rem + 4px)", "calc(1rem + 4px)"),
+            ("clamp(16px, hero.vw, 64px)", "clamp(16px, 4vw, 64px)"),
+            ("min(100svw, 1200px)", "min(100svw, 1200px)"),
+        ] {
+            let items = crate::css::parse(src).unwrap();
+            assert_eq!(inferred(&items, &|_| false), Some(Kind::Length), "{src}");
+            let folded = length(&items, &mut Mock, &|_| false).unwrap();
+            assert_eq!(folded.css(), expected, "{src}");
+        }
+    }
+
+    #[test]
+    fn refuses_em_in_calc_invalid_clamp_and_viewport_in_shadow() {
+        for bad in [
+            "calc(1em + 4px)",
+            "calc(bad.em + 4px)",
+            "clamp(16px, 2vw)",
+            "clamp(16px, 2vw, 32px, 48px)",
+            "calc(2vw * 3vw)",
+            "calc(10px / 2vw)",
+        ] {
+            let items = crate::css::parse(bad).unwrap();
+            assert!(
+                length(&items, &mut Mock, &|_| false).is_err(),
+                "{bad} should be refused"
+            );
+        }
+        // Shadows still refuse bare viewport units and calc/clamp over viewport units.
+        for bad_shadow in [
+            "0 2vw 4px #000000",
+            "0 clamp(2px, 1vw, 8px) 4px #000000",
+            "0 hero.vw 4px #000000",
+        ] {
+            assert!(
+                crate::shadow::fold(bad_shadow, false, &mut Mock).is_err(),
+                "{bad_shadow} should be refused in shadow"
+            );
+        }
     }
 }

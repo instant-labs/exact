@@ -64,7 +64,15 @@ fn length(l: &Length, vocab: &Vocab) -> (Json, Option<String>) {
             Some(r.css()),
         ),
         Length::Calc(c) => (
-            dimension(c.eval(ROOT_PX).unwrap_or(1.0), "px"),
+            dimension(
+                c.eval_with_viewport(
+                    ROOT_PX,
+                    crate::calc_length::DEFAULT_VIEWPORT_W,
+                    crate::calc_length::DEFAULT_VIEWPORT_H,
+                )
+                .unwrap_or(1.0),
+                "px",
+            ),
             Some(c.css()),
         ),
         Length::Capped(style, cap) => (
@@ -653,5 +661,31 @@ mod bezier_case_tests {
             bezier("Cubic-Bezier(0.25, 0.1, 0.25, 1)"),
             Some([0.25, 0.1, 0.25, 1.0])
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exports_viewport_and_clamp_lengths_with_representative_1280x800_px() {
+        let vocab = Vocab::default();
+        let vw = Value::Length(Length::Calc(crate::calc_length::CalcLength::viewport(
+            crate::calc_length::ViewportUnit::Vw,
+            50.0,
+        )));
+        let w = written(&vw, false, &vocab).unwrap();
+        assert_eq!(w.ty, "dimension");
+        assert_eq!(w.value, json!({ "value": 640.0, "unit": "px" }));
+        assert_eq!(w.exact.get("lossy"), Some(&json!("50vw")));
+
+        let vmin = Value::Length(Length::Calc(crate::calc_length::CalcLength::viewport(
+            crate::calc_length::ViewportUnit::Vmin,
+            10.0,
+        )));
+        let w = written(&vmin, false, &vocab).unwrap();
+        assert_eq!(w.value, json!({ "value": 80.0, "unit": "px" }));
+        assert_eq!(w.exact.get("lossy"), Some(&json!("10vmin")));
     }
 }

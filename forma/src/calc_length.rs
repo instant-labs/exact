@@ -1,12 +1,12 @@
-//! CSS length math over `px` and `rem` for type tokens (`calc()`, `min()`,
-//! `max()`, `clamp()`, CSS Values 4 §10; LLP 1121 D3, D6).
+//! CSS length math over `px`, `rem`, and viewport-percentage units (`calc()`,
+//! `min()`, `max()`, `clamp()`, CSS Values 4 §6.1.2, §10; LLP 1121 D3, D6).
 //!
 //! Pure `px` expressions fold to [`Length::Px`], pure `rem` expressions to
-//! [`Length::Rem`], and mixed `px`/`rem` expressions keep a canonical, bounded
-//! [`CalcLength`] that every host evaluates against its root font size (16 px
-//! default on web/Android, 17 pt default on iOS, scaling with Dynamic Type and
-//! browser text size). A two-argument `min(<text style>, <px>)` folds to
-//! [`Length::Capped`], matching the kernel's `Unit::TextStyleAtMost`.
+//! [`Length::Rem`], and viewport-unit or mixed expressions keep a canonical,
+//! bounded [`CalcLength`] that every host evaluates against its root font size
+//! (16 px default on web/Android, 17 pt default on iOS) and viewport size.
+//! A two-argument `min(<text style>, <px>)` folds to [`Length::Capped`],
+//! matching the kernel's `Unit::TextStyleAtMost`.
 
 use crate::css::{self, Item};
 use crate::fold::{fail, FoldError, Named, Names};
@@ -24,13 +24,97 @@ pub const MAX_CALC_DEPTH: usize = 32;
 /// positive and to produce a fallback pixel size for DTCG export.
 pub(crate) const DEFAULT_ROOT_PX: f64 = 16.0;
 
-/// A canonical CSS length math expression over `px` and `rem`.
+/// Representative fallback viewport width (1280 px) for checking positive type
+/// sizes and producing DTCG export fallback pixels.
+pub(crate) const DEFAULT_VIEWPORT_W: f64 = 1280.0;
+
+/// Representative fallback viewport height (800 px) for checking positive type
+/// sizes and producing DTCG export fallback pixels.
+pub(crate) const DEFAULT_VIEWPORT_H: f64 = 800.0;
+
+/// CSS viewport-percentage length units (CSS Values 4 §6.1.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum ViewportUnit {
+    Vw,
+    Vh,
+    Svw,
+    Svh,
+    Lvw,
+    Lvh,
+    Dvw,
+    Dvh,
+    Vmin,
+    Vmax,
+}
+
+impl ViewportUnit {
+    /// Every viewport unit in longest-first order for suffix parsing.
+    pub(crate) const ALL: [Self; 10] = [
+        Self::Vmin,
+        Self::Vmax,
+        Self::Svw,
+        Self::Svh,
+        Self::Lvw,
+        Self::Lvh,
+        Self::Dvw,
+        Self::Dvh,
+        Self::Vw,
+        Self::Vh,
+    ];
+
+    /// Parse a CSS viewport unit identifier.
+    pub(crate) fn parse(unit: &str) -> Option<Self> {
+        match unit {
+            "vw" => Some(Self::Vw),
+            "vh" => Some(Self::Vh),
+            "svw" => Some(Self::Svw),
+            "svh" => Some(Self::Svh),
+            "lvw" => Some(Self::Lvw),
+            "lvh" => Some(Self::Lvh),
+            "dvw" => Some(Self::Dvw),
+            "dvh" => Some(Self::Dvh),
+            "vmin" => Some(Self::Vmin),
+            "vmax" => Some(Self::Vmax),
+            _ => None,
+        }
+    }
+
+    /// Canonical CSS unit spelling.
+    pub(crate) fn css(self) -> &'static str {
+        match self {
+            Self::Vw => "vw",
+            Self::Vh => "vh",
+            Self::Svw => "svw",
+            Self::Svh => "svh",
+            Self::Lvw => "lvw",
+            Self::Lvh => "lvh",
+            Self::Dvw => "dvw",
+            Self::Dvh => "dvh",
+            Self::Vmin => "vmin",
+            Self::Vmax => "vmax",
+        }
+    }
+
+    /// CSS pixels per 1 unit at viewport `(vw_px, vh_px)`.
+    pub(crate) fn basis_px(self, vw_px: f64, vh_px: f64) -> f64 {
+        match self {
+            Self::Vw | Self::Svw | Self::Lvw | Self::Dvw => vw_px / 100.0,
+            Self::Vh | Self::Svh | Self::Lvh | Self::Dvh => vh_px / 100.0,
+            Self::Vmin => vw_px.min(vh_px) / 100.0,
+            Self::Vmax => vw_px.max(vh_px) / 100.0,
+        }
+    }
+}
+
+/// A canonical CSS length math expression over `px`, `rem`, and viewport units.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CalcLength {
     /// Nested comparison terms and their non-zero finite coefficients, in written order.
     pub terms: Vec<(CalcTerm, f64)>,
     /// Coefficient of `rem` (`0.0` when absent).
     pub rem: f64,
+    /// Viewport-percentage terms and their non-zero finite coefficients, in canonical unit order.
+    pub(crate) vp: Vec<(ViewportUnit, f64)>,
     /// Constant pixel offset (`0.0` when absent).
     pub px: f64,
 }
@@ -51,6 +135,7 @@ impl CalcLength {
         Self {
             terms: Vec::new(),
             rem: 0.0,
+            vp: Vec::new(),
             px: clean_zero(n),
         }
     }
@@ -59,6 +144,18 @@ impl CalcLength {
         Self {
             terms: Vec::new(),
             rem: clean_zero(r),
+            vp: Vec::new(),
+            px: 0.0,
+        }
+    }
+
+    pub(crate) fn viewport(unit: ViewportUnit, n: f64) -> Self {
+        let c = clean_zero(n);
+        let vp = if c == 0.0 { Vec::new() } else { vec![(unit, c)] };
+        Self {
+            terms: Vec::new(),
+            rem: 0.0,
+            vp,
             px: 0.0,
         }
     }
@@ -67,25 +164,47 @@ impl CalcLength {
         Self {
             terms: vec![(term, 1.0)],
             rem: 0.0,
+            vp: Vec::new(),
             px: 0.0,
         }
     }
 
-    /// Constant px when neither `rem` nor any comparison term remains.
+    /// Constant px when neither `rem`, any viewport unit, nor any comparison term remains.
     pub fn as_px(&self) -> Option<f64> {
-        (self.terms.is_empty() && self.rem == 0.0).then_some(self.px)
+        (self.terms.is_empty() && self.rem == 0.0 && self.vp.is_empty()).then_some(self.px)
     }
 
-    /// Pure `rem` when neither `px` nor any comparison term remains.
+    /// Pure `rem` when neither `px`, any viewport unit, nor any comparison term remains.
     pub fn as_rem(&self) -> Option<f64> {
-        (self.terms.is_empty() && self.px == 0.0 && self.rem != 0.0).then_some(self.rem)
+        (self.terms.is_empty() && self.px == 0.0 && self.vp.is_empty() && self.rem != 0.0)
+            .then_some(self.rem)
     }
 
-    fn plus(mut self, other: Self, sign: f64) -> Self {
+    /// Pure single viewport-unit length when neither `px`, `rem`, nor any comparison term remains.
+    pub(crate) fn as_viewport(&self) -> Option<(ViewportUnit, f64)> {
+        match self.vp.as_slice() {
+            [(u, n)] if self.terms.is_empty() && self.rem == 0.0 && self.px == 0.0 => Some((*u, *n)),
+            _ => None,
+        }
+    }
+
+    /// Whether this expression references any viewport-percentage unit.
+    pub fn has_viewport(&self) -> bool {
+        !self.vp.is_empty()
+            || self.terms.iter().any(|(t, _)| match t {
+                CalcTerm::Min(a) | CalcTerm::Max(a) => a.iter().any(Self::has_viewport),
+                CalcTerm::Clamp(a) => a.iter().any(Self::has_viewport),
+            })
+    }
+
+    pub(crate) fn plus(mut self, other: Self, sign: f64) -> Self {
         for (term, c) in other.terms {
             self.add_term(term, sign * c);
         }
         self.rem = clean_zero(self.rem + sign * other.rem);
+        for (unit, c) in other.vp {
+            self.add_vp(unit, sign * c);
+        }
         self.px = clean_zero(self.px + sign * other.px);
         self
     }
@@ -98,11 +217,27 @@ impl CalcLength {
         self.terms.retain(|(_, c)| *c != 0.0);
     }
 
-    fn times(self, n: f64) -> Self {
+    fn add_vp(&mut self, unit: ViewportUnit, c: f64) {
+        let c = clean_zero(c);
+        if c == 0.0 {
+            return;
+        }
+        match self.vp.binary_search_by_key(&unit, |(u, _)| *u) {
+            Ok(i) => {
+                self.vp[i].1 = clean_zero(self.vp[i].1 + c);
+                if self.vp[i].1 == 0.0 {
+                    self.vp.remove(i);
+                }
+            }
+            Err(i) => self.vp.insert(i, (unit, c)),
+        }
+    }
+
+    pub(crate) fn times(self, n: f64) -> Self {
         self.scaled(|c| c * n)
     }
 
-    fn over(self, n: f64) -> Self {
+    pub(crate) fn over(self, n: f64) -> Self {
         self.scaled(|c| c / n)
     }
 
@@ -112,18 +247,24 @@ impl CalcLength {
         }
         self.terms.retain(|(_, c)| *c != 0.0);
         self.rem = clean_zero(f(self.rem));
+        for (_, c) in &mut self.vp {
+            *c = clean_zero(f(*c));
+        }
+        self.vp.retain(|(_, c)| *c != 0.0);
         self.px = clean_zero(f(self.px));
         self
     }
 
-    /// Fold `min(...)` or `max(...)`, merging pure-`px` arguments together and
-    /// pure-`rem` arguments together (valid because `root_font_size > 0`) at
-    /// the position of the first argument of that kind.
-    fn pick(args: Vec<Self>, max: bool) -> Self {
+    /// Fold `min(...)` or `max(...)`, merging pure-`px` arguments together,
+    /// pure-`rem` arguments together, and pure same-viewport-unit arguments
+    /// together (valid because root font size and viewport dimensions are positive)
+    /// at the position of the first argument of that kind.
+    pub(crate) fn pick(args: Vec<Self>, max: bool) -> Self {
         let better = |a: f64, b: f64| if max { a.max(b) } else { a.min(b) };
         let mut out: Vec<Self> = Vec::with_capacity(args.len());
         let mut px_slot: Option<usize> = None;
         let mut rem_slot: Option<usize> = None;
+        let mut vp_slots: Vec<(ViewportUnit, usize)> = Vec::new();
         for a in args {
             if let Some(n) = a.as_px() {
                 match px_slot {
@@ -141,6 +282,17 @@ impl CalcLength {
                         out.push(Self::rem(r));
                     }
                 }
+            } else if let Some((unit, n)) = a.as_viewport() {
+                match vp_slots.iter().find(|(u, _)| *u == unit).map(|(_, i)| *i) {
+                    Some(i) => {
+                        let next = clean_zero(better(out[i].vp[0].1, n));
+                        out[i] = Self::viewport(unit, next);
+                    }
+                    None => {
+                        vp_slots.push((unit, out.len()));
+                        out.push(Self::viewport(unit, n));
+                    }
+                }
             } else if !out.contains(&a) {
                 out.push(a);
             }
@@ -155,19 +307,27 @@ impl CalcLength {
         })
     }
 
-    fn clamp(lo: Self, mid: Self, hi: Self) -> Self {
+    pub(crate) fn clamp(lo: Self, mid: Self, hi: Self) -> Self {
         if let (Some(a), Some(b), Some(c)) = (lo.as_px(), mid.as_px(), hi.as_px()) {
             return Self::px(b.min(c).max(a));
         }
         if let (Some(a), Some(b), Some(c)) = (lo.as_rem(), mid.as_rem(), hi.as_rem()) {
             return Self::rem(b.min(c).max(a));
         }
+        if let (Some((ua, a)), Some((ub, b)), Some((uc, c))) =
+            (lo.as_viewport(), mid.as_viewport(), hi.as_viewport())
+        {
+            if ua == ub && ub == uc {
+                return Self::viewport(ua, b.min(c).max(a));
+            }
+        }
         Self::term(CalcTerm::Clamp(Box::new([lo, mid, hi])))
     }
 
-    fn finite(&self) -> bool {
+    pub(crate) fn finite(&self) -> bool {
         self.px.is_finite()
             && self.rem.is_finite()
+            && self.vp.iter().all(|(_, c)| c.is_finite())
             && self.terms.iter().all(|(t, c)| {
                 c.is_finite()
                     && match t {
@@ -186,7 +346,8 @@ impl CalcLength {
         if self.rem != 0.0 {
             n += 1;
         }
-        if self.px != 0.0 || (self.terms.is_empty() && self.rem == 0.0) {
+        n += self.vp.len();
+        if self.px != 0.0 || (self.terms.is_empty() && self.rem == 0.0 && self.vp.is_empty()) {
             n += 1;
         }
         n
@@ -194,8 +355,15 @@ impl CalcLength {
 
     /// Maximum nesting depth `css()` emits, matching `kernel::style::calc::MAX_DEPTH`.
     pub fn css_depth(&self) -> usize {
+        if self.as_viewport().is_some() {
+            return 0;
+        }
         match self.terms.as_slice() {
-            [(term, c)] if *c == 1.0 && self.rem == 0.0 && self.px == 0.0 => term.depth(),
+            [(term, c)]
+                if *c == 1.0 && self.rem == 0.0 && self.vp.is_empty() && self.px == 0.0 =>
+            {
+                term.depth()
+            }
             _ => 1 + self.inner_depth(),
         }
     }
@@ -204,9 +372,16 @@ impl CalcLength {
         self.terms.iter().map(|(t, _)| t.depth()).max().unwrap_or(0)
     }
 
-    /// Evaluate at `root_px` per CSS Values 4 §10.9; `None` when non-finite.
+    /// Evaluate at `root_px` and the representative `1280×800` viewport per CSS
+    /// Values 4 §10.9; `None` when non-finite.
     pub fn eval(&self, root_px: f64) -> Option<f64> {
-        let v = self.eval_inner(root_px);
+        self.eval_with_viewport(root_px, DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H)
+    }
+
+    /// Evaluate at `root_px` and viewport `(vw_px, vh_px)` per CSS Values 4 §10.9;
+    /// `None` when non-finite.
+    pub fn eval_with_viewport(&self, root_px: f64, vw_px: f64, vh_px: f64) -> Option<f64> {
+        let v = self.eval_inner(root_px, vw_px, vh_px);
         if v.is_nan() {
             Some(0.0)
         } else {
@@ -214,24 +389,27 @@ impl CalcLength {
         }
     }
 
-    fn eval_inner(&self, root_px: f64) -> f64 {
+    fn eval_inner(&self, root_px: f64, vw_px: f64, vh_px: f64) -> f64 {
         let mut out = self.rem * root_px + self.px;
+        for &(unit, c) in &self.vp {
+            out += c * unit.basis_px(vw_px, vh_px);
+        }
         for (term, c) in &self.terms {
             let v = match term {
                 CalcTerm::Min(args) => args
                     .iter()
-                    .map(|a| a.eval_inner(root_px))
+                    .map(|a| a.eval_inner(root_px, vw_px, vh_px))
                     .fold(f64::INFINITY, |m, v| nan_or(m, v, f64::min)),
                 CalcTerm::Max(args) => args
                     .iter()
-                    .map(|a| a.eval_inner(root_px))
+                    .map(|a| a.eval_inner(root_px, vw_px, vh_px))
                     .fold(f64::NEG_INFINITY, |m, v| nan_or(m, v, f64::max)),
                 CalcTerm::Clamp(args) => {
                     let [lo, mid, hi] = &**args;
                     let (lo, mid, hi) = (
-                        lo.eval_inner(root_px),
-                        mid.eval_inner(root_px),
-                        hi.eval_inner(root_px),
+                        lo.eval_inner(root_px, vw_px, vh_px),
+                        mid.eval_inner(root_px, vw_px, vh_px),
+                        hi.eval_inner(root_px, vw_px, vh_px),
                     );
                     nan_or(nan_or(mid, hi, f64::min), lo, f64::max)
                 }
@@ -243,8 +421,15 @@ impl CalcLength {
 
     /// Canonical CSS text that both browsers and `exact_kernel::style::calc` parse.
     pub fn css(&self) -> String {
+        if let Some((unit, n)) = self.as_viewport() {
+            return format!("{}{}", num(n), unit.css());
+        }
         match self.terms.as_slice() {
-            [(term, c)] if *c == 1.0 && self.rem == 0.0 && self.px == 0.0 => term.css(),
+            [(term, c)]
+                if *c == 1.0 && self.rem == 0.0 && self.vp.is_empty() && self.px == 0.0 =>
+            {
+                term.css()
+            }
             _ => format!("calc({})", self.sum_css()),
         }
     }
@@ -272,6 +457,12 @@ impl CalcLength {
             let follow = format!("{}rem", num(self.rem.abs()));
             let lead = format!("{}rem", num(self.rem));
             pieces.push((self.rem < 0.0, lead, follow));
+        }
+        for &(unit, c) in &self.vp {
+            let suffix = unit.css();
+            let follow = format!("{}{suffix}", num(c.abs()));
+            let lead = format!("{}{suffix}", num(c));
+            pieces.push((c < 0.0, lead, follow));
         }
         if self.px != 0.0 || pieces.is_empty() {
             let follow = format!("{}px", num(self.px.abs()));
@@ -720,13 +911,20 @@ fn eval_operand(
         Item::Number(n) => Ok(Qty::Number(*n)),
         Item::Dim(n, unit) if unit == "px" => Ok(Qty::Length(CalcLength::px(*n))),
         Item::Dim(n, unit) if unit == "rem" => Ok(Qty::Length(CalcLength::rem(*n))),
+        Item::Dim(n, unit) if ViewportUnit::parse(unit).is_some() => {
+            let vp = ViewportUnit::parse(unit).expect("checked");
+            Ok(Qty::Length(CalcLength::viewport(vp, *n)))
+        }
         Item::Dim(_, unit) if unit == "em" => fail(
             "forma-kind",
-            format!("`{text}`: `em` is not supported inside `calc()`, `min()`, `max()` or `clamp()`; write `rem` or `px`"),
+            format!("`{text}`: `em` is not supported inside `calc()`, `min()`, `max()` or `clamp()`; write `rem`, `px`, or a viewport unit"),
         ),
         Item::Dim(n, unit) => fail(
             "forma-kind",
-            format!("`{}{unit}` in `{text}`: a type token's math length uses `px` or `rem`", num(*n)),
+            format!(
+                "`{}{unit}` in `{text}`: a math length uses `px`, `rem`, or a viewport unit (`vw`, `vh`, `svw`, `svh`, `lvw`, `lvh`, `dvw`, `dvh`, `vmin`, `vmax`)",
+                num(*n)
+            ),
         ),
         Item::Func(f, args, inner)
             if matches!(f.as_str(), "calc" | "min" | "max" | "clamp" | "") =>
@@ -756,7 +954,7 @@ fn eval_operand(
             Named::Length(Length::Calc(c)) => Ok(Qty::Length(c)),
             Named::Length(Length::Em(_)) => fail(
                 "forma-kind",
-                format!("`{name}` in `{text}`: `em` is not supported inside `calc()`, `min()`, `max()` or `clamp()`; write `rem` or `px`"),
+                format!("`{name}` in `{text}`: `em` is not supported inside `calc()`, `min()`, `max()` or `clamp()`; write `rem`, `px`, or a viewport unit"),
             ),
             Named::Length(Length::Named(n)) if is_text_style(&n, named) => fail(
                 "forma-kind",
@@ -815,6 +1013,7 @@ mod tests {
             Ok(match name {
                 "min.px" => Named::Length(Length::Px(23.0)),
                 "scale.rem" => Named::Length(Length::Rem(1.3529)),
+                "fluid.vw" => Named::Length(Length::Calc(CalcLength::viewport(ViewportUnit::Vw, 4.0))),
                 "factor" => Named::Number(2.0),
                 "bad.em" => Named::Length(Length::Em(1.2)),
                 "style.body" => Named::Length(Length::Named("-exact-body".into())),
@@ -894,19 +1093,82 @@ mod tests {
     }
 
     #[test]
+    fn folds_viewport_units_and_fluid_clamp_expressions() {
+        for unit in [
+            "vw", "vh", "svw", "svh", "lvw", "lvh", "dvw", "dvh", "vmin", "vmax",
+        ] {
+            let expr = format!("calc(2{unit} + 3{unit})");
+            let l = fold_math(&expr, &mut Mock, &named, true, true).unwrap();
+            assert_eq!(l.css(), format!("5{unit}"), "{expr}");
+            let Length::Calc(ref c) = l else {
+                panic!("expected Calc for {expr}");
+            };
+            assert!(c.has_viewport());
+            assert_eq!(c.css_depth(), 0);
+        }
+
+        let fluid = fold_math(
+            "clamp(16px, 1rem + 2vw, 48px)",
+            &mut Mock,
+            &named,
+            true,
+            true,
+        )
+        .unwrap();
+        assert_eq!(fluid.css(), "clamp(16px, 1rem + 2vw, 48px)");
+        let Length::Calc(ref c) = fluid else {
+            panic!("expected Calc");
+        };
+        // At 1280x800 & 16px root: 16 + 2 * 12.8 = 41.6px.
+        assert!((c.eval(16.0).unwrap() - 41.6).abs() < 1e-9);
+        // At 320x640 & 16px root: 16 + 2 * 3.2 = 22.4px.
+        assert!((c.eval_with_viewport(16.0, 320.0, 640.0).unwrap() - 22.4).abs() < 1e-9);
+        // At 2560x1440 & 16px root: clamps at 48px.
+        assert_eq!(c.eval_with_viewport(16.0, 2560.0, 1440.0), Some(48.0));
+
+        // Same-unit viewport min/max/clamp fold; mixed viewport units stay symbolic.
+        assert_eq!(
+            fold_math("min(10vw, 20vw)", &mut Mock, &named, true, true)
+                .unwrap()
+                .css(),
+            "10vw"
+        );
+        assert_eq!(
+            fold_math("clamp(10dvh, 15dvh, 20dvh)", &mut Mock, &named, true, true)
+                .unwrap()
+                .css(),
+            "15dvh"
+        );
+        assert_eq!(
+            fold_math("min(10vw, 20vh)", &mut Mock, &named, true, true)
+                .unwrap()
+                .css(),
+            "min(10vw, 20vh)"
+        );
+        assert_eq!(
+            fold_math("max(23px, fluid.vw)", &mut Mock, &named, true, true)
+                .unwrap()
+                .css(),
+            "max(23px, 4vw)"
+        );
+    }
+
+    #[test]
     fn refuses_invalid_and_nonpositive_math() {
         for bad in [
             "max(23px, 1.5em)",
             "max(23px, bad.em)",
             "max(23px, 50%)",
-            "max(23px, 10vw)",
+            "max(23px, 10ch)",
             "max(23px, 2)",
             "max(2, 3)",
             "calc(1rem * 2px)",
+            "calc(1vw * 2vw)",
             "calc(1rem / 0)",
             "min(0px, 1rem)",
             "max(-10px, -1rem)",
             "clamp(14px, 1rem)",
+            "clamp(14px, 2vw, 32px, 48px)",
             "calc(1rem, 2px)",
             "max(-exact-body, 24px)",
             "min(-exact-body, 1.5rem)",
