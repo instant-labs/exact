@@ -68,6 +68,7 @@ fn served_with_held(source: &str) -> (String, String, String, String) {
         let writing = Writing {
             js_target: true,
             tables: Some(&tables),
+            prioritize_image: true,
             ..Writing::at(host.location())
         };
         let (free, _) = project_tree(&tree, host.runner(), writing).unwrap();
@@ -1179,4 +1180,54 @@ component App
             "{id} must record data-exact-hidden in bound: {entry}"
         );
     }
+}
+
+/// The render host's writer without a kernel (`project_tree`) serves what the runtime writes beside a
+/// bound row as a kernel's page does: a bound edge's mark while the edge holds a value, and the leading
+/// a bound size's text style gives a bound leading to fall back on, a relative length it resolves itself.
+#[test]
+fn the_instance_tree_serves_the_runtimes_bound_writes_as_a_kernel_does() {
+    struct NoData;
+    impl exact_runner::DataSource for NoData {
+        fn query(
+            &mut self,
+            source: &str,
+            _: &[exact_plan::Value],
+        ) -> Result<exact_plan::Value, exact_runner::DataError> {
+            Err(exact_runner::DataError::UnknownSource(source.into()))
+        }
+    }
+    exact_web::link(exact_web_capabilities::ALL);
+    let plan = contract::compile(concat!(
+        "component App\n  state size = \"-exact-title1\"\n  state lead = 2\n  state edge = 1\n  view\n    column\n",
+        "      text \"a\" font-size=size line-height=lead\n",
+        "      column border-top-width=edge border-top-style=\"solid\"\n        text \"c\"\n",
+    ))
+    .unwrap();
+    let out = crate::emit::emit(&plan, false, false).unwrap();
+    let tables = exact_web::document::NodeTables::parse(out.nodes.as_bytes()).unwrap();
+    let mut runner = exact_runner::Runner::boot(
+        plan,
+        NoData,
+        exact_kernel::Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let doc = exact_web::document::project_for_js_with(&runner, "/", Some(&tables)).unwrap();
+    let combined = format!("{}{}", doc.root, doc.held);
+    for written in [
+        "--exact-style-line-height:var(--exact-said-line-height,",
+        " data-exact-top-width",
+    ] {
+        assert!(combined.contains(written), "{written}: {combined}");
+    }
+    let tree = runner.document_tree().unwrap();
+    let writing = exact_web::document::Writing {
+        tables: Some(&tables),
+        ..exact_web::document::Writing::at("/")
+    };
+    let (free, _) = exact_web::document::project_tree(&tree, &runner, writing).unwrap();
+    assert_eq!(free.root, doc.root);
+    assert_eq!(free.held, doc.held);
 }
