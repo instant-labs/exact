@@ -783,6 +783,7 @@ export function commit(f, what = 'commit', finished, presenceSnap = false, recor
     });
   }
   Probes?.capture();
+  const profileStart = globalThis.__exactProfile ? performance.now() : 0;
   const commitInputAt = CurrentInputAt;
   const attempt = (Writes = []);
   const touched = globalThis.__exactCommitTraps !== false ? new Set() : null;
@@ -1091,7 +1092,16 @@ export function commit(f, what = 'commit', finished, presenceSnap = false, recor
           return commandsSuspended || result;
         },
       });
-    } finally { stopPublishing(); }
+    } finally {
+      stopPublishing();
+      if (globalThis.__exactProfile) {
+        globalThis.__exactTraceHooks?.span(`commit:${what}`, profileStart, performance.now(), {
+          track: 'Commits',
+          color: ok ? 'primary' : 'error',
+          properties: { what, effects: EffectRuns - beforeEffects, epoch: clock.epoch },
+        });
+      }
+    }
   };
   const afterHostCommands = () => {
     if (!Output?.settled(cmds)) {

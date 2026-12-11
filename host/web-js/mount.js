@@ -1082,6 +1082,7 @@ export function flushOverlapping(mask) {
   FlushMask = mergeMask(prevFlush, mask);
   AdoptTarget = null;
   AdoptStart = performance.now();
+  const flushStart = globalThis.__exactProfile ? AdoptStart : 0;
   AdoptBy = AdoptStart + SLICE_MS;
   AdoptArms = 0;
   let adoptedAny = false;
@@ -1103,7 +1104,15 @@ export function flushOverlapping(mask) {
     AdoptBy = prevBy;
     AdoptArms = prevArms;
   }
-  if (adoptedAny && !Poisoned) settleSlice();
+  if (adoptedAny && !Poisoned) {
+    settleSlice();
+    if (globalThis.__exactProfile) {
+      globalThis.__exactTraceHooks?.span('adopt.flushOverlapping', flushStart, performance.now(), {
+        track: 'Mount',
+        color: 'tertiary',
+      });
+    }
+  }
   if (!LazyRows.size) Hooks.beforeCommitWrite = null;
 }
 // A language change adopts every waiting row, whose text is the render's (language-assets.js; a build with languages
@@ -1251,8 +1260,8 @@ function slice() {
   AdoptStart = start;
   AdoptBy = end;
   AdoptArms = 0;
+  let ran = 0;
   try {
-    let ran = 0;
     while (LazyAt < Lazy.length && !Poisoned) {
       const t = performance.now();
       if (t >= end || (ran && t >= start && inputPending())) break;
@@ -1267,6 +1276,13 @@ function slice() {
   }
   if (Poisoned) LazyAt = Lazy.length;
   else settleSlice();
+  if (globalThis.__exactProfile) {
+    globalThis.__exactTraceHooks?.span('adopt.slice', start, performance.now(), {
+      track: 'Mount',
+      color: 'primary-light',
+      properties: { units: ran, remaining: Lazy.length - LazyAt },
+    });
+  }
   if (LazyAt < Lazy.length) {
     if (BOOT_AUTOFOCUS) resumeAutofocus();
     LazyTask = scheduleSlice(slice);
@@ -1318,6 +1334,7 @@ export function flushReplay() {
 /** Build the view into `#exact-root` and start the clock. */
 export function mount(f, after, defer, opts) {
   if (opts?.asyncBoot) return mountAsync(f, after, defer);
+  const profileStart = globalThis.__exactProfile ? performance.now() : 0;
   PendingReplay = null;
   const root = document.getElementById('exact-root');
   // A press on a `retainFocus` node keeps the focus where it is (an
@@ -1505,6 +1522,13 @@ export function mount(f, after, defer, opts) {
     else runReplay();
     const out = after?.();
     if (DOCUMENTS && after) flushReplay();
+    if (globalThis.__exactProfile) {
+      globalThis.__exactTraceHooks?.span(Adopted ? 'adopt' : 'boot', profileStart, performance.now(), {
+        track: 'Mount',
+        color: Adopted ? 'primary' : 'secondary',
+        properties: { lazy: Lazy?.length ?? 0 },
+      });
+    }
     return out;
   };
   const qBefore = data.q.length;

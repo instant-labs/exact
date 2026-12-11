@@ -148,7 +148,9 @@ export function mainBootWaits({ faces, documents, production, hasMd, languages, 
     ...(!faces && readyGuards.length ? [`if (${readyGuards.join(' || ')}) { exact.ready = new Promise((r, j) => { booted = r; bootFailed = j; });${production ? '' : ' clock.agent = agentMode();'} }`] : []),
     languages
       ? `const go = (f, module) => { const waits = Promise.all([${langOuter.join(', ')}${langOuter.length ? ', ' : ''}Promise.race([Promise.all([${langInner.join(', ')}]), exact.languageLaunch.deadline])]); return (aheadOf([waits]) ?? waits).then(() => inLanguage(f)).catch(e => { bootFailed?.(e); const l = exact.languageLaunch; l?.finish(); l?.report('adoption failed: ' + e, document.documentElement.lang); throw e; }); };`
-      : all.length ? `const waits = [${all}].filter(Boolean), go = f => waits.length ? Promise.all(waits).then(f).catch(e => { bootFailed?.(e); }) : f();` : 'const go = f => f();',
+      : all.length
+        ? `const waits = [${all}].filter(Boolean), go = f => { if (waits.length) return Promise.all(waits).then(f).catch(e => { bootFailed?.(e); }); const r = f(); return r?.then ? r.catch(e => { bootFailed?.(e); }) : r; };`
+        : 'const go = f => { const r = f(); return r?.then ? r.catch(e => { bootFailed?.(e); }) : r; };',
   ];
 }
 

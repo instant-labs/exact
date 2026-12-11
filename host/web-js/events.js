@@ -210,7 +210,16 @@ export function on(e, kind, f, bind, recordPrefix) {
         if (replayed && event?.$stopped ||
             (alive || replayed || recheck) && !liveBinding(e, own)) return;
         const inputAt = !isObserved && typeof event?.timeStamp === 'number' ? event.timeStamp : null;
-        const invoke = () => withEvent(key, propagation, () => timed(event, () => Origin.as(cause, () => run(...a))));
+        const invoke = () => withEvent(key, propagation, () => timed(event, () => Origin.as(cause, () => {
+          if (globalThis.__exactProfile && globalThis.__exactTraceHooks) {
+            return globalThis.__exactTraceHooks.measure(`event:${kind}`, () => run(...a), {
+              track: 'Events',
+              color: 'secondary',
+              properties: { kind },
+            });
+          }
+          return run(...a);
+        })));
         const traced = inputAt != null ? () => withInputAt(inputAt, invoke) : invoke;
         return traversal ? withTraversal(traversal, traced) : traced();
       } finally {

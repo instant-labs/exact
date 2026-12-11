@@ -302,6 +302,7 @@ function ask(source, args, name, mutation, forced, owner = mutation, send) {
     }
   }
   let a;
+  const profileStart = globalThis.__exactProfile ? performance.now() : 0;
   try {
     a = data.reserved?.[source]
       ? (v => (v?.then ? v : { v }))(data.reserved[source](source, args, name, forced, owner))
@@ -310,6 +311,13 @@ function ask(source, args, name, mutation, forced, owner = mutation, send) {
     // what a resource's source sent before it threw goes if the commit stands (ts-data.js)
     Out.push(...(data.thrown?.() ?? []));
     throw e;
+  }
+  if (globalThis.__exactProfile && a && 'v' in a) {
+    globalThis.__exactTraceHooks?.span(`resource:${name}`, profileStart, performance.now(), {
+      track: 'Resources',
+      color: 'tertiary',
+      properties: { name, source, sync: true },
+    });
   }
   // A ticket hears its answer only once its commit stands (request-send.js `send`); the rejection of one a refused
   // commit let go is no page error.
@@ -357,6 +365,15 @@ function reply(t, name, source, held, f, next, gone) {
   // fetches
   if (t.call) t.call.wanted = held;
   const land = o => Origin.as(t.cause, () => {
+    if (globalThis.__exactProfile) {
+      const end = performance.now();
+      const elapsed = Number.isFinite(t.elapsed) ? t.elapsed : 0;
+      globalThis.__exactTraceHooks?.span(`resource:${name}`, Math.max(0, end - elapsed), end, {
+        track: 'Resources',
+        color: o?.error !== undefined ? 'error' : 'tertiary',
+        properties: { name, source, ticket: t.id, ...(o?.more ? { stream: true } : {}) },
+      });
+    }
     const outcome = {};
     if (
       commit(

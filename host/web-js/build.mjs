@@ -683,7 +683,7 @@ vgen.write('main.js', [
   ...(warm.length && languages ? [`  requestAnimationFrame(() => (globalThis.requestIdleCallback ?? setTimeout)(() => { ${warm.map(f => `import('${f}').catch(() => {});`).join(' ')} }));`] : []),
   symbolsFirst ? "  const owed = first(); if (owed) { const was = exact.ready; exact.ready = owed.then(() => was === true ? (exact.ready = true) : was); } booted?.(exact.ready);" : "  booted?.(exact.ready);",
   "};",
-  "const start = defer => { const state = app(defer); if (state !== null) finish(state); };",
+  "const start = defer => { const out = app(defer, { asyncBoot: true }); if (out && typeof out.then === 'function') { if (!booted) exact.ready = new Promise((r, j) => { booted = r; bootFailed = j; }); return out.then(state => { if (state !== null) finish(state); }); } if (out !== null) finish(out); };",
   // Plan faces (`ExactPlanStack<n>`, src/faces.rs, boot-fonts.js) wait up to 100 ms before the first render,
   // matching the wasm host's barrier (glue.js prepareFonts); while boot waits, `exact.ready` is a promise.
   ...(faces ? [`import { waitForFaces${documents ? ', beforeSheetSwap' : ''} } from './boot-fonts.js';`, 'const fonts = waitForFaces();'] : []),
@@ -731,8 +731,8 @@ vgen.write('main.js', [
     // Required Wasm (`wait` or mixed) stays outside `languageLaunch.deadline`: starting before it installs would fail unresolved `else` rows.
     // On an unawaited launch, a required fallback cache miss defers mounting until Wasm installs (`data.deferBoot`).
     mixed
-      ? "load().then(() => go(() => { start(); fail(); }));"
-      : `if (typeof wait === 'function' ? wait() : wait) load().then(() => go(() => { start(); fail(); })); else go(() => { let deferred = null; data.deferBoot = true; try { start(resume => { deferred = load().then(() => { fail(); finish(resume()); return exact.ready; }); if (!booted) { exact.ready = deferred;${production ? '' : ' clock.agent = agentMode();'} } }); } finally { data.deferBoot = false; } if (deferred) return deferred; requestAnimationFrame(() => setTimeout(() => load().then(fail))); });`,
+      ? "load().then(() => go(() => { const r = start(); return r?.then ? r.then(fail) : fail(); }));"
+      : `if (typeof wait === 'function' ? wait() : wait) load().then(() => go(() => { const r = start(); return r?.then ? r.then(fail) : fail(); })); else go(() => { let deferred = null; data.deferBoot = true; let r; try { r = start(resume => { deferred = load().then(() => { fail(); finish(resume()); return exact.ready; }); if (!booted) { exact.ready = deferred;${production ? '' : ' clock.agent = agentMode();'} } }); } finally { data.deferBoot = false; } const afterStart = () => { if (deferred) return deferred; requestAnimationFrame(() => setTimeout(() => load().then(fail))); }; return r?.then ? r.then(afterStart) : afterStart(); });`,
   ] : [seamLazy ? `if (typeof document === 'object' && !document.querySelector('script[type="application/vnd.exact.checkpoint"]')) ${languages ? "go(start, loadSeam());" : "loadSeam().then(() => go(start));"} else go(start);` : 'go(start);']),
   // Build-split chunks no head preloads run when a piece is first used, which may be offline. The entry prepares them
   // as it starts: a `modulepreload` each, not run, at low priority behind the sheet and the fonts its first render
