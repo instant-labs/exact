@@ -2,6 +2,7 @@
 // the wall clock `drive` and `paint` move it, under the agent the driver does.
 import { rt as Link } from './rt-link.js';
 import { beatAfter, timerOrder } from './beat.js';
+import { PAINT, firingSlot } from './timer-observations.js';
 import { commit, journal, say, Poisoned, Rev, Sched, Clocked, Writes, Listener, Now, read, deferForReplacement, FocusQueue } from './rt.js';
 import { Resources, Mutations, Ticket } from './resources.js';
 import { start } from './mount.js';
@@ -169,7 +170,9 @@ function advanceDue(to, wall, stop, timers) {
         (timers || t.change || t.presentation) &&
         (!t.change || t.ready) &&
         execution(t) <= to &&
-        !(wall && t.frame) &&
+        // On the wall clock a frame task runs in its frame, and a paint wait only in the task after a frame
+        // (timer-waits.js `requestPaint`), past its bound too: never in an event's catch-up, the frame loop or `drive`.
+        !(wall && (t.frame || t.wait === PAINT)) &&
         (!next ||
           execution(t) < execution(next) ||
           (execution(t) === execution(next) &&
@@ -222,8 +225,8 @@ function advanceDue(to, wall, stop, timers) {
             : next.due + next.ms;
     }
     if (!head && !then && !next.hatch && !next.data && !next.streamFixture && !next.fetchHold && !next.presentation) {
-      const counts = (clock.timerFirings ??= Array(7).fill(0));
-      counts[next.frame ? 6 : wall && next.wait ? 5 : (next.wait ?? 0)]++;
+      const counts = (clock.timerFirings ??= Array(8).fill(0));
+      counts[next.frame ? 6 : wall && next.wait ? 5 : firingSlot(next.wait ?? 0)]++;
     }
     const due = next?.due, instant = Instant,
       sample = () => {
@@ -354,7 +357,7 @@ export function paint() {
         t.base = at;
         t.k = 1;
         t.due = vf(at, 1);
-        (clock.timerFirings ??= Array(7).fill(0))[6]++;
+        (clock.timerFirings ??= Array(8).fill(0))[6]++;
         fire(t.cause ? () => Origin.as(t.cause, t.action) : t.action);
       }
     // Frames whose tasks changed nothing and read no clock would change

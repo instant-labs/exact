@@ -1,4 +1,9 @@
 // Shared timer wake and scroll observations (LLP 1147).
+/** `wait=paint`'s kind: run in a task after the first frame painted at or after the deadline, with no bound (a page that
+ * shows paints; a hidden one runs it at once). */
+export const PAINT = 5;
+/** A firing's slot in `clock.timerFirings`, by its admission kind: paint after the cap and frame task slots. */
+export const firingSlot = wait => (wait === PAINT ? 7 : wait);
 export function frameAtOrAfter(deadline) {
   if (!Number.isFinite(deadline)) { return deadline; }
   let k = Math.ceil(deadline * 60 / 1000);

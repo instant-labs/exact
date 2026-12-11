@@ -54,8 +54,8 @@ pub struct SiteWork {
 /// What is measured: a row per plan node, empty while nothing is.
 #[derive(Debug, Default)]
 pub struct Work {
-    /// Timer attempts by admission kind: precise, frame, update, scrollend, idle, cap, frame task.
-    pub timer_firings: [u64; 7],
+    /// Timer attempts by admission kind: precise, frame, update, scrollend, idle, cap, frame task, paint.
+    pub timer_firings: [u64; 8],
     /// By node index.
     pub sites: Vec<SiteWork>,
     /// The host lays out and reports frames that moved ([`Runner::moved`]).
@@ -334,6 +334,7 @@ pub fn reply<D: DataSource>(runner: &Runner<D>, request: &str) -> String {
         "timersIdle",
         "timersCap",
         "frameTasks",
+        "timersPaint",
     ]
     .iter()
     .enumerate()

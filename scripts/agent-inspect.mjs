@@ -668,7 +668,7 @@ export async function perfOp(s, args, line, step) {
 // Session-wide work counters omitted by both hosts while still zero
 // (runner/src/perf.rs, host/web-js/perf.js).
 const ZERO_OMITTED_WORK = new Set([
-  'timersPrecise', 'timersFrame', 'timersUpdate', 'timersScrollend', 'timersIdle', 'timersCap', 'frameTasks',
+  'timersPrecise', 'timersFrame', 'timersUpdate', 'timersScrollend', 'timersIdle', 'timersCap', 'frameTasks', 'timersPaint',
 ]);
 
 /** Two `perf` reads' difference, site by site. Refused by name when they

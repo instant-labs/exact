@@ -9679,14 +9679,15 @@ task autosave when dirty
 | `wait=update` | Join existing frame demand; run immediately when the host observes none. |
 | `wait=scrollend` | Wait for the session's observed scroll activity to end. |
 | `wait=idle` | Wait for no observed scrolling, frame demand, unapplied batches, or conflicting timer work; keep a 60 Hz frame period clear before the next known deadline. |
+| `wait=paint` | Run in a task after the first frame painted at or after the deadline; an input's handler never runs it. |
 
-`frame` and `update` have a 100 ms waiting bound. `scrollend` is unbounded unless `max=` names a bound. `idle` defaults to the larger of its interval and 1,000 ms. Bounds start at the nominal deadline; reaching one makes the firing ordinary due work. They limit intentional waiting, not OS scheduling latency. A hidden session admits frame and scroll waits without waiting for display callbacks. Observations can arrive late; a web scroll that ends without an event uses a quiet-period fallback.
+`frame` and `update` have a 100 ms waiting bound; `paint` has none, since it waits only for the next frame, which a page that shows paints and a hidden one does not wait for. `scrollend` is unbounded unless `max=` names a bound. `idle` defaults to the larger of its interval and 1,000 ms. Bounds start at the nominal deadline; reaching one makes the firing ordinary due work. They limit intentional waiting, not OS scheduling latency. A hidden session admits frame and scroll waits without waiting for display callbacks. Observations can arrive late; a web scroll that ends without an event uses a quiet-period fallback.
 
 The web host treats a virtualized list as still scrolling until its final motion report is accepted and any scroll event owed by an accepted position change is delivered.
 
-Use `wait=scrollend` for list refreshes and `wait=idle` for saves or housekeeping. For a clock display, prefer live `time` rather than an action that copies the clock into state. A waiting repeat keeps its original phase and merges missed beats. A false gate or changed key cancels its held firing.
+Use `wait=scrollend` for list refreshes and `wait=idle` for saves or housekeeping. Use `wait=paint` with `after(1, …)` for work an input's own frame should not wait for, such as drawing what a key typed one task behind the key: the key commits and paints, and the work runs after. An input heard while such a firing is due runs its handler first: a paint wait never becomes ordinary due work. Only the web's JavaScript host holds a paint wait; another host runs it at its deadline. For a clock display, prefer live `time` rather than an action that copies the clock into state. A waiting repeat keeps its original phase and merges missed beats. A false gate or changed key cancels its held firing.
 
-The agent's clock is deterministic: `frame` runs at the next virtual 60 Hz frame; `update`, `scrollend` and `idle` run at their nominal deadlines, with idle tasks last at the same time. `state.taskTiming` reports each task's nominal deadline, requested wait kind, held state, active cap and wake tolerance. `perf` counts firings by admission kind, including caps.
+The agent's clock is deterministic: `frame` runs at the next virtual 60 Hz frame; `update`, `scrollend`, `idle` and `paint` run at their nominal deadlines, with idle tasks last at the same time, and an input at a paint wait's deadline or after it runs after the firing, as after any timer due by then. `state.taskTiming` reports each task's nominal deadline, requested wait kind, held state, active cap and wake tolerance. `perf` counts firings by admission kind, including caps.
 
 ### A wake the OS can coalesce
 
