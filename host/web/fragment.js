@@ -15,6 +15,21 @@ let armed = null, held = null, navigation;
 // let removed routes go; one reference per element lets later scroll events update its place in the entry.
 const kept = new Map(), references = new WeakMap(), state = () => navigation?.entry ?? globalThis.history?.state, entry = () => state()?.exact;
 const reference = el => references.get(el) ?? references.set(el, new WeakRef(el)).get(el);
+// A plain-window document app's places (`route`) outlive the document: the document's offsets by the Navigation API's
+// entry key, which a reload keeps where navigation.js's indices start again, read from the session at load and written
+// there as the page hides, so Back after a reload still puts the page back where its entry left it.
+const PLACES = "exact.places", placeKey = () => globalThis.navigation?.currentEntry?.key ?? null;
+const places = (() => { try { return new Map(JSON.parse(globalThis.sessionStorage?.getItem(PLACES) ?? "[]")); } catch { return new Map(); } })();
+function place(at = document.scrollingElement) {
+  const key = placeKey();
+  if (key === null || !at) return;
+  places.delete(key);
+  places.set(key, [at.scrollTop, at.scrollLeft]);
+}
+globalThis.addEventListener?.("pagehide", () => {
+  place();
+  try { globalThis.sessionStorage?.setItem(PLACES, JSON.stringify([...places].slice(-100))); } catch {}
+});
 /** A history push discards the forward entries, including the index it writes (navigation.js). */
 export function forget(from) { for (const k of kept.keys()) if (k >= from) kept.delete(k); }
 addEventListener("scroll", e => {
@@ -22,7 +37,12 @@ addEventListener("scroll", e => {
   const at = entry(), el = e.target === document ? document.scrollingElement : e.target;
   if (at == null || !(el instanceof Element)) return;
   (kept.get(at) ?? kept.set(at, new Map()).get(at)).set(reference(el), [el.scrollTop, el.scrollLeft]);
+  if (el === document.scrollingElement) place(el);
 }, { capture: true, passive: true });
+// Loaded once a plain-window document app's router starts, the entry shown keeps the place the reader is at, scrolled or not.
+if (entry() != null && document.scrollingElement && !kept.has(entry())) {
+  kept.set(entry(), new Map([[reference(document.scrollingElement), [document.scrollingElement.scrollTop, document.scrollingElement.scrollLeft]]]));
+}
 
 /** The route of `visit`: the element bound to `visit` by `data-exact-visit`, falling back to an unvisited element
  * keyed by it that is not a navigation root. A page with no navigation root is the route of the visit on top, the
@@ -43,6 +63,10 @@ function route(root, visit) {
 }
 const instant = { block: "start", inline: "nearest", behavior: "instant" };
 const snap = (el, top, left) => el && (Math.abs(el.scrollTop - top) > 0.5 || Math.abs(el.scrollLeft - left) > 0.5) && el.scrollTo({ top, left, behavior: "instant" });
+/** Whether `r` is a document app's route (`route`), whose scroller is the document when no `scroll document` owns it. */
+const isDocument = r => !r.hasAttribute("navigationKey");
+const manual = el => (el.$list ? el.$list.manual : el.dataset?.scrollrestoration === "manual");
+const manualRoute = r => manual(r) || (isDocument(r) && !!r.firstElementChild && manual(r.firstElementChild));
 const scrolls = el => el && (el.scrollTop || el.scrollLeft || el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth);
 /** Every element in the route that scrolls or is scrolled. */
 const inside = r => [r, ...r.querySelectorAll("*")].filter(scrolls);
@@ -80,7 +104,15 @@ export function arm(root, op, person) {
     keep(r, at - 1);
   }
   held?.abort();
-  armed = { visit: op.top, fragment: op.fragment, activation: op.activation, traversal: !!op.traversal, since: op.since ?? person.personScrolls, person };
+  armed = { visit: op.top, fragment: op.fragment, activation: op.activation, traversal: !!op.traversal, since: op.since ?? person.personScrolls, person, place: op.traversal ? placeOf(at) : null };
+}
+/** The place entry `at` left its scrollers at, taken as a traversal arms: the browser's own restore, and the clamps of a
+ * page still arriving, scroll before the traversal's scroll is made, and would be kept as the entry's. A document app's
+ * entry that the session's kept map lost to a reload has the document's place from the session's storage. */
+function placeOf(at) {
+  const own = new Map(kept.get(at)), key = placeKey(), page = document.scrollingElement;
+  if (page && key !== null && places.has(key) && !own.has(reference(page))) own.set(reference(page), places.get(key));
+  return own;
 }
 /** The app's own scroll: a fragment's scroll held gives way, and with `pending` (a `scrollIntoView`) one not yet made. */
 export function cancel(pending = true) { held?.abort(); if (armed && pending) armed.authored = true; }
@@ -127,7 +159,8 @@ export function scroll(root, visit, fragment, log, activation) {
   const r = route(root, visit);
   if (!r) return log(`fragment #${fragment}: no route of visit ${visit} is on the page`);
   if (was?.traversal) {
-    const at = entry(), place = new Map(kept.get(at)), since = was.person?.personScrolls;
+    if (isDocument(r) && manualRoute(r)) return log(`fragment: the page keeps its own place (scroll-restoration="manual")`);
+    const at = entry(), left = was.place ?? placeOf(at), since = was.person?.personScrolls;
     const ownsPage = () => was.person?.places?.owns();
     const live = ref => {
       const el = ref.deref();
@@ -135,12 +168,14 @@ export function scroll(root, visit, fragment, log, activation) {
       if (el === document.scrollingElement && ownsPage()) return null;
       return el?.isConnected && (el === document.scrollingElement || r.contains(el) || el.contains(r)) ? el : null;
     };
-    if (![...place.keys()].some(live)) { held?.abort(); return; }
+    if (![...left.keys()].some(live)) { held?.abort(); return; }
     const h = holding();
     const restore = h.restore = () => {
       if (h.signal.aborted) return false;
       if (!r.isConnected || entry() !== at || !shows(visit, fragment) || was.person?.personScrolls !== since) { h.abort(); return false; }
-      for (const [ref, [top, left]] of place) snap(live(ref), top, left);
+      for (const [ref, [top, x]] of left) snap(live(ref), top, x);
+      kept.set(at, new Map(left));
+      place();
       return true;
     };
     // Chrome may keep aligning its own fragment until the document finishes loading. Those scrolls must neither
@@ -181,7 +216,7 @@ export function scroll(root, visit, fragment, log, activation) {
  * way; any other route is brought into view, as for `#top`. A JS target's list says its options on `$list`; every other
  * scroller, the wasm host's list too, as `data-scrollrestoration` and `data-scrollstart`. */
 function arrive(r) {
-  const manual = el => (el.$list ? el.$list.manual : el.dataset?.scrollrestoration === "manual");
+  if (isDocument(r) && manualRoute(r)) return;
   for (const el of inside(r)) {
     if (manual(el)) continue;
     if (el.$list ? el.$list.opensAtEnd : el.dataset?.scrollstart === "end") {
@@ -195,7 +230,9 @@ function arrive(r) {
   }
   const shown = "[data-scrolldocument=\"true\"]:not([data-exact-offpage]), [data-exact-page-scroller]";
   const page = r.matches(shown) ? r : r.querySelector(shown);
-  if (!page) r.scrollIntoView(instant);
+  // A plain-window document app's page starts the document over, at its root's `scrollTop=`.
+  if (!page && isDocument(r)) snap(document.scrollingElement, r.$scrollTop ?? r.firstElementChild?.$scrollTop ?? 0, r.$scrollLeft ?? r.firstElementChild?.$scrollLeft ?? 0);
+  else if (!page) r.scrollIntoView(instant);
   else if (!manual(page)) snap(document.scrollingElement, page.$scrollTop ?? 0, page.$scrollLeft ?? 0);
   keep(r);
 }
