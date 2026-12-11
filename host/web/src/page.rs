@@ -154,16 +154,29 @@ pub fn head_tags(
     } else {
         "summary"
     };
+    let (image_type, image_width, image_height) = if image.is_some() {
+        (
+            said(&head.image_type),
+            said(&head.image_width),
+            said(&head.image_height),
+        )
+    } else {
+        (None, None, None)
+    };
     [
         ("name", "description", description.clone()),
         ("name", "robots", said(&head.robots)),
         ("rel", "canonical", canonical),
         ("property", "og:type", Some("website".to_owned())),
         ("property", "og:site_name", Some(site.name.to_owned())),
+        ("property", "og:locale", said(&head.locale)),
         ("property", "og:title", Some(title.to_owned())),
         ("property", "og:description", description.clone()),
         ("property", "og:url", page),
         ("property", "og:image", image.clone()),
+        ("property", "og:image:type", image_type),
+        ("property", "og:image:width", image_width),
+        ("property", "og:image:height", image_height),
         ("name", "twitter:card", Some(card.to_owned())),
         ("name", "twitter:title", Some(title.to_owned())),
         ("name", "twitter:description", description),
@@ -1317,5 +1330,58 @@ mod head_tag_tests {
         assert!(tags
             .iter()
             .any(|(_, name, value)| name == "og:url" && value == "https://site.invalid/app/item"));
+    }
+
+    #[test]
+    fn locale_and_og_image_metadata_follow_image_presence() {
+        let site = Site {
+            name: "App",
+            origin: Some("https://example.com"),
+            base: "/",
+        };
+        let with_image = exact_runner::Head {
+            locale: Some("en_US".to_owned()),
+            image: Some("/og.png".to_owned()),
+            image_type: Some("image/png".to_owned()),
+            image_width: Some("1200".to_owned()),
+            image_height: Some("630".to_owned()),
+            ..Default::default()
+        };
+        let tags: Vec<String> = head_tags(&with_image, "Home", &site, "/")
+            .into_iter()
+            .map(|(key, name, value)| format!("{key} {name}={value}"))
+            .collect();
+        assert_eq!(
+            tags,
+            [
+                "property og:type=website",
+                "property og:site_name=App",
+                "property og:locale=en_US",
+                "property og:title=Home",
+                "property og:url=https://example.com/",
+                "property og:image=https://example.com/og.png",
+                "property og:image:type=image/png",
+                "property og:image:width=1200",
+                "property og:image:height=630",
+                "name twitter:card=summary_large_image",
+                "name twitter:title=Home",
+                "name twitter:image=https://example.com/og.png",
+            ]
+        );
+        // Without a valid image, og:image:* metadata is omitted while og:locale stays.
+        let without_image = exact_runner::Head {
+            locale: Some("en_US".to_owned()),
+            image: None,
+            image_type: Some("image/png".to_owned()),
+            image_width: Some("1200".to_owned()),
+            image_height: Some("630".to_owned()),
+            ..Default::default()
+        };
+        let tags: Vec<String> = head_tags(&without_image, "Home", &site, "/")
+            .into_iter()
+            .map(|(key, name, value)| format!("{key} {name}={value}"))
+            .collect();
+        assert!(tags.contains(&"property og:locale=en_US".to_owned()));
+        assert!(tags.iter().all(|t| !t.contains("og:image:")), "{tags:?}");
     }
 }

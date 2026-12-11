@@ -152,7 +152,7 @@ if (ServedTitle && !globalThis.__exactRender) pageTitle(ServedTitle);
  * tags while it names all it then named; elsewhere they are the view's, and back there, the served ones again. */
 function keepTags() {
   if (globalThis.__exactRender) return;
-  const fields = { description: Head.headDescription, robots: Head.headRobots, canonical: Head.headCanonical, url: Head.headUrl, image: Head.headImage, languages: Head.headLanguages };
+  const fields = { description: Head.headDescription, robots: Head.headRobots, canonical: Head.headCanonical, url: Head.headUrl, image: Head.headImage, languages: Head.headLanguages, locale: Head.headLocale, imageType: Head.headImageType, imageWidth: Head.headImageWidth, imageHeight: Head.headImageHeight };
   const address = pageSaid()[2], named = JSON.stringify([Head.headTitle ?? null, fields]);
   // Kept across the start's own commits (the boot's, and the reader-device commit right after it, before any replay:
   // mount.js `startHead`) where the view starts with a head or a navigation root; kept first after the start, the view
@@ -171,7 +171,7 @@ function keepTags() {
   writeTags(headTags(fields, title, name, address, ORIGIN, MOUNTED), Object.keys(Head).length || Served.nodes.length);
 }
 // The names a render writes (head-tags.js), with the image's details a server writes beside it.
-const SERVED = 'meta[name="description"],meta[name="robots"],link[rel="canonical"],meta[property="og:type"],meta[property="og:site_name"],meta[property="og:title"],meta[property="og:description"],meta[property="og:url"],meta[property^="og:image"],meta[name="twitter:card"],meta[name="twitter:title"],meta[name="twitter:description"],meta[name^="twitter:image"],link[rel="alternate"][hreflang]';
+const SERVED = 'meta[name="description"],meta[name="robots"],link[rel="canonical"],meta[property="og:type"],meta[property="og:site_name"],meta[property="og:locale"],meta[property="og:title"],meta[property="og:description"],meta[property="og:url"],meta[property^="og:image"],meta[name="twitter:card"],meta[name="twitter:title"],meta[name="twitter:description"],meta[name^="twitter:image"],link[rel="alternate"][hreflang]';
 /** A head a server wrote in place of a render's: on a page whose head holds an `og:title` and no `meta` a render
  * marked (a render marks each tag it writes, an `og:title` always), its tags of the names a render writes, which no
  * render marked, and those a render marked that the server kept, in the head's order; else none. */

@@ -36,6 +36,14 @@ pub struct Head {
     /// The page in other languages: a language tag and its URL each,
     /// separated by white space ([`Head::languages`]).
     pub languages: Option<String>,
+    /// The page's OpenGraph locale (`og:locale`, e.g. `en_US`).
+    pub locale: Option<String>,
+    /// The share image's MIME type (`og:image:type`).
+    pub image_type: Option<String>,
+    /// The share image's pixel width (`og:image:width`).
+    pub image_width: Option<String>,
+    /// The share image's pixel height (`og:image:height`).
+    pub image_height: Option<String>,
     /// The HTTP status the view declares (LLP 1048.000 D11): 404 or 410 for
     /// a not-found view, 503 for a view of failed data. Native hosts ignore
     /// it.
@@ -48,7 +56,7 @@ pub struct Head {
 impl Head {
     /// Each text field with its `head` attribute name, in declaration
     /// order; `status` is the one number.
-    pub fn fields(&self) -> [(&'static str, Option<&str>); 8] {
+    pub fn fields(&self) -> [(&'static str, Option<&str>); 12] {
         [
             ("title", self.title.as_deref()),
             ("description", self.description.as_deref()),
@@ -58,6 +66,10 @@ impl Head {
             ("themeColor", self.theme_color.as_deref()),
             ("url", self.url.as_deref()),
             ("languages", self.languages.as_deref()),
+            ("locale", self.locale.as_deref()),
+            ("imageType", self.image_type.as_deref()),
+            ("imageWidth", self.image_width.as_deref()),
+            ("imageHeight", self.image_height.as_deref()),
         ]
     }
 
@@ -87,7 +99,7 @@ impl Head {
     }
 }
 
-const FIELDS: [PropId; 8] = [
+const FIELDS: [PropId; 12] = [
     PropId::HeadTitle,
     PropId::HeadDescription,
     PropId::HeadImage,
@@ -96,6 +108,10 @@ const FIELDS: [PropId; 8] = [
     PropId::HeadThemeColor,
     PropId::HeadUrl,
     PropId::HeadLanguages,
+    PropId::HeadLocale,
+    PropId::HeadImageType,
+    PropId::HeadImageWidth,
+    PropId::HeadImageHeight,
 ];
 
 /// A node as the head's walk reads it: its type, props and children.
@@ -342,7 +358,7 @@ pub(crate) fn head_of<'a>(
     roots: Vec<ViewId>,
     node: impl Fn(ViewId) -> Option<HeadNode<'a>>,
 ) -> Head {
-    let mut best: [Option<(usize, &str)>; 8] = [None; 8];
+    let mut best: [Option<(usize, &str)>; 12] = [None; 12];
     let mut status: Option<(usize, u16)> = None;
     let mut edited: Option<(usize, bool)> = None;
     let mut off = std::collections::HashSet::new();
@@ -380,8 +396,20 @@ pub(crate) fn head_of<'a>(
             stack.push((child, depth + 1));
         }
     }
-    let [title, description, image, canonical, robots, theme_color, url, languages] =
-        best.map(|slot| slot.map(|(_, value)| value.to_owned()));
+    let [
+        title,
+        description,
+        image,
+        canonical,
+        robots,
+        theme_color,
+        url,
+        languages,
+        locale,
+        image_type,
+        image_width,
+        image_height,
+    ] = best.map(|slot| slot.map(|(_, value)| value.to_owned()));
     Head {
         title,
         description,
@@ -391,6 +419,10 @@ pub(crate) fn head_of<'a>(
         theme_color,
         url,
         languages,
+        locale,
+        image_type,
+        image_width,
+        image_height,
         status: status.map(|(_, code)| code),
         edited: edited.is_some_and(|(_, on)| on),
     }

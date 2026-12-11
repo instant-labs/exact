@@ -38,7 +38,7 @@ const FIXTURE = JSON.parse(readFileSync(resolve(import.meta.dir, 'head-render.js
 const NAME = FIXTURE.name;
 // A head a server wrote for `/list` in place of the render's, which differs from its view's in every field and carries
 // an image's details no render writes, as a site's own head writer may.
-const OTHER_HEAD = '<title>Other</title><meta name="description" content="Other words"><meta name="robots" content="noindex"><link rel="canonical" href="https://example.com/other"><meta property="og:title" content="Other"><meta property="og:description" content="Other words"><meta property="og:url" content="https://example.com/other?x"><meta property="og:site_name" content="Head Moves Test"><meta property="og:locale" content="en_US"><meta property="og:image" content="https://example.com/other.png"><meta property="og:image:width" content="600"><meta property="og:type" content="website"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="Other"><meta name="twitter:image" content="https://example.com/other.png"><link rel="alternate" hreflang="fr" href="https://example.com/fr">';
+const OTHER_HEAD = '<title>Other</title><meta name="description" content="Other words"><meta name="robots" content="noindex"><link rel="canonical" href="https://example.com/other"><meta property="og:title" content="Other"><meta property="og:description" content="Other words"><meta property="og:url" content="https://example.com/other?x"><meta property="og:site_name" content="Head Moves Test"><meta property="og:locale" content="en_US"><meta property="og:determiner" content="the"><meta property="og:image" content="https://example.com/other.png"><meta property="og:image:width" content="600"><meta property="og:type" content="website"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="Other"><meta name="twitter:image" content="https://example.com/other.png"><link rel="alternate" hreflang="fr" href="https://example.com/fr">';
 // What a server removes of a render's head to write its own: the title and each tag the render marked.
 const RENDERED = /<title>[^<]*<\/title>|<(?:meta|link) [^>]*data-exact-head>/g;
 
@@ -166,13 +166,14 @@ for (const engine of ['chromium', 'webkit']) {
     const sent = await servedHead(page);
     expect(sent.title).toEqual(['Other']);
     expect(await live(page)).toEqual(sent);
-    // Elsewhere, a render's head: the server's tags leave, its locale alone stays, which no render writes.
+    // Elsewhere, a render's head: the server's tags leave (including og:locale, which native head manages), while an
+    // unmanaged tag (og:determiner) that no render writes stays.
     await page.getByTestId('bare').click();
     const bare = await parsed(page, rendered('/bare'));
-    await step(page, '/bare', { ...bare, tags: [...bare.tags, 'meta content=en_US property=og:locale'] });
+    await step(page, '/bare', { ...bare, tags: [...bare.tags, 'meta content=the property=og:determiner'] });
     await page.getByTestId('home').click();
     const home = await parsed(page, rendered('/'));
-    await step(page, '/', { ...home, tags: [...home.tags, 'meta content=en_US property=og:locale'] });
+    await step(page, '/', { ...home, tags: [...home.tags, 'meta content=the property=og:determiner'] });
     await page.goBack();
     await page.goBack();
     await step(page, '/list?other', sent, true);
