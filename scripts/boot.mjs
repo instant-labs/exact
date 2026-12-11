@@ -69,8 +69,8 @@ const ALLOWED = new Set([...Object.keys(MODULES), ...Object.values(MODULES).flat
 // (LLP 1007 §4), starts an idle page's wasm download after paint, and stops it
 // when a link leaves. It marks the primary pointer and restores the saved scheme.
 // Pinned by hash and byte-capped; changing it means changing this hash, in review.
-const CAPTURE = { path: 'host/web/capture.js', maxBytes: 1536,
-  sha256: '60197945203022a66136f163a85de90c63c88414202951b19057d03813015b42' };
+const CAPTURE = { path: 'host/web/capture.js', maxBytes: 2560,
+  sha256: '65fecb00951f0fc2b0535ee500cc2c4bcaf0ed681e34403dada57893240aeade' };
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const rootPath = path => relative(ROOT, path).replaceAll('\\', '/');
 
