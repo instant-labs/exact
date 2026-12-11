@@ -1457,6 +1457,28 @@ mod fence_tests {
         assert!(rendered.failed.is_empty(), "{:?}", rendered.failed);
     }
 
+    /// The differential check says a page's status and names its failed
+    /// resources, as a render does: two renders alike in drawing a missing
+    /// page or the failures are not the page.
+    #[test]
+    fn a_compared_page_says_its_status_and_the_resources_whose_requests_failed() {
+        let plan_of = |names: &[&str]| {
+            let resources: String = names
+                .iter()
+                .map(|name| format!("  resource {name} = {name}() as shape number\n"))
+                .collect();
+            contract::compile(&format!("component App\n{resources}  view\n    text \"x\"\n"))
+                .unwrap()
+        };
+        let compare = |names: &[&str], notfound| {
+            let plan = plan_of(names);
+            compare::location(&plan, &|| Ending, Default::default(), "/", notfound, &Site::default(), DEADLINE, None, &Default::default(), None)
+        };
+        assert_eq!(compare(&ENDINGS, false), r#","same":true,"status":200,"settled":true,"failed":["busy","down","gone"]"#);
+        assert_eq!(compare(&["up", "missing"], false), r#","same":true,"status":200,"settled":true,"failed":[]"#);
+        assert_eq!(compare(&["up"], true), r#","same":true,"status":404,"settled":true,"failed":[]"#);
+    }
+
     /// A refusal with nothing in flight before it fences the next request:
     /// the hand-out lifts the fence again, so the next one runs at once
     /// rather than at the deadline (review of the held ordered lane).

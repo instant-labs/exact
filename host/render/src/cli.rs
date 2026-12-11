@@ -330,6 +330,7 @@ pub fn main_with<D: DataSource + 'static>(
                 &data,
                 viewport,
                 location,
+                notfound,
                 &site,
                 deadline,
                 shell.as_deref(),

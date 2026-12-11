@@ -13,13 +13,18 @@ use std::time::Duration;
 
 /// `location` rendered both ways: the JSON fields `<app>-render --compare`
 /// prints after the location — `same`, and the first difference
-/// (`differs`), or why the page has no kernel-free render (`direct`).
+/// (`differs`), or why the page has no kernel-free render (`direct`). A
+/// page alike both ways says its status (with `notfound`, as
+/// [`Rendered::status`] reads it) and names the resources that failed
+/// ([`Rendered::failed`], `failed`): two renders alike in drawing a missing
+/// page or a failure are not the page.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn location<D: DataSource + 'static, F: Fn() -> D>(
     plan: &Plan,
     data: &F,
     viewport: exact_runner::Viewport,
     location: &str,
+    notfound: bool,
     site: &Site,
     deadline: Duration,
     shell: Option<&str>,
@@ -64,8 +69,20 @@ pub(crate) fn location<D: DataSource + 'static, F: Fn() -> D>(
             Err(e) => return format!(",\"same\":false,\"differs\":{}", json(&e)),
         }
     }
+    let status = kernel.status(notfound);
+    if direct.status(notfound) != status {
+        let differs = format!("status: {status} against {}", direct.status(notfound));
+        return format!(",\"same\":false,\"differs\":{}", json(&differs));
+    }
     let settled = kernel.settled == Settled::Complete && direct.settled == Settled::Complete;
-    format!(",\"same\":true,\"settled\":{settled}")
+    let mut failed: Vec<&str> = kernel.failed.iter().chain(&direct.failed).map(String::as_str).collect();
+    failed.sort_unstable();
+    failed.dedup();
+    let failed: Vec<String> = failed.into_iter().map(json).collect();
+    format!(
+        ",\"same\":true,\"status\":{status},\"settled\":{settled},\"failed\":[{}]",
+        failed.join(",")
+    )
 }
 
 /// The first difference between two renders' documents.
