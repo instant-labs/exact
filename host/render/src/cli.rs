@@ -90,6 +90,7 @@ pub fn main_with<D: DataSource + 'static>(
     let (mut name, mut origin) = (String::new(), None::<String>);
     let mut locations: Vec<(String, bool)> = Vec::new();
     let mut build = false;
+    let mut strict_cache = std::env::var("EXACT_STRICT_CACHE").as_deref() == Ok("1");
     let mut compare = false;
     let mut deadline = DEADLINE;
     let mut shell = None::<String>;
@@ -107,7 +108,7 @@ pub fn main_with<D: DataSource + 'static>(
     let mut pages_only = false;
     let (mut port, mut renders, mut queue, mut lifetime) = (0u16, 4usize, 32usize, 60u64);
     let usage = || {
-        eprintln!("usage: render [--plan <app.plan>] [--viewport <w>x<h>] [--name <name>] [--origin <url>] [--deadline <ms>] [--assets <dir>] [--own-server <origin>] ([--shell <index.html>] [--compare] (--build | <location>…) | --csp-json <dist> [--grants <path>] [--origin <url>] | --serve <dist> [--port <n>] [--renders <n>] [--queue <n>] [--lifetime <s>] [--generations <dir>] [--inline-checkpoints] [--pages-only])");
+        eprintln!("usage: render [--plan <app.plan>] [--viewport <w>x<h>] [--name <name>] [--origin <url>] [--deadline <ms>] [--assets <dir>] [--own-server <origin>] ([--shell <index.html>] [--compare] [--strict-cache] (--build | <location>…) | --csp-json <dist> [--grants <path>] [--origin <url>] | --serve <dist> [--port <n>] [--renders <n>] [--queue <n>] [--lifetime <s>] [--generations <dir>] [--inline-checkpoints] [--pages-only])");
         ExitCode::from(2)
     };
     while let Some(arg) = args.next() {
@@ -166,6 +167,7 @@ pub fn main_with<D: DataSource + 'static>(
                 None => return usage(),
             },
             "--build" => build = true,
+            "--strict-cache" => strict_cache = true,
             "--inline-checkpoints" => inline_checkpoints = true,
             "--pages-only" => pages_only = true,
             "--compare" => compare = true,
@@ -325,6 +327,16 @@ pub fn main_with<D: DataSource + 'static>(
     // A build reports every refusal in its one run: it lists and renders every page, then fails
     let mut failed = false;
     if build {
+        let cache_warnings = viewport::check_cache_vary(&decoded);
+        for warning in &cache_warnings {
+            eprintln!("render: warning: {warning}");
+        }
+        if strict_cache && !cache_warnings.is_empty() {
+            eprintln!(
+                "render: failing --build because --strict-cache / EXACT_STRICT_CACHE=1 is set"
+            );
+            failed = true;
+        }
         let (found, refused) = build_locations(&decoded);
         locations.extend(found);
         // The not-found document's clash is its location's line, as a refused page's is

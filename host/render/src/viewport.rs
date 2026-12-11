@@ -41,6 +41,51 @@ const HINTED: [(&str, Option<&str>); 10] = [
     ("anyHover", None),
 ];
 
+/// Facts whose fallback depends on device class (`Sec-CH-UA-Mobile` and `User-Agent`).
+const DEVICE_FIELDS: [&str; 6] = [
+    "width",
+    "height",
+    "pointer",
+    "hover",
+    "anyPointer",
+    "anyHover",
+];
+
+/// Warn when `render=cached` routes exist in a plan that reads device-class
+/// `exactViewport()` fields emitting `Vary: User-Agent`, which fragments CDN
+/// caches. Returns one human-readable warning per affected `render=cached`
+/// route, or empty when no conflict exists.
+pub fn check_cache_vary(plan: &exact_plan::Plan) -> Vec<String> {
+    let cached: Vec<_> = plan
+        .routes
+        .iter()
+        .filter(|r| !r.notfound && r.render == exact_plan::RenderPolicy::Cached)
+        .collect();
+    if cached.is_empty() {
+        return Vec::new();
+    }
+    let reads = PlanReads::of_code(plan);
+    let fields: Vec<&str> = DEVICE_FIELDS
+        .iter()
+        .copied()
+        .filter(|fact| reads.reads(fact))
+        .collect();
+    if fields.is_empty() {
+        return Vec::new();
+    }
+    let list = fields.join(", ");
+    cached
+        .into_iter()
+        .map(|route| {
+            let name = plan.str(route.name);
+            let pattern = plan.str(route.pattern);
+            format!(
+                "route `{name}` ({pattern}) is render=cached, but the plan reads exactViewport() field(s) {list} which emit `Vary: User-Agent` and fragment CDN caches; prefer CSS `@media` queries or declare render=request"
+            )
+        })
+        .collect()
+}
+
 /// What of the viewport a plan reads ([`PlanReads`]), as a server renders,
 /// keeps and answers for it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -70,16 +115,7 @@ impl Reads {
     /// Whether it reads what the device class decides: the size of a
     /// browser that sends no hint for it, and the pointing capabilities.
     fn device(&self) -> bool {
-        [
-            "width",
-            "height",
-            "pointer",
-            "hover",
-            "anyPointer",
-            "anyHover",
-        ]
-        .iter()
-        .any(|fact| self.plan.reads(fact))
+        DEVICE_FIELDS.iter().any(|fact| self.plan.reads(fact))
     }
 
     /// The header lines a page adds: `Accept-CH` naming the hints for the
@@ -735,5 +771,39 @@ mod tests {
             "shape Viewport\n  prefersContrast: string\ncomponent A\n  resource viewport = exactViewport() as shape Viewport\n  view\n    text viewport.prefersContrast\n",
         );
         assert!(contrast.headers().is_empty(), "{:?}", contrast.headers());
+    }
+
+    #[test]
+    fn check_cache_vary_warns_only_for_cached_routes_reading_device_fields() {
+        let cached_width = contract::compile(
+            "routes nav\n  home \"/\" render=cached\n  detail \"/d\" render=request\nshape Viewport\n  width: number\ncomponent App\n  resource viewport = exactViewport() as shape Viewport\n  view\n    text (viewport.width >= 640 ? \"wide\" : \"narrow\")\n",
+        )
+        .unwrap();
+        let warnings = check_cache_vary(&cached_width);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("`home`"), "{warnings:?}");
+        assert!(warnings[0].contains("width"), "{warnings:?}");
+        assert!(warnings[0].contains("Vary: User-Agent"), "{warnings:?}");
+
+        // CSS `@media` alone does not trigger `Vary: User-Agent` in JS builds.
+        let cached_css_media = contract::compile(
+            "routes nav\n  home \"/\" render=cached\ncomponent App\n  view\n    box padding=8\n      @media (width >= 900px)\n        padding=24\n      text \"ok\"\n",
+        )
+        .unwrap();
+        assert!(check_cache_vary(&cached_css_media).is_empty());
+
+        // Reading only `prefersColorScheme` emits no `Vary: User-Agent`.
+        let cached_scheme = contract::compile(
+            "routes nav\n  home \"/\" render=cached\nshape Viewport\n  prefersColorScheme: string\ncomponent App\n  resource viewport = exactViewport() as shape Viewport\n  view\n    text viewport.prefersColorScheme\n",
+        )
+        .unwrap();
+        assert!(check_cache_vary(&cached_scheme).is_empty());
+
+        // Non-cached routes reading `width` emit no cache-fragmentation warning.
+        let request_width = contract::compile(
+            "routes nav\n  home \"/\" render=request\nshape Viewport\n  width: number\ncomponent App\n  resource viewport = exactViewport() as shape Viewport\n  view\n    text `${viewport.width}`\n",
+        )
+        .unwrap();
+        assert!(check_cache_vary(&request_width).is_empty());
     }
 }
