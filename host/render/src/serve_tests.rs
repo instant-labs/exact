@@ -595,12 +595,14 @@ component App
     let site = Site {
         name: "Test",
         origin: None,
+        base: "/",
     };
     let cmp = crate::compare::location(
         &plan,
         &|| Nothing,
         exact_runner::Viewport::default(),
         "/",
+        false,
         &site,
         crate::DEADLINE,
         Some(js_shell),

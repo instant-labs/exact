@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "code_scope.rs"]
 mod scope;
+pub(crate) use scope::{binder_decl, binder_ref, getter_args, lexical_operand};
 pub use scope::{Frame, Scope, Step};
 
 /// Runtime names the generated code uses (for the import lists).

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { suiteBrowser } from '../../scripts/agent-launch.mjs';
+import { engineTests } from '../../scripts/coverage.mjs';
 
 // The page's `<head>` across in-page moves when a server wrote the head, in Chromium and WebKit:
 // `EXACT_FEEDBACK=0 bun test ./host/web-js/head-moves.test.mjs`.
@@ -147,8 +148,9 @@ test('the wasm host\'s document glue gives a head\'s share URL and other languag
     .toEqual([['property', 'og:url', 'https://example.com/list?q=a'], ['hreflang', 'en', 'https://example.com/list'], ['hreflang', 'de', 'https://example.com/de']]);
 });
 
+const engineTest = await engineTests(['chromium', 'webkit']);
 for (const engine of ['chromium', 'webkit']) {
-  test(`${engine}: a move writes the next view's share URL and other languages, and removes those it does not name`, () => open(engine, built.fixture.dist, '/', async (page) => {
+  engineTest[engine](`${engine}: a move writes the next view's share URL and other languages, and removes those it does not name`, () => open(engine, built.fixture.dist, '/', async (page) => {
     const render = (path) => parsed(page, rendered(path, 'fixture'));
     for (const [id, path] of [['list', '/list'], ['plain', '/plain'], ['bare', '/bare'], ['home', '/']]) {
       await page.getByTestId(id).click();
@@ -158,11 +160,11 @@ for (const engine of ['chromium', 'webkit']) {
     await step(page, '/bare', await render('/bare'));
   }), 120000);
 
-  test(`${engine}: once the runtime has started, the head is the one the page was served`, () => open(engine, built.app.dist, '/', async (page) => {
+  engineTest[engine](`${engine}: once the runtime has started, the head is the one the page was served`, () => open(engine, built.app.dist, '/', async (page) => {
     expect(await live(page)).toEqual(await parsed(page, rendered('/')));
   }), 120000);
 
-  test(`${engine}: a head a server wrote in place of the render's stands at its address, gives way to the view's elsewhere, each tag once, and comes back on Back`, () => open(engine, built.app.dist, '/list?other', async (page) => {
+  engineTest[engine](`${engine}: a head a server wrote in place of the render's stands at its address, gives way to the view's elsewhere, each tag once, and comes back on Back`, () => open(engine, built.app.dist, '/list?other', async (page) => {
     const sent = await servedHead(page);
     expect(sent.title).toEqual(['Other']);
     expect(await live(page)).toEqual(sent);
@@ -179,7 +181,7 @@ for (const engine of ['chromium', 'webkit']) {
     await step(page, '/list?other', sent, true);
   }), 120000);
 
-  test(`${engine}: where its view names no title, the page keeps the title it was served at its address`, () => open(engine, built.app.dist, '/bare?titled', async (page) => {
+  engineTest[engine](`${engine}: where its view names no title, the page keeps the title it was served at its address`, () => open(engine, built.app.dist, '/bare?titled', async (page) => {
     const title = () => page.evaluate(() => document.title);
     expect(await title()).toBe('Served bare');
     await page.getByTestId('list').click();
@@ -190,7 +192,7 @@ for (const engine of ['chromium', 'webkit']) {
     expect(await title()).toBe('Served bare');
   }), 120000);
 
-  test(`${engine}: a refused adoption under a head of the server's own leaves that head as served`, () => open(engine, built.app.dist, '/list?refuse&other', async (page) => {
+  engineTest[engine](`${engine}: a refused adoption under a head of the server's own leaves that head as served`, () => open(engine, built.app.dist, '/list?refuse&other', async (page) => {
     expect(await page.getByTestId('shown').textContent()).toBe('list');
     const sent = await servedHead(page);
     expect(sent.title).toEqual(['Other']);

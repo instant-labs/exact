@@ -192,9 +192,10 @@ component App
           const symbols = page.getByTestId('symbols'), clip = await symbols.boundingBox();
           const read = () => symbols.locator('img').evaluateAll(images => images.map(el => {
             const { x, y, width, height } = el.getBoundingClientRect();
-            const { backgroundColor, maskImage, maskSize, maskPosition } = getComputedStyle(el);
+            const cs = getComputedStyle(el);
+            const { backgroundColor, maskImage, maskSize, maskPosition } = cs;
             return { x, y, width, height, backgroundColor, maskImage, maskSize, maskPosition,
-              mask: el.style.getPropertyValue('--exact-symbol-mask') };
+              mask: cs.getPropertyValue('--exact-symbol-mask').trim() };
           }));
           // Each picture's pixels, a row of [r, g, b] each.
           const pixels = async images => {
@@ -1165,7 +1166,8 @@ test('head scripts keep history dispatch and property ownership before and after
             }));
             expect(afterWake.errors, `${engine} noNav=${noNav} zero wrapper errors`).toEqual([]);
             expect([afterWake.path, afterWake.hash], `${engine} noNav=${noNav} real history navigation`).toEqual(['/other', '#sec']);
-            expect(afterWake.calls.some(([k, p]) => k === 'replaceState' && p === '/other'), `${engine} noNav=${noNav} router boot replaceState ran`).toBe(true);
+            expect(afterWake.calls.filter(([k, p]) => k === 'replaceState' && p === '/about?pre=1').length, `${engine} noNav=${noNav} router boot replaceState ran`).toBeGreaterThanOrEqual(2);
+            expect(afterWake.calls.some(([k, p]) => k === 'pushState' && p === '/other'), `${engine} noNav=${noNav} navigation pushState ran`).toBe(true);
             await page.evaluate(() => history.pushState(history.state, '', '/other?wrapped=1'));
             expect(await page.evaluate(() => self.wrapCalls.at(-1))).toEqual(['pushState', '/other?wrapped=1']);
             expect(await ownMethods()).toEqual([!prototype, !prototype]);

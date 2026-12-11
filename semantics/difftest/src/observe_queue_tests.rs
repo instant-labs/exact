@@ -1,4 +1,5 @@
-use crate::{compile, observe, script, Oracle};
+use crate::oracle::Oracle;
+use crate::{compile, observe, script};
 
 #[test]
 fn before_input_counts_a_refused_queued_next_ending_its_send_as_one_firing() {

@@ -431,14 +431,32 @@ mod tests {
         // Desktop viewport: pointer is fine (coarse rule skipped), hover is hover (pseudo-state rule skipped).
         let desktop = Viewport::sized(1024.0, 768.0);
         let mut desktop_patch = StyleProps::default();
-        fold_into_doc_viewport(&plan, node, &desktop, &sites, &fonts, &mut desktop_patch);
+        let mut desktop_themed = StyleMask::EMPTY;
+        fold_into_doc_viewport(
+            &plan,
+            node,
+            &desktop,
+            &sites,
+            &fonts,
+            &mut desktop_patch,
+            &mut desktop_themed,
+        );
         assert!(!desktop_patch.mask.has(StyleId::Opacity));
 
         // Touch viewport: pointer is coarse (base rule applies).
         let mut touch = Viewport::sized(390.0, 844.0);
         touch.preferences.pointer = Pointer::Coarse;
         let mut touch_patch = StyleProps::default();
-        fold_into_doc_viewport(&plan, node, &touch, &sites, &fonts, &mut touch_patch);
+        let mut touch_themed = StyleMask::EMPTY;
+        fold_into_doc_viewport(
+            &plan,
+            node,
+            &touch,
+            &sites,
+            &fonts,
+            &mut touch_patch,
+            &mut touch_themed,
+        );
         assert!(touch_patch.mask.has(StyleId::Opacity));
         assert!((touch_patch.opacity - 0.5).abs() < 1e-6);
     }

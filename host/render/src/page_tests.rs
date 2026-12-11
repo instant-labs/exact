@@ -20,6 +20,7 @@ fn a_js_pages_checkpoint_names_its_document_path() {
             "",
             (location, &checkpoint),
             None,
+            None,
         );
         assert!(html.contains(&format!(" data-path=\"{path}\" ")), "{html}");
     }

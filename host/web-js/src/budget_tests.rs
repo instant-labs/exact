@@ -22,7 +22,9 @@ fn decl<'a>(js: &'a str, name: &str) -> &'a str {
         .find(|(i, _)| {
             let next = &rest[i + 1..];
             next.starts_with("mount(")
+                || next.starts_with("return mount(")
                 || next.starts_with("usePaint(")
+                || next.starts_with(&format!("{name}."))
                 || next.starts_with("const ") && !next[6..].starts_with('$')
         })
         .map_or(rest.len(), |(i, _)| i + 1);
@@ -56,7 +58,11 @@ fn a_metered_body_declares_one_counter_and_join_steps_at_its_call() {
     let (_, js) = js(&format!("{CARD}component App\n  resource cards = cards(3) as shape Card[]\n  derive nested = cards.map(a => cards.map(b => b.n))\n  derive labels = cards.map(c => c.label).join(\",\")\n  view\n    column\n      text labels\n      text `${{cards.map(c => c.n).length}}`\n"));
     let nested = decl(&js, "d_0");
     assert_eq!(nested.matches("let $s=0").count(), 1, "{nested}");
-    assert_eq!(nested.matches("++$s>65536").count(), 2, "{nested}");
+    assert_eq!(nested.matches("()=>++$s").count(), 2, "{nested}");
+    assert!(
+        js.contains("const $$map=") && js.contains(">65536)$T(\"IterationLimit\""),
+        "{js}"
+    );
     let labels = decl(&js, "d_1");
     assert!(
         labels.contains(".length)>65536)$T(\"IterationLimit\""),
@@ -199,7 +205,7 @@ fn every_check_names_its_instructions_pc() {
         let body = decl(&js, &format!("d_{i}"));
         for x in instructions(plan.code(d.body)).flatten() {
             let want = match x.op {
-                Opcode::Map | Opcode::Filter => format!("\"IterationLimit\",{})", x.pc),
+                Opcode::Map | Opcode::Filter => format!(",{})", x.pc),
                 Opcode::Concat => format!(",{})", x.pc),
                 Opcode::Record | Opcode::List => format!("],{})", x.pc),
                 Opcode::Call if x.args[0] == Stdlib::Join as u64 => {
@@ -307,7 +313,11 @@ fn at_read_rows_share_the_readers_list_and_call_budgets() {
     }
     let js = crate::emit::emit(&plan, false, false).unwrap().js;
     assert!(js.contains("const d_0=$atRead("), "{js}");
-    assert_eq!(js.matches("++$budget.s>65536").count(), 1, "{js}");
+    assert_eq!(js.matches("()=>++$budget.s").count(), 1, "{js}");
+    assert!(
+        js.contains("const $$map=") && js.contains(">65536)$T(\"IterationLimit\""),
+        "{js}"
+    );
     assert!(js.contains("d_0(undefined,"), "{js}");
     assert!(!js.contains("const d_0=memo"), "{js}");
 }

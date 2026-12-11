@@ -421,6 +421,7 @@ component Child
     let s = Site {
         name: "T",
         origin: None,
+        base: "/",
     };
     let dl = crate::DEADLINE;
     let (pk, d) = (Projection::Kernel, Default::default());
@@ -895,10 +896,12 @@ fn a_projection_boot_asks_no_fault_row_again() {
         settled: crate::Settled::Deadline,
         checkpoint,
         clocked: false,
+        failed: Vec::new(),
     };
     let site = Site {
         name: "T",
         origin: None,
+        base: "/",
     };
     let (program, at, delivery) = (plan.into(), Default::default(), Default::default());
     let fresh = || Feed(false);
@@ -951,6 +954,7 @@ fn a_projection_boot_asks_no_fault_row_again() {
         settled: crate::Settled::Deadline,
         checkpoint: cp2,
         clocked: false,
+        failed: Vec::new(),
     };
     let program2: exact_runner::Program = plan2.into();
     let proj2 = crate::written(

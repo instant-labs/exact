@@ -301,7 +301,7 @@ class Act {
 const replayAll = (early, records, nativeTopics) => {
   const before = [globalThis.exact, globalThis.document, globalThis.PointerEvent];
   globalThis.exact = { taps: () => records, nativeTopics };
-  globalThis.document = { activeElement: null, querySelectorAll: () => [] };
+  globalThis.document = { activeElement: null, querySelectorAll: () => [], addEventListener() {} };
   globalThis.PointerEvent ??= Act;
   try {
     early({ at: () => undefined, adopt: () => new Map(), done() {} }, { querySelectorAll: () => [], contains: () => true })();
