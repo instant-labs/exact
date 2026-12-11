@@ -320,6 +320,14 @@ pub fn render_with<D: DataSource + 'static, F: Fn() -> D>(
     )
 }
 
+pub(crate) fn mounted_location<'a>(location: &'a str, base: &str) -> std::borrow::Cow<'a, str> {
+    if base.is_empty() || base == "/" {
+        std::borrow::Cow::Borrowed(location)
+    } else {
+        std::borrow::Cow::Owned(format!("{}{location}", base.trim_end_matches('/')))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_with_faults_at<D: DataSource + 'static, F: Fn() -> D>(
     plan: impl Into<exact_runner::Program>,
@@ -341,12 +349,13 @@ pub(crate) fn render_with_faults_at<D: DataSource + 'static, F: Fn() -> D>(
     let direct = direct_for(plan, ids, projection)?;
     let tables = tables.filter(|_| ids == Ids::Any);
     let defer_media = tables.is_some_and(|t| !t.media.is_empty());
-    let mut page = settle_at(
+    let mut page = settle_at_base(
         plan,
         data,
         viewport,
         location,
-        render_ctx(site.origin, location, shell),
+        site.base,
+        render_ctx(site.origin, &mounted_location(location, site.base), shell),
         deadline,
         direct,
         now_ms,
@@ -580,11 +589,47 @@ fn render_time() -> f64 {
 pub(crate) type OnBoot<'a, D> = &'a mut dyn FnMut(&mut Runner<Anonymous<D>>);
 
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn settle_at<D: DataSource + 'static, F: Fn() -> D>(
     plan: &exact_runner::Program,
     data: &F,
     viewport: exact_runner::Viewport,
     location: &str,
+    ctx: Arc<exact_runner::RenderWeb>,
+    deadline: Duration,
+    detached: bool,
+    now_ms: f64,
+    delivery: &exact_runner::delivery::Delivery,
+    on_boot: Option<OnBoot<'_, D>>,
+    faults: Option<&exact_runner::runner::faults::Faults>,
+    defer_media: bool,
+    ids: Ids,
+) -> Result<Settling<D>, String> {
+    settle_at_base(
+        plan,
+        data,
+        viewport,
+        location,
+        "/",
+        ctx,
+        deadline,
+        detached,
+        now_ms,
+        delivery,
+        on_boot,
+        faults,
+        defer_media,
+        ids,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn settle_at_base<D: DataSource + 'static, F: Fn() -> D>(
+    plan: &exact_runner::Program,
+    data: &F,
+    viewport: exact_runner::Viewport,
+    location: &str,
+    base: &str,
     ctx: Arc<exact_runner::RenderWeb>,
     deadline: Duration,
     detached: bool,
@@ -739,7 +784,7 @@ pub(crate) fn settle_at<D: DataSource + 'static, F: Fn() -> D>(
         let _ = executor.drain();
         EXECUTORS.with(|pool| keep(&mut pool.borrow_mut(), (grants, executor)));
     }
-    let checkpoint = checkpoint(&runner, location);
+    let checkpoint = checkpoint(&runner, &mounted_location(location, base));
     let clocked = runner.timer_due_ms().is_some() || runner.wants_frames();
     for (name, _) in runner.failed_resources() {
         if !failed.iter().any(|seen| seen == name) {
@@ -1258,6 +1303,7 @@ mod realm_tests {
     const SITE: Site = Site {
         name: "Blog",
         origin: None,
+        base: "/",
     };
 
     /// D10: a realm made ahead serves the next render, and only that one. It is bound to the plan before it
@@ -1487,6 +1533,7 @@ mod fence_tests {
         let site = Site {
             name: "Burst",
             origin: None,
+            base: "/",
         };
         let rendered = render(&plan, || Burst, Default::default(), "/", &site, DEADLINE).unwrap();
         assert_eq!(BURST.load(Ordering::SeqCst), 17, "all but the seventeenth");
@@ -1544,6 +1591,7 @@ mod fence_tests {
         let site = Site {
             name: "Waiting",
             origin: None,
+            base: "/",
         };
         let rendered = render(&plan, || Waiting, Default::default(), "/", &site, DEADLINE).unwrap();
         assert_eq!(AGAINS.load(Ordering::SeqCst), 150);
@@ -1617,6 +1665,7 @@ mod fence_tests {
         let site = Site {
             name: "Ending",
             origin: None,
+            base: "/",
         };
         let rendered = render(&plan_of(&ENDINGS), || Ending, Default::default(), "/", &site, DEADLINE).unwrap();
         assert_eq!(rendered.settled, Settled::Complete);
@@ -1662,6 +1711,7 @@ mod fence_tests {
         let site = Site {
             name: "Fenced",
             origin: None,
+            base: "/",
         };
         let started = Instant::now();
         let rendered = render(&plan, || Fenced, Default::default(), "/", &site, DEADLINE).unwrap();
@@ -1697,6 +1747,7 @@ mod fence_tests {
         let site = Site {
             name: "Origin",
             origin: Some("https://site.test"),
+            base: "/",
         };
         for (shell, expected) in [
             (Some(r#"<base href="/">"#), "/data.json"),

@@ -161,6 +161,8 @@ struct Shared {
     content: std::collections::HashSet<String>,
     /// The path of the auth callback page (`files::auth_callback`).
     auth_callback: String,
+    /// The mount base path (`routes.json` `"base"`, default `"/"`).
+    base: String,
     /// The shell is the JavaScript runtime's.
     js: bool,
     /// Build-time `data-exact-media` and media asset hash tables (JS builds).
@@ -329,6 +331,7 @@ impl Shared {
         let hints = crate::stream::preload_paths(&shell);
         // @ref LLP 1048.007 D4 — a rendered page carries its own rules of the build's analyzed sheet, whatever the
         // plan's locales; a site that renders a page and lacks the sheet or the node tables does not start.
+        let base = crate::files::base(&serve.dist).map_err(std::io::Error::other)?;
         let renders = |r: &exact_plan::RoutesRow| r.notfound || r.render != RenderPolicy::Client;
         let (composed, tables) = if js && plan.routes.iter().any(renders) {
             let (at, tables) = crate::files::js_site(&serve.dist, &shell)
@@ -336,7 +339,7 @@ impl Shared {
                     crate::files::same_plan(&serve.dist, &site.1, &plan, rendered).map(|()| site)
                 })
                 .map_err(std::io::Error::other)?;
-            (Some(at), tables)
+            (Some(at.with_base(base.clone())), tables)
         } else {
             Default::default()
         };
@@ -366,6 +369,7 @@ impl Shared {
             hints,
             content,
             auth_callback,
+            base,
             js,
             tables,
             composed,
@@ -670,6 +674,7 @@ impl Response {
             200 => "OK",
             301 => "Moved Permanently",
             304 => "Not Modified",
+            308 => "Permanent Redirect",
             400 => "Bad Request",
             404 => "Not Found",
             405 => "Method Not Allowed",
@@ -873,7 +878,7 @@ fn indexed<D: DataSource + 'static, F: Fn() -> D + Sync>(
     let keep = |location: &String| {
         let request = Request {
             method: "GET".into(),
-            target: location.clone(),
+            target: with_base(location, &shared.base),
             if_none_match: None,
             revalidate: false,
             no_store: false,
@@ -1053,23 +1058,97 @@ fn read_request(stream: &mut TcpStream, within: Duration) -> Result<Request, ()>
     })
 }
 
+/// Strip `base` from an incoming request target, returning an app-relative
+/// path and query beginning with `/`, or `None` when outside the mount.
+fn strip_base<'a>(target: &'a str, base: &str) -> Option<&'a str> {
+    if base == "/" {
+        return Some(target);
+    }
+    target.starts_with(base).then(|| &target[base.len() - 1..])
+}
+
+/// Prefix an app-relative location with `base` (`/` leaves it unchanged).
+fn with_base(location: &str, base: &str) -> String {
+    if base == "/" {
+        location.to_owned()
+    } else {
+        format!("{}{location}", base.trim_end_matches('/'))
+    }
+}
+
+fn robots_response(shared: &Shared) -> Response {
+    // Neutral until hosting decides a crawler policy (LLP 1048 §9.9).
+    let sitemap = shared
+        .serve
+        .origin
+        .as_deref()
+        .map_or(String::new(), |origin| {
+            format!(
+                "Sitemap: {}{}sitemap.xml\n",
+                origin.trim_end_matches('/'),
+                shared.base
+            )
+        });
+    let lifetime = shared.serve.lifetime.as_secs();
+    Response::text(
+        200,
+        &format!("User-agent: *\nAllow: {}\n{sitemap}", shared.base),
+    )
+    .header(
+        "Cache-Control",
+        format!("public, max-age=0, s-maxage={lifetime}"),
+    )
+}
+
 fn respond<D: DataSource + 'static, F: Fn() -> D + Sync>(
     request: &Request,
     shared: &Shared,
     data: &F,
     early: Option<&mut TcpStream>,
 ) -> Response {
-    let path = request
+    let (raw_path, raw_query) = request
         .target
         .split_once('?')
-        .map_or(request.target.as_str(), |(path, _)| path);
+        .map_or((request.target.as_str(), None), |(path, query)| {
+            (path, Some(query))
+        });
     // Do not reflect a URL spelling that browsers can reinterpret as an origin
     // into Location. Dot segments follow the canonicalizer; check escapes too.
-    let safe = percent_decode(path, true)
+    let safe = percent_decode(raw_path, true)
         .is_some_and(|decoded| !decoded.contains('\\') && !decoded.chars().any(char::is_control));
     if !safe {
         return Response::text(400, "bad path\n");
     }
+    if shared.base != "/" {
+        if raw_path == shared.base.trim_end_matches('/') {
+            let location = match raw_query {
+                Some(query) => format!("{}?{query}", shared.base),
+                None => shared.base.clone(),
+            };
+            return Response::text(308, "moved\n")
+                .header("Location", location)
+                .header("Cache-Control", "no-store");
+        }
+        // Crawlers and deep-link association protocols discover these at origin root.
+        if matches!(
+            raw_path,
+            "/.well-known/apple-app-site-association" | "/.well-known/assetlinks.json"
+        ) {
+            if !shared.serve.pages_only {
+                if let Some(response) = files::response(request, shared, raw_path) {
+                    return response;
+                }
+            }
+            return Response::text(404, "not found\n").header("Cache-Control", "no-store");
+        }
+        if raw_path == "/robots.txt" {
+            return robots_response(shared);
+        }
+    }
+    let Some(target) = strip_base(&request.target, &shared.base) else {
+        return Response::text(404, "not found\n").header("Cache-Control", "no-store");
+    };
+    let path = target.split_once('?').map_or(target, |(path, _)| path);
     if path == "/.exact/health" {
         return Response::text(200, "ok\n").header("Cache-Control", "no-store");
     }
@@ -1084,22 +1163,10 @@ fn respond<D: DataSource + 'static, F: Fn() -> D + Sync>(
             .iter()
             .any(|r| !r.notfound && canonical_location(shared.plan.str(r.pattern)) == path);
     if crawler && path == "/sitemap.xml" {
-        return sitemap::sitemap(shared, data);
+        return sitemap::sitemap(shared, data, &shared.base);
     }
     if crawler && path == "/robots.txt" {
-        // Neutral until hosting decides a crawler policy (LLP 1048 §9.9).
-        let sitemap = shared
-            .serve
-            .origin
-            .as_deref()
-            .map_or(String::new(), |origin| {
-                format!("Sitemap: {}/sitemap.xml\n", origin.trim_end_matches('/'))
-            });
-        let lifetime = shared.serve.lifetime.as_secs();
-        return Response::text(200, &format!("User-agent: *\nAllow: /\n{sitemap}")).header(
-            "Cache-Control",
-            format!("public, max-age=0, s-maxage={lifetime}"),
-        );
+        return robots_response(shared);
     }
     if !shared.serve.pages_only {
         if let Some(response) = files::response(request, shared, path) {
@@ -1107,11 +1174,12 @@ fn respond<D: DataSource + 'static, F: Fn() -> D + Sync>(
         }
     }
     // One URL per page: any other spelling redirects to the canonical one.
-    let canonical = canonical_location(&request.target);
-    if canonical != request.target {
-        return Response::text(301, "moved\n").header("Location", canonical);
+    let canonical = canonical_location(target);
+    if canonical != target {
+        return Response::text(301, "moved\n")
+            .header("Location", with_base(&canonical, &shared.base));
     }
-    let route = route_at(&shared.plan, &request.target);
+    let route = route_at(&shared.plan, target);
     let policy = route.map(|r| r.render);
     let notfound = route.is_some_and(|r| r.notfound);
     // A file the dist doesn't have (a browser's `/favicon.ico`, an old
@@ -1138,7 +1206,7 @@ fn respond<D: DataSource + 'static, F: Fn() -> D + Sync>(
         || request.no_store
         || faults::driven(request, shared)
     {
-        return document(request, policy, notfound, shared, data, early);
+        return document(request, target, policy, notfound, shared, data, early);
     }
     // A dictionary the browser holds and names itself (D11). A CDN's request
     // never gets one: the CDN would keep the body for browsers without it.
@@ -1160,7 +1228,7 @@ fn respond<D: DataSource + 'static, F: Fn() -> D + Sync>(
         };
         let Some(page) = page else {
             drop(pages);
-            return render_kept(request, policy, notfound, wanted, shared, data, early);
+            return render_kept(request, target, policy, notfound, wanted, shared, data, early);
         };
         let response = page
             .response
@@ -1174,9 +1242,11 @@ fn respond<D: DataSource + 'static, F: Fn() -> D + Sync>(
                 .map(|kept| Ok(kept.response.body.clone())),
         });
         match dictionary {
-            Some(Err(Some(body))) => return dictionary_compressed(response, body, request),
+            Some(Err(Some(body))) => {
+                return dictionary_compressed(response, body, request, &shared.base)
+            }
             Some(Ok(dictionary)) => against = (response, page.hash.clone(), dictionary),
-            _ => return plain(response, page.best.get(), request),
+            _ => return plain(response, page.best.get(), request, &shared.base),
         }
     }
     let (response, hash, dictionary) = against;
@@ -1185,8 +1255,10 @@ fn respond<D: DataSource + 'static, F: Fn() -> D + Sync>(
 
 /// A miss on a kept route: render, keep the page, and send it as the other
 /// kept pages go.
+#[allow(clippy::too_many_arguments)]
 fn render_kept<D: DataSource + 'static, F: Fn() -> D + Sync>(
     request: &Request,
+    location: &str,
     policy: Option<RenderPolicy>,
     notfound: bool,
     wanted: Option<&str>,
@@ -1214,7 +1286,7 @@ fn render_kept<D: DataSource + 'static, F: Fn() -> D + Sync>(
         bake: request.bake.clone(),
         draw: request.draw.clone(),
     };
-    let mut response = document(&unconditional, policy, notfound, shared, data, early);
+    let mut response = document(&unconditional, location, policy, notfound, shared, data, early);
     // Keep no page sent `no-store`, such as one whose render drew randomness
     let unkept = response
         .headers
@@ -1268,17 +1340,17 @@ fn render_kept<D: DataSource + 'static, F: Fn() -> D + Sync>(
     }
     match dictionary {
         Some(dictionary) => pair(response, &hash, &dictionary, request, shared),
-        None => plain(response, None, request),
+        None => plain(response, None, request, &shared.base),
     }
 }
 
 /// Say that a kept page may be a dictionary for the site's next documents
 /// (Compression Dictionary Transport). A CDN's request doesn't hear it.
-fn as_dictionary(response: &mut Response, request: &Request) {
+fn as_dictionary(response: &mut Response, request: &Request, base: &str) {
     if !request.cdn {
         response.headers.push((
             "Use-As-Dictionary",
-            "match=\"/*\", match-dest=(\"document\")".into(),
+            format!("match=\"{base}*\", match-dest=(\"document\")"),
         ));
     }
 }
@@ -1286,11 +1358,16 @@ fn as_dictionary(response: &mut Response, request: &Request) {
 /// A kept page as `finish` sends it, or as its best variant once that is
 /// made, whose 304 is decided here: `finish` leaves a response with its
 /// `Vary` as it is.
-fn plain(mut response: Response, best: Option<&encode::Best>, request: &Request) -> Response {
+fn plain(
+    mut response: Response,
+    best: Option<&encode::Best>,
+    request: &Request,
+    base: &str,
+) -> Response {
     if let Some(tag) = held_tag(&response, request) {
         return not_modified(response, tag);
     }
-    as_dictionary(&mut response, request);
+    as_dictionary(&mut response, request, base);
     if let Some((encoding, body)) = best.and_then(|best| best.pick(request.accepts)) {
         response.headers.push(("Vary", "Accept-Encoding".into()));
         encoded(&mut response, encoding.name(), body.to_vec());
@@ -1338,7 +1415,12 @@ fn identity(response: &Response, request: &Request) -> bool {
 
 /// A kept page as `dcb` against the dictionary its request named, with its
 /// own ETag and a `Vary` that names the dictionary.
-fn dictionary_compressed(mut response: Response, body: Vec<u8>, request: &Request) -> Response {
+fn dictionary_compressed(
+    mut response: Response,
+    body: Vec<u8>,
+    request: &Request,
+    base: &str,
+) -> Response {
     if let Some(tag) = held_tag(&response, request) {
         return not_modified(response, tag);
     }
@@ -1346,7 +1428,7 @@ fn dictionary_compressed(mut response: Response, body: Vec<u8>, request: &Reques
         .headers
         .push(("Vary", "Accept-Encoding, Available-Dictionary".into()));
     encoded(&mut response, "dcb", body);
-    as_dictionary(&mut response, request);
+    as_dictionary(&mut response, request, base);
     response
 }
 
@@ -1380,8 +1462,8 @@ fn pair(
         }
     }
     match made {
-        Some(body) => dictionary_compressed(response, body, request),
-        None => plain(response, None, request),
+        Some(body) => dictionary_compressed(response, body, request, &shared.base),
+        None => plain(response, None, request, &shared.base),
     }
 }
 
@@ -1448,6 +1530,7 @@ fn seeded<T>(seed: Option<u32>, render: impl FnOnce() -> T) -> T {
 
 fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
     request: &Request,
+    location: &str,
     policy: Option<RenderPolicy>,
     notfound: bool,
     shared: &Shared,
@@ -1465,8 +1548,8 @@ fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
     let site = Site {
         name: &serve.name,
         origin: serve.origin.as_deref(),
+        base: &shared.base,
     };
-    let location = request.target.as_str();
     let checkpoints = (faults.is_none() && deferred::kept(policy, serve.inline_checkpoints))
         .then_some(&shared.checkpoints);
     // @ref LLP 1071 D6 — the early flush (crate::stream): a browser's
@@ -2102,6 +2185,146 @@ mod warm_tests {
         let root = dir.canonicalize().unwrap();
         assert_eq!(serve(&dir, false).warmed(None), vec![root.join("app.js")]);
         assert_eq!(serve(&dir, true).warmed(None), Vec::<PathBuf>::new());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_mounted_site_serves_under_base_and_keeps_origin_root_exceptions() {
+        struct Nothing;
+        impl DataSource for Nothing {
+            fn query(
+                &mut self,
+                source: &str,
+                _: &[exact_plan::Value],
+            ) -> Result<exact_plan::Value, exact_runner::DataError> {
+                Err(exact_runner::DataError::UnknownSource(source.into()))
+            }
+        }
+        let dir =
+            std::env::temp_dir().join(format!("exact-render-mounted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".gen")).unwrap();
+        std::fs::create_dir_all(dir.join(".well-known")).unwrap();
+        std::fs::write(
+            dir.join("shell.html"),
+            "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<base href=\"/app/\">\n<title>Mounted</title>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<link rel=\"modulepreload\" href=\"./app.js\">\n<style>p{margin:0}</style>\n<div id=\"exact-root\"></div>\n<script type=\"module\" data-entry src=\"./app.js\"></script>\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("routes.json"),
+            r#"{"base":"/app/","routes":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join(".well-known/assetlinks.json"), "[]").unwrap();
+        let plan = contract::compile(
+            "routes nav\n  home \"/\" render=cached\n  item \"/item\" render=cached\ncomponent App\n  view\n    column\n      if top(nav).name == \"item\"\n        head title=\"Item\" canonical=\"/item\"\n      text `${top(nav).name}`\n",
+        )
+        .unwrap();
+        let nodes = serde_json::json!({
+            "media": {},
+            "nodes": {},
+            "sites": false,
+            "plan": exact_web::document::plan_digest(&plan),
+        });
+        for (name, text) in [
+            ("page-style.json", "[]".to_owned()),
+            ("views.json", "{}".to_owned()),
+            ("nodes.json", nodes.to_string()),
+        ] {
+            std::fs::write(dir.join(".gen").join(name), text).unwrap();
+        }
+        let mut cfg = serve(&dir, false);
+        cfg.name = "Mounted".into();
+        cfg.origin = Some("https://site.test".into());
+        cfg.lifetime = Duration::from_secs(60);
+        let shared = Shared::load(cfg, plan, "", "the plan served").unwrap();
+        let get = |target: &str| Request {
+            method: "GET".into(),
+            target: target.into(),
+            if_none_match: None,
+            revalidate: false,
+            no_store: false,
+            accepts: Accepts::default(),
+            cdn: false,
+            dictionary: None,
+            navigate: false,
+            keep: false,
+            hints: Default::default(),
+            faults: None,
+            seed: None,
+            page: None,
+            bake: None,
+            draw: None,
+        };
+        let header = |response: &Response, name: &str| -> Option<String> {
+            response
+                .headers
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.clone())
+        };
+
+        // Bare base redirects 308 to trailing slash, preserving query string.
+        let bare = respond(&get("/app"), &shared, &|| Nothing, None);
+        assert_eq!(bare.status, 308);
+        assert_eq!(header(&bare, "Location").as_deref(), Some("/app/"));
+        let bare_q = respond(&get("/app?x=1"), &shared, &|| Nothing, None);
+        assert_eq!(bare_q.status, 308);
+        assert_eq!(header(&bare_q, "Location").as_deref(), Some("/app/?x=1"));
+
+        // Outside the mount returns 404.
+        assert_eq!(respond(&get("/other"), &shared, &|| Nothing, None).status, 404);
+        assert_eq!(
+            respond(&get("/application/"), &shared, &|| Nothing, None).status,
+            404
+        );
+
+        // Origin-root exceptions stay accessible at /.
+        let links = respond(&get("/.well-known/assetlinks.json"), &shared, &|| Nothing, None);
+        assert_eq!(links.status, 200);
+        assert_eq!(links.body, b"[]");
+        let robots = respond(&get("/robots.txt"), &shared, &|| Nothing, None);
+        assert_eq!(robots.status, 200);
+        let robots_body = String::from_utf8_lossy(&robots.body);
+        assert!(robots_body.contains("Allow: /app/\n"), "{robots_body}");
+        assert!(
+            robots_body.contains("Sitemap: https://site.test/app/sitemap.xml\n"),
+            "{robots_body}"
+        );
+
+        // Health and sitemap live under base.
+        let health = respond(&get("/app/.exact/health"), &shared, &|| Nothing, None);
+        assert_eq!((health.status, health.body.as_slice()), (200, &b"ok\n"[..]));
+        let sitemap = respond(&get("/app/sitemap.xml"), &shared, &|| Nothing, None);
+        assert_eq!(sitemap.status, 200);
+        let sitemap_body = String::from_utf8_lossy(&sitemap.body);
+        assert!(
+            sitemap_body.contains("<loc>https://site.test/app/</loc>"),
+            "{sitemap_body}"
+        );
+        assert!(
+            sitemap_body.contains("<loc>https://site.test/app/item</loc>"),
+            "{sitemap_body}"
+        );
+
+        // Non-canonical spelling re-prefixes base in Location.
+        let canon = respond(&get("/app/a/../item"), &shared, &|| Nothing, None);
+        assert_eq!(canon.status, 301);
+        assert_eq!(header(&canon, "Location").as_deref(), Some("/app/item"));
+
+        // Rendered page carries mounted canonical URL and mounted Use-As-Dictionary.
+        let item = respond(&get("/app/item"), &shared, &|| Nothing, None);
+        assert_eq!(item.status, 200);
+        assert_eq!(
+            header(&item, "Use-As-Dictionary").as_deref(),
+            Some("match=\"/app/*\", match-dest=(\"document\")")
+        );
+        let item_body = String::from_utf8_lossy(&item.body);
+        assert!(
+            item_body.contains("href=\"https://site.test/app/item\""),
+            "{item_body}"
+        );
+
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

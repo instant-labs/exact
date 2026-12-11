@@ -634,6 +634,7 @@ fn ssr_resolves_a_linked_rust_request_before_grant_admission() {
     let site = exact_web::document::Site {
         name: "relative",
         origin: Some(&origin),
+        base: "/",
     };
     for reference in ["data.json", ""] {
         let page = crate::render(
