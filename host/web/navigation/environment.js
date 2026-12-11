@@ -897,7 +897,12 @@ export function placeReporter(params, platform = globalThis) {
     // Take a render's seed, 0, as its time facts do (host/web-js/build.mjs `exactTime`), since a draw there would count
     // as the page's own (LLP 1069.005 D2)
     if (seed === undefined) {
-      seed = platform.__exactRender ? 0 : platform.crypto.getRandomValues(new Uint32Array(1))[0];
+      // A drawn page's launch was its render: its checkpoint names the seed its server drew (`data-seed`,
+      // host/render/src/deferred.rs `checkpoint`), so what the document read of it the runtime reads too.
+      // Its decimal digits alone, as the server writes them (serve.rs reads `\d+`): `Number` reads "" as 0 and "0x10" as 16.
+      const written = platform.document?.querySelector?.('script[type="application/vnd.exact.checkpoint"]')?.dataset?.seed;
+      const drawn = typeof written === "string" && /^\d+$/.test(written) ? Number(written) : NaN;
+      seed = drawn < 2 ** 32 ? drawn : platform.__exactRender ? 0 : platform.crypto.getRandomValues(new Uint32Array(1))[0];
     }
     return [
       platform.navigator.language,

@@ -682,6 +682,9 @@ pub struct Runner<D: DataSource> {
     text_axes: seams::TextAxesState,
     place: crate::time::Place,
     host_direction: Option<exact_kernel::Direction>, // the platform's, told at launch ([`Runner::direction`])
+    /// Whether a host said the launch's seed (a launch place, or `set_place` with a seed): a seed of 0 it said is its
+    /// draw, not the default.
+    seed_said: bool,
     surface_records: exact_kernel::SortedMap<String, String>,
     canvas_performance: exact_kernel::SortedMap<String, String>,
     surface_refusals: exact_kernel::SortedMap<String, String>,
@@ -1098,6 +1101,7 @@ impl<D: DataSource> Runner<D> {
             time: crate::time::launch_time(),
             live_times: Default::default(),
             text_axes: seams::TextAxesState(seams.text_axes.state()),
+            seed_said: launched_place.is_some(),
             place: launched_place.clone().unwrap_or_default(),
             platform,
             drag_refused: Default::default(),

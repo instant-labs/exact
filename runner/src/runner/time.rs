@@ -469,6 +469,12 @@ impl<D: DataSource> Runner<D> {
         &self.place
     }
 
+    /// The launch's seed, where a host said it (a launch place, or [`Runner::set_place`] with a seed); `None` while
+    /// it is the default, 0.
+    pub fn said_seed(&self) -> Option<f64> {
+        self.seed_said.then_some(self.place.seed)
+    }
+
     /// Re-answer every `exactTime` resource with the viewer's locale and
     /// zone, and write the table that locale resolves to into the plan's
     /// locale slot, in one commit; the same fact again commits nothing.
@@ -503,7 +509,7 @@ impl<D: DataSource> Runner<D> {
             self.log(format!("place refused: {error:?}"));
             return Err(error);
         }
-        self.replace_fact(
+        let told = self.replace_fact(
             |r| &mut r.place,
             place,
             SOURCE,
@@ -545,7 +551,11 @@ impl<D: DataSource> Runner<D> {
                 }
                 result
             },
-        )
+        );
+        if told.is_ok() && seed.is_some() {
+            self.seed_said = true;
+        }
+        told
     }
 
     /// The language the app chose with `setLocale`, kept across launches;

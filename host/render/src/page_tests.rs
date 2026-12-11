@@ -74,6 +74,7 @@ fn a_streamed_page_marks_its_scroller_after_the_head() {
         },
         head: String::new(),
         checkpoint: "{}".into(),
+        seed: None,
         digest: "0".into(),
         state: Default::default(),
         settled: crate::Settled::Complete,
@@ -83,6 +84,7 @@ fn a_streamed_page_marks_its_scroller_after_the_head() {
         chooses_scheme: false,
         persisted_state: (Vec::new(), Vec::new()),
         drew: false,
+        failed: Vec::new(),
     };
     let js = Js::of(shell).unwrap();
     let head = head_js(shell, &js, "en", "ltr", true, false, false);
@@ -165,6 +167,7 @@ fn the_shells_places_are_outside_its_scripts() {
             },
             head: String::new(),
             checkpoint: "{}".into(),
+            seed: None,
             digest: "0".into(),
             state: Default::default(),
             settled: crate::Settled::Complete,
@@ -174,6 +177,7 @@ fn the_shells_places_are_outside_its_scripts() {
             chooses_scheme: false,
             persisted_state: (Vec::new(), Vec::new()),
             drew: false,
+            failed: Vec::new(),
         };
         let page = head_js(&shell, &js, "en", "ltr", false, false, false)
             + &body_js(&shell, &js, &rendered, false, false, None);
@@ -306,6 +310,7 @@ fn wasm_page_emits_exact_state_meta_only_for_persisted_slots() {
         },
         head: "<title>App</title><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">".into(),
         checkpoint: "{}".into(),
+        seed: None,
         digest: "0".into(),
         state: Default::default(),
         settled: crate::Settled::Complete,
@@ -315,6 +320,7 @@ fn wasm_page_emits_exact_state_meta_only_for_persisted_slots() {
         chooses_scheme: false,
         persisted_state: (Vec::new(), Vec::new()),
         drew: false,
+        failed: Vec::new(),
     };
     let plain = page(shell, &rendered).unwrap();
     assert!(!plain.contains("meta name=\"exact-state\""), "{plain}");
@@ -372,6 +378,7 @@ fn only_a_page_that_does_not_wait_for_interaction_names_its_webmcp_tools_before_
         },
         head: "<title>App</title>".into(),
         checkpoint: "{}".into(),
+        seed: None,
         digest: "0".into(),
         state: Default::default(),
         settled: crate::Settled::Complete,
@@ -381,11 +388,12 @@ fn only_a_page_that_does_not_wait_for_interaction_names_its_webmcp_tools_before_
         chooses_scheme: false,
         persisted_state: (Vec::new(), Vec::new()),
         drew: false,
+        failed: Vec::new(),
     };
     for (meta, activate, named) in [
         (WEBMCP_META, Inferred, true),
         (WEBMCP_META, Idle, true),
-        (WEBMCP_META, Never, true),
+        (WEBMCP_META, Never, false),
         (WEBMCP_META, Interaction, false),
         ("", Idle, false),
     ] {
@@ -486,4 +494,59 @@ fn a_shown_deferred_body_preloads_its_module() {
     for wrong in ["not json", r#"{"x":"view-e7-abc.js"}"#] {
         assert!(Js::of(shell).unwrap().with_views(wrong).is_err(), "{wrong}");
     }
+}
+
+/// A page drawn under a seed its server said names the seed on its checkpoint and carries the
+/// checkpoint inline, past the size a server keeps for the page to fetch; an unseeded page names
+/// none and its large checkpoint is fetched.
+#[test]
+fn a_seeded_page_names_its_seed_on_its_inline_checkpoint() {
+    let shell = "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<base href=\"/\">\n<title>App</title>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<link rel=\"modulepreload\" href=\"./app.js\">\n<div id=\"exact-root\"></div>\n<script type=\"module\" data-entry src=\"./app.js\"></script>\n";
+    let js = Js::of(shell).unwrap();
+    let checkpoint = format!(
+        "{{\"location\":\"/\",\"time\":1,\"logic\":null,\"answers\":[[\"a\",\"s\",[],\"{}\"]]}}",
+        "x".repeat(1025)
+    );
+    let mut rendered = Rendered {
+        document: exact_web::document::Document {
+            lang: "en".into(),
+            dir: "ltr".into(),
+            root: "<p>PAGE</p>".into(),
+            held: String::new(),
+            viewport_fit: None,
+            interactive_widget: None,
+            head: Default::default(),
+            route_title: None,
+            keyframes: String::new(),
+            scroll_document: false,
+            hero_image: None,
+            shown_views: Vec::new(),
+            controls: Vec::new(),
+        },
+        head: String::new(),
+        checkpoint: checkpoint.clone(),
+        seed: Some(4_294_967_295.0),
+        digest: "0".into(),
+        state: Default::default(),
+        settled: crate::Settled::Complete,
+        activate: exact_plan::ActivatePolicy::Interaction,
+        wake: String::new(),
+        runtime_form: false,
+        chooses_scheme: false,
+        persisted_state: Default::default(),
+        drew: false,
+        failed: Vec::new(),
+    };
+    let store = Checkpoints::default();
+    let page = body_js(shell, &js, &rendered, false, false, Some(&store));
+    assert!(
+        page.contains(&format!(" data-seed=\"4294967295\">{checkpoint}</script>")),
+        "{page}"
+    );
+    assert!(!page.contains("data-src"), "{page}");
+    rendered.seed = None;
+    let page = body_js(shell, &js, &rendered, false, false, Some(&store));
+    assert!(!page.contains("data-seed"), "{page}");
+    assert!(page.contains(" data-src=\"/.exact/checkpoint/"), "{page}");
+    assert!(!page.contains(&checkpoint), "{page}");
 }

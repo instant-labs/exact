@@ -116,6 +116,9 @@ pub struct Rendered {
     pub head: String,
     /// The encoded checkpoint, carried inline or named by the page.
     pub checkpoint: String,
+    /// The page launch's seed, where a host said one ([`Runner::said_seed`], a render under `Exact-Seed`): the page
+    /// names it on its checkpoint for the runtime that adopts it to take as its own.
+    pub seed: Option<f64>,
     /// The document's digest (LLP 1048.000 D6), which the page carries
     /// beside the checkpoint for the runtime to match.
     pub digest: String,
@@ -478,6 +481,7 @@ fn written<D: DataSource + 'static, F: Fn() -> D>(
     let (checkpoint, settled, clocked) = (page.checkpoint.clone(), page.settled, page.clocked);
     let ctx = page.ctx.clone();
     debug_assert!(!page.runner.faults().has_source_hold());
+    let seed = page.runner.said_seed();
     let mut drew = ambient_tainted(&mut page.runner);
     let failed = std::mem::take(&mut page.failed);
     retire(page, data);
@@ -538,8 +542,8 @@ fn written<D: DataSource + 'static, F: Fn() -> D>(
     let js = ids == Ids::Any;
     let clocked = clocked || !js;
     finish(
-        plan, site, location, document, handlers, checkpoint, state, settled, clocked, viewport,
-        drew, js, failed,
+        plan, site, location, document, handlers, checkpoint, seed, state, settled, clocked,
+        viewport, drew, js, failed,
     )
 }
 
@@ -783,6 +787,7 @@ pub(crate) fn finish(
     document: Document,
     handlers: Handlers,
     checkpoint: String,
+    seed: Option<f64>,
     state: exact_runner::Checkpoint,
     settled: Settled,
     clocked: bool,
@@ -800,6 +805,7 @@ pub(crate) fn finish(
         document,
         head,
         checkpoint,
+        seed,
         digest,
         state,
         settled,

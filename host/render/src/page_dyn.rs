@@ -331,10 +331,12 @@ mod tests {
                 keyframes: String::new(),
                 scroll_document: false,
                 hero_image: None,
+                shown_views: Vec::new(),
                 controls: Vec::new(),
             },
             head: "<title>App</title>".into(),
             checkpoint: "{}".into(),
+            seed: None,
             digest: "0123456789abcdef".into(),
             state: Default::default(),
             settled: crate::Settled::Complete,
@@ -344,6 +346,7 @@ mod tests {
             chooses_scheme: false,
             persisted_state: Default::default(),
             drew: false,
+            failed: Vec::new(),
         };
         let buffered = body_js(shell, &js_page, &rendered, false, false, None);
         let dyn_at = buffered
