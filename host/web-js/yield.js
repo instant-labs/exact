@@ -2,9 +2,7 @@
 // Uses a single reusable MessageChannel port pair when scheduler.yield() is unavailable,
 // avoiding per-slice channel allocation and timer clamping.
 
-let channel = null;
-const queue = [];
-let scheduled = false;
+let channel = null, queue = null, scheduled = false;
 
 function ensureChannel() {
   if (channel) return channel;
@@ -27,7 +25,7 @@ function ensureChannel() {
 
 function postChannel(fn) {
   const ch = ensureChannel();
-  queue.push(fn);
+  (queue ??= []).push(fn);
   if (!scheduled) {
     scheduled = true;
     ch.port1.ref?.();

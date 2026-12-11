@@ -393,8 +393,10 @@ const rustLinked = rust && (!production || asks || canvas2d);
 const hasStoreWrites = !production || ts || rustLinked || !!otherWriter;
 const hasToolProvenance = !production || !!otherWriter || plan.includes('./calls.js') || plan.includes('./modules.js');
 const hasProvenance = hasToolProvenance || ts || rustLinked || plan.includes('./fetches.js');
-flagFalse('rt.js', [['LISTS', hasLists], ['SCROLL_COMMANDS', hasScrollCommands], ['FULLSCREEN_COMMAND', hasFullscreen], ['STORE_WRITES', hasStoreWrites]]);
-flagFalse('resources.js', [['STORE_WRITES', hasStoreWrites]]);
+const hasCommitPhases = !!(otherWriter || documents || hasDocumentScroll || plan.includes('./paint.js') || plan.includes('./presence-bindings.js') || plan.includes('./image-pass.js') || plan.includes('./portal.js'));
+const hasReporting = !!(otherWriter || plan.includes('./observers.js') || plan.includes('./facts.js'));
+flagFalse('rt.js', [['DOCUMENTS', documents], ['COMMIT_PHASES', hasCommitPhases], ['SCROLL_DOCUMENT', hasDocumentScroll], ['REPORTING', hasReporting], ['LISTS', hasLists], ['SCROLL_COMMANDS', hasScrollCommands], ['FULLSCREEN_COMMAND', hasFullscreen], ['STORE_WRITES', hasStoreWrites]]);
+flagFalse('resources.js', [['DOCUMENTS', documents], ['STORE_WRITES', hasStoreWrites]]);
 flagFalse('clock.js', [['PROVENANCE', hasProvenance], ['TOOL_PROVENANCE', hasToolProvenance]]);
 if (themeColorInert({ otherWriter, plan, planCss: readFileSync(resolve(gen, 'app.css'), 'utf8'), planPath, production, stagedBake, manifest, webThemeColors, webHead })) { vgen.write('theme-color.js', NOOP_THEME_COLOR); flagFalse('said.js', [['THEME_COLOR', false]]); flagFalse('document.js', [['THEME_COLOR', false]]); if (!languages && plan.includes('syncThemeColor();')) writeFileSync(resolve(gen, 'app.js'), plan.replace('syncThemeColor();', '')); }
 // The arms sheet's host stamp (lower.js, LLP 1071.001 part B): a digest of the runtime array above as copied (the mode

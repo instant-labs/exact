@@ -14,7 +14,7 @@ import {
 import { clock, armedAt, drive, timerExecution, useMutations, Origin, Invocation } from './clock.js';
 import { booting, checkpoint, READER, keptAnswer } from './mount.js';
 import { Sh } from './pieces.js';
-const STORE_WRITES = true;
+const DOCUMENTS = true, STORE_WRITES = true;
 /** Resource instances, including list members; list aggregates have no entry. */
 export const Resources = [];
 const CALL_ID = Symbol.for('exact.call-id');
@@ -458,7 +458,7 @@ export function res(
       flag(pend, false);
     },
     fails = (args, error, code, reason, sourceFault = false) => {
-      beforeCommitWrite(bitMask(r.bit));
+      if (DOCUMENTS) beforeCommitWrite(bitMask(r.bit));
       r.failed = args;
       r.error = error;
       r.code = code;
@@ -491,7 +491,7 @@ export function res(
   // build-time one never shown, D4) and no answer, a request let go but an upload's (LLP 1161.002 D2)
   const id = a => a?.slice(0, Math.max(0, a.length - r.context)),
     asleep = () => {
-      beforeCommitWrite(bitMask(r.bit));
+      if (DOCUMENTS) beforeCommitWrite(bitMask(r.bit));
       // Idle at its first settlement, it adopts nothing compiled and shows its placeholder (LLP 1161.002 D4); a page's
       // answer stays (§7). A build-time answer is `stale` from the first settlement that finds the gate open, so one
       // that is not has never shown. `passed` keeps it for a wake that adopts it (`adopt`).
@@ -531,7 +531,7 @@ export function res(
           : `${name}: the answer does not conform to its shape`,
         'shape',
       );
-    beforeCommitWrite(bitMask(r.bit));
+    if (DOCUMENTS) beforeCommitWrite(bitMask(r.bit));
     r.checked = v;
     r.value = v;
     r.settled = a;
@@ -620,7 +620,7 @@ export function res(
         },
         'it keeps its last value',
         (error, code, reason, a = t.args) => {
-          beforeCommitWrite(bitMask(r.bit));
+          if (DOCUMENTS) beforeCommitWrite(bitMask(r.bit));
           const threwRead = !!data.threwRead?.(), threwNames = data.threwReads?.(), c = callOf(t);
           noteReads(r, !!(c?.seen?.read || t.read || threwRead), c?.reads ?? (t.read ? null : threwNames));
           if (c?.clockRead || data.threwClock?.()) r.clock = true;
@@ -1176,7 +1176,7 @@ export function mut(name, slot, refreshes, type, mode, thenReply) {
       },
       'it ends unsent',
       (error, code, reason) => {
-        beforeCommitWrite(bitMask(m.bit));
+        if (DOCUMENTS) beforeCommitWrite(bitMask(m.bit));
         if (concludes(t)) write(fail.n, [reason || code || 'error', error, reason || '']);
         if (m.parallel) write(pend.n, out(t));
         else {
@@ -1210,7 +1210,7 @@ export function mut(name, slot, refreshes, type, mode, thenReply) {
       );
       if (entry.stillWaiting) break;
       if (ok === false) {
-        beforeCommitWrite(bitMask(m.bit));
+        if (DOCUMENTS) beforeCommitWrite(bitMask(m.bit));
         const e = outcome.error;
         m.unsent = m.unsent.filter(x => x !== entry);
         if (concludes(entry))

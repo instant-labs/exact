@@ -243,7 +243,7 @@ export function watch(refresh) {
   // one's to keep: its first run is scheduled as its own writes need (`framed`).
   if (Framed) { cancelAnimationFrame(Framed); Framed = 0; schedule(); }
   // Run in the commit's post-measure phase so state-only commits with no DOM writes skip the image pass.
-  if (rt.commitPhase) rt.commitPhase.registerPhase(rt.commitPhase.PHASE_POST_MEASURE, schedule);
+  if (rt.registerPostMeasure) rt.registerPostMeasure(schedule);
   else if (!rt.After.includes(schedule)) rt.After.push(schedule);
   if (typeof window !== "undefined" && !globalThis.__exactRender) {
     (globalThis.exact ??= {}).refreshSymbols = scheduleAll;

@@ -907,6 +907,7 @@ function rollbackLazy(from) {
   Lazy.length = from;
 }
 function settleSlice() {
+  if (!DOCUMENTS) return;
   const needsScrollMark = Lazy.length > 0 && !LazyRows.size;
   const hasDomWork = needsScrollMark || Scrolls.size > 0 || Selects.size > 0 || !!Paint;
   runSlice({
@@ -1186,6 +1187,7 @@ function adoptCommand(name, args) {
   if (COMMAND_ID_SECOND.has(name) && (name !== 'postMessage' || args[2] === 'iframe')) adoptId(args[1]);
 }
 function slice() {
+  if (!DOCUMENTS) return;
   LazyTask = null;
   if (FirstSliceHooks.length) {
     const hooks = FirstSliceHooks.splice(0);
@@ -1240,7 +1242,7 @@ export const ahead = (work, waits) =>
  * commit so module setup and adoption do not share one long task, while keeping `mount()`
  * synchronous for callers that rely on synchronous return (SSR, difftest, agent mode). */
 export function mountAsync(f, after, defer) {
-  if (typeof document === 'object' && !agentMode() && !globalThis.__exactRender) {
+  if (DOCUMENTS && typeof document === 'object' && !agentMode() && !globalThis.__exactRender) {
     const deferBoot = data.deferBoot;
     return yieldToMain().then(() => {
       const prev = data.deferBoot;
@@ -1263,7 +1265,7 @@ export function flushReplay() {
 }
 /** Build the view into `#exact-root` and start the clock. */
 export function mount(f, after, defer, opts) {
-  if (opts?.asyncBoot) return mountAsync(f, after, defer);
+  if (DOCUMENTS && opts?.asyncBoot) return mountAsync(f, after, defer);
   PendingReplay = null;
   const root = document.getElementById('exact-root');
   // A press on a `retainFocus` node keeps the focus where it is (an
