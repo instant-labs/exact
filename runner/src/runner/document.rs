@@ -26,7 +26,7 @@ impl<D: DataSource> Runner<D> {
                 &self.sites,
                 &self.ids.theme,
                 self.fonts.clone(),
-                self.viewport.width,
+                &self.viewport,
                 self.ids.defer_media,
             )?;
         self.fold_live_times(&mut doc);

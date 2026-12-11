@@ -1104,8 +1104,12 @@ fn lint_components(
                                     errors.push(e);
                                     continue;
                                 }
+                                let state = contract_syntax::media::MediaQuery::parse_canonical(
+                                    query,
+                                )
+                                .map_or(contract_syntax::media::MEDIA_STATE_BASE, |q| q.state);
                                 row = contract_syntax::Attr {
-                                    name: name.to_string(),
+                                    name: crate::media_rules::attr_name(state, name).to_string(),
                                     ..a.clone()
                                 };
                                 &row

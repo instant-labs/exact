@@ -347,7 +347,11 @@ pub fn media_facts(plan: &Plan, node_idx: usize, node: &NodeFacts<'_>) -> Option
     if node.node_type.is_svg_element() || node.node_type.is_metadata() {
         return None;
     }
-    let rows = plan.media_for(exact_plan::NodesId(node_idx as u32));
+    let rows: Vec<_> = plan
+        .media_for(exact_plan::NodesId(node_idx as u32))
+        .iter()
+        .filter(|m| m.state == exact_plan::MEDIA_STATE_BASE)
+        .collect();
     if rows.is_empty() {
         return None;
     }
@@ -367,7 +371,7 @@ pub fn media_facts(plan: &Plan, node_idx: usize, node: &NodeFacts<'_>) -> Option
         b.kind == BindingKind::Style && b.id == StyleId::ZIndex as u16
     });
     let mut bounds: Vec<f64> = Vec::new();
-    for m in rows {
+    for m in &rows {
         if m.flags & exact_plan::MEDIA_HAS_MIN != 0 && m.min_px.is_finite() && m.min_px >= 0.0 {
             bounds.push(m.min_px);
         }
@@ -394,73 +398,218 @@ pub fn media_facts(plan: &Plan, node_idx: usize, node: &NodeFacts<'_>) -> Option
         }
     }
     let keyframes = exact_runner::bridge::keyframes(plan);
-    let mut coalesced: Vec<(WidthBound, WidthBound, u32, Option<i32>)> = Vec::new();
-    for (lo, hi, sample) in pieces {
-        let mut style = node.style.clone();
-        for m in rows.iter().filter(|m| m.matches(sample)) {
-            for b in m.bindings.iter().map(|b| plan.binding(b)) {
-                let Some(v) = crate::style::literal(plan, plan.code(b.expr)) else {
-                    continue;
-                };
-                if exact_runner::bridge::unsets(b.id, &v) {
-                    if let Some(id) = StyleId::from_bit(b.id as u32) {
-                        style.clear(exact_kernel::StyleMask::of(id));
-                    }
-                } else {
-                    let _ = exact_runner::bridge::set_binding_style(&mut style, &b, &v, plan);
-                }
-            }
-        }
-        let _ = keyframes.resolve(&mut style.animation);
-        let _ = keyframes.resolve(&mut style.rare.exit_animation);
-        let merged = NodeFacts {
-            style: &style,
-            ..*node
+    let used_features: u16 = rows.iter().fold(0, |acc, m| acc | m.features);
+    let hover_opts: &[(bool, u16)] = if used_features & exact_plan::MEDIA_FEAT_HOVER_MASK != 0 {
+        &[
+            (
+                true,
+                (exact_plan::MEDIA_HOVER_HOVER as u16) << exact_plan::MEDIA_FEAT_HOVER_SHIFT,
+            ),
+            (
+                false,
+                (exact_plan::MEDIA_HOVER_NONE as u16) << exact_plan::MEDIA_FEAT_HOVER_SHIFT,
+            ),
+        ]
+    } else {
+        &[(true, 0)]
+    };
+    let pointer_opts: &[(u8, u16)] = if used_features
+        & (exact_plan::MEDIA_FEAT_POINTER_MASK
+            | exact_plan::MEDIA_FEAT_NOT_POINTER_FINE
+            | exact_plan::MEDIA_FEAT_NOT_POINTER_COARSE)
+        != 0
+    {
+        &[
+            (
+                exact_plan::MEDIA_POINTER_FINE,
+                (exact_plan::MEDIA_POINTER_FINE as u16) << exact_plan::MEDIA_FEAT_POINTER_SHIFT,
+            ),
+            (
+                exact_plan::MEDIA_POINTER_COARSE,
+                (exact_plan::MEDIA_POINTER_COARSE as u16) << exact_plan::MEDIA_FEAT_POINTER_SHIFT,
+            ),
+            (
+                exact_plan::MEDIA_POINTER_NONE,
+                (exact_plan::MEDIA_POINTER_NONE as u16) << exact_plan::MEDIA_FEAT_POINTER_SHIFT,
+            ),
+        ]
+    } else {
+        &[(exact_plan::MEDIA_POINTER_FINE, 0)]
+    };
+    let any_hover_opts: &[(bool, u16)] =
+        if used_features & exact_plan::MEDIA_FEAT_ANY_HOVER_MASK != 0 {
+            &[
+                (
+                    true,
+                    (exact_plan::MEDIA_HOVER_HOVER as u16)
+                        << exact_plan::MEDIA_FEAT_ANY_HOVER_SHIFT,
+                ),
+                (
+                    false,
+                    (exact_plan::MEDIA_HOVER_NONE as u16) << exact_plan::MEDIA_FEAT_ANY_HOVER_SHIFT,
+                ),
+            ]
+        } else {
+            &[(true, 0)]
         };
-        let (bits, z) = facts(&merged);
-        if let Some(last) = coalesced.last_mut() {
-            if last.2 == bits && (!has_z || last.3 == z) {
-                last.1 = hi;
-                continue;
-            }
-        }
-        coalesced.push((lo, hi, bits, z));
-    }
+    let has_any_pointer = used_features
+        & (exact_plan::MEDIA_FEAT_ANY_POINTER_FINE
+            | exact_plan::MEDIA_FEAT_ANY_POINTER_COARSE
+            | exact_plan::MEDIA_FEAT_ANY_POINTER_NONE)
+        != 0;
+    let any_pointer_opts: &[(bool, bool, u16)] = if has_any_pointer {
+        &[
+            (
+                true,
+                true,
+                exact_plan::MEDIA_FEAT_ANY_POINTER_FINE | exact_plan::MEDIA_FEAT_ANY_POINTER_COARSE,
+            ),
+            (true, false, exact_plan::MEDIA_FEAT_ANY_POINTER_FINE),
+            (false, true, exact_plan::MEDIA_FEAT_ANY_POINTER_COARSE),
+            (false, false, exact_plan::MEDIA_FEAT_ANY_POINTER_NONE),
+        ]
+    } else {
+        &[(true, false, 0)]
+    };
+    let reduced_opts: &[(bool, u16)] =
+        if used_features & exact_plan::MEDIA_FEAT_REDUCED_MOTION_MASK != 0 {
+            &[
+                (
+                    true,
+                    (exact_plan::MEDIA_REDUCED_MOTION_REDUCE as u16)
+                        << exact_plan::MEDIA_FEAT_REDUCED_MOTION_SHIFT,
+                ),
+                (
+                    false,
+                    (exact_plan::MEDIA_REDUCED_MOTION_NO_PREFERENCE as u16)
+                        << exact_plan::MEDIA_FEAT_REDUCED_MOTION_SHIFT,
+                ),
+            ]
+        } else {
+            &[(false, 0)]
+        };
+
     let mut entries = Vec::new();
-    for (lo, hi, bits, z) in coalesced {
-        if bits == base_bits && (!has_z || z == base_z) {
-            continue;
-        }
-        let (mut flags, mut min_px, mut max_px) = (0u8, 0.0, 0.0);
-        if let Some((px, inc)) = lo {
-            if px > 0.0 || !inc || hi.is_some() {
-                flags |= exact_plan::MEDIA_HAS_MIN;
-                if inc {
-                    flags |= exact_plan::MEDIA_MIN_INCLUSIVE;
+    for &(hover, hf) in hover_opts {
+        for &(pointer, pf) in pointer_opts {
+            for &(any_hover, ahf) in any_hover_opts {
+                for &(reduced_motion, rmf) in reduced_opts {
+                    // When `any-pointer` is present, `(any-pointer:fine)` alone also matches a
+                    // device with both fine and coarse pointers, so emit the `(fine && coarse)`
+                    // guard first whenever either single-pointer branch differs from base.
+                    let mut group_entries: Vec<(u16, WidthBound, WidthBound, u32, Option<i32>)> =
+                        Vec::new();
+                    let mut any_non_base = false;
+                    for &(any_pointer_fine, any_pointer_coarse, apf) in any_pointer_opts {
+                        let feat_bits = hf | pf | ahf | apf | rmf;
+                        let feat_probe = exact_plan::MediaRow {
+                            node: exact_plan::NodesId(0),
+                            flags: exact_plan::MEDIA_HAS_MIN | exact_plan::MEDIA_MIN_INCLUSIVE,
+                            min_px: 0.0,
+                            max_px: 0.0,
+                            features: feat_bits,
+                            state: exact_plan::MEDIA_STATE_BASE,
+                            bindings: exact_plan::BindingsRange { start: 0, len: 0 },
+                        };
+                        if !feat_probe.is_valid() {
+                            continue;
+                        }
+                        let mut coalesced: Vec<(WidthBound, WidthBound, u32, Option<i32>)> =
+                            Vec::new();
+                        for &(lo, hi, sample) in &pieces {
+                            let vp = exact_plan::MediaViewport {
+                                width: sample,
+                                hover,
+                                pointer,
+                                any_hover,
+                                any_pointer_fine,
+                                any_pointer_coarse,
+                                reduced_motion,
+                            };
+                            let mut style = node.style.clone();
+                            for m in rows.iter().filter(|m| m.matches_viewport(vp)) {
+                                for b in m.bindings.iter().map(|b| plan.binding(b)) {
+                                    let Some(v) = crate::style::literal(plan, plan.code(b.expr))
+                                    else {
+                                        continue;
+                                    };
+                                    if exact_runner::bridge::unsets(b.id, &v) {
+                                        if let Some(id) = StyleId::from_bit(b.id as u32) {
+                                            style.clear(exact_kernel::StyleMask::of(id));
+                                        }
+                                    } else {
+                                        let _ = exact_runner::bridge::set_binding_style(
+                                            &mut style, &b, &v, plan,
+                                        );
+                                    }
+                                }
+                            }
+                            let _ = keyframes.resolve(&mut style.animation);
+                            let _ = keyframes.resolve(&mut style.rare.exit_animation);
+                            let merged = NodeFacts {
+                                style: &style,
+                                ..*node
+                            };
+                            let (bits, z) = facts(&merged);
+                            if let Some(last) = coalesced.last_mut() {
+                                if last.2 == bits && (!has_z || last.3 == z) {
+                                    last.1 = hi;
+                                    continue;
+                                }
+                            }
+                            coalesced.push((lo, hi, bits, z));
+                        }
+                        for (lo, hi, bits, z) in coalesced {
+                            let differs = bits != base_bits || (has_z && z != base_z);
+                            if differs {
+                                any_non_base = true;
+                            }
+                            if differs || (has_any_pointer && any_pointer_fine && any_pointer_coarse)
+                            {
+                                group_entries.push((feat_bits, lo, hi, bits, z));
+                            }
+                        }
+                    }
+                    if !any_non_base {
+                        continue;
+                    }
+                    for (feat_bits, lo, hi, bits, z) in group_entries {
+                        let (mut flags, mut min_px, mut max_px) = (0u8, 0.0, 0.0);
+                        if let Some((px, inc)) = lo {
+                            if px > 0.0 || !inc || hi.is_some() {
+                                flags |= exact_plan::MEDIA_HAS_MIN;
+                                if inc {
+                                    flags |= exact_plan::MEDIA_MIN_INCLUSIVE;
+                                }
+                                min_px = px;
+                            }
+                        }
+                        if let Some((px, inc)) = hi {
+                            flags |= exact_plan::MEDIA_HAS_MAX;
+                            if inc {
+                                flags |= exact_plan::MEDIA_MAX_INCLUSIVE;
+                            }
+                            max_px = px;
+                        }
+                        if flags == 0 && feat_bits == 0 {
+                            flags = exact_plan::MEDIA_HAS_MIN | exact_plan::MEDIA_MIN_INCLUSIVE;
+                            min_px = 0.0;
+                        }
+                        let row = exact_plan::MediaRow {
+                            node: exact_plan::NodesId(node_idx as u32),
+                            flags,
+                            min_px,
+                            max_px,
+                            features: feat_bits,
+                            state: exact_plan::MEDIA_STATE_BASE,
+                            bindings: exact_plan::BindingsRange { start: 0, len: 0 },
+                        };
+                        debug_assert!(row.is_valid(), "invalid media paint interval: {row:?}");
+                        entries.push((row.to_css(), bits, z));
+                    }
                 }
-                min_px = px;
             }
         }
-        if let Some((px, inc)) = hi {
-            flags |= exact_plan::MEDIA_HAS_MAX;
-            if inc {
-                flags |= exact_plan::MEDIA_MAX_INCLUSIVE;
-            }
-            max_px = px;
-        }
-        if flags == 0 {
-            flags = exact_plan::MEDIA_HAS_MIN | exact_plan::MEDIA_MIN_INCLUSIVE;
-            min_px = 0.0;
-        }
-        let row = exact_plan::MediaRow {
-            node: exact_plan::NodesId(node_idx as u32),
-            flags,
-            min_px,
-            max_px,
-            bindings: exact_plan::BindingsRange { start: 0, len: 0 },
-        };
-        debug_assert!(row.is_valid(), "invalid media paint interval: {row:?}");
-        entries.push((row.to_css(), bits, z));
     }
     if entries.is_empty() {
         return None;

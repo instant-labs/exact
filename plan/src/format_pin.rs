@@ -101,10 +101,12 @@ use crate::FORMAT_DIGEST;
 /// expo/exact#2783) evaluate lazily once per instance and cache until an input
 /// changes, with their own evaluation budget: every plan-reading host rebuilds
 /// for it.
+/// Input-capability, reduced-motion, and pseudo-state `@media` rules
+/// (`media.features`, `media.state`): every plan-reading host rebuilds for them.
 /// The digest covers all of `tables/format.json`, including comments.
 #[test]
 fn the_format_digest_is_pinned() {
-    const PINNED: u64 = 0x7f20_6b84_5c26_2d2c;
+    const PINNED: u64 = 0x7876_67d4_ab50_9d03;
     assert_eq!(
         FORMAT_DIGEST, PINNED,
         "the plan format digest moved from {PINNED:#018x} to {FORMAT_DIGEST:#018x}: \

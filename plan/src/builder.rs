@@ -28,6 +28,81 @@ pub struct Face<'a> {
     pub italic: bool,
 }
 
+/// One lowered `@media` rule attached to a node (`Plan.media`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MediaRule {
+    /// Width bound flags (`MEDIA_HAS_MIN`, etc.).
+    pub flags: u8,
+    /// Input-capability and reduced-motion feature bits (`MEDIA_FEAT_*`).
+    pub features: u16,
+    /// Pseudo-class state (`MEDIA_STATE_BASE`, `MEDIA_STATE_HOVER`, etc.).
+    pub state: u8,
+    /// Lower width bound in CSS pixels (0 when unset).
+    pub min_px: f64,
+    /// Upper width bound in CSS pixels (0 when unset).
+    pub max_px: f64,
+    /// Literal style bindings applied when this rule matches.
+    pub bindings: Vec<BindingsRow>,
+}
+
+/// Input row accepted by [`PlanBuilder::set_media`].
+pub trait IntoMediaRule {
+    /// Width bound flags (`MEDIA_*`).
+    fn flags(&self) -> u8;
+    /// Feature bits (`MEDIA_FEAT_*`).
+    fn features(&self) -> u16;
+    /// Pseudo-class state (`MEDIA_STATE_*`).
+    fn state(&self) -> u8;
+    /// Lower width bound in CSS pixels.
+    fn min_px(&self) -> f64;
+    /// Upper width bound in CSS pixels.
+    fn max_px(&self) -> f64;
+    /// Lowered style bindings.
+    fn bindings(&self) -> &[BindingsRow];
+}
+
+impl IntoMediaRule for MediaRule {
+    fn flags(&self) -> u8 {
+        self.flags
+    }
+    fn features(&self) -> u16 {
+        self.features
+    }
+    fn state(&self) -> u8 {
+        self.state
+    }
+    fn min_px(&self) -> f64 {
+        self.min_px
+    }
+    fn max_px(&self) -> f64 {
+        self.max_px
+    }
+    fn bindings(&self) -> &[BindingsRow] {
+        &self.bindings
+    }
+}
+
+impl IntoMediaRule for (u8, f64, f64, Vec<BindingsRow>) {
+    fn flags(&self) -> u8 {
+        self.0
+    }
+    fn features(&self) -> u16 {
+        0
+    }
+    fn state(&self) -> u8 {
+        crate::media::MEDIA_STATE_BASE
+    }
+    fn min_px(&self) -> f64 {
+        self.1
+    }
+    fn max_px(&self) -> f64 {
+        self.2
+    }
+    fn bindings(&self) -> &[BindingsRow] {
+        &self.3
+    }
+}
+
 /// A plan under construction.
 #[derive(Debug, Default)]
 pub struct PlanBuilder {
@@ -1326,16 +1401,19 @@ impl PlanBuilder {
         }
     }
 
-    /// Node `id`'s width media rules (LLP 1048.003 D3), in source cascade order.
-    pub fn set_media(&mut self, id: NodesId, media: &[(u8, f64, f64, Vec<BindingsRow>)]) {
-        for (flags, min_px, max_px, bindings) in media {
+    /// Node `id`'s media rules (LLP 1048.003 D3), in source cascade order.
+    pub fn set_media<R: IntoMediaRule>(&mut self, id: NodesId, media: &[R]) {
+        for rule in media {
+            let bindings = rule.bindings();
             let bstart = self.plan.bindings.len() as u32;
             self.plan.bindings.to_mut().extend_from_slice(bindings);
             self.plan.media.push(MediaRow {
                 node: id,
-                flags: *flags,
-                min_px: *min_px,
-                max_px: *max_px,
+                flags: rule.flags(),
+                min_px: rule.min_px(),
+                max_px: rule.max_px(),
+                features: rule.features(),
+                state: rule.state(),
                 bindings: BindingsRange {
                     start: bstart,
                     len: bindings.len() as u32,

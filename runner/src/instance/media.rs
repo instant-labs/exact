@@ -1,13 +1,39 @@
-//! Width media rules on live instance nodes (LLP 1048.003 D3, expo/exact#2256):
-//! evaluate matching `Plan.media` rows against `Update::viewport_width` on mount,
-//! breakpoint crossings, and theme/mode updates, composing them in source cascade
-//! order over the node's static base styles.
+//! Media rules on live instance nodes (LLP 1048.003 D3, expo/exact#2256):
+//! evaluate matching base-state `Plan.media` rows against the viewport (width,
+//! input capabilities, and reduced-motion preference) on mount, breakpoint or
+//! preference crossings, and theme/mode updates, composing them in source
+//! cascade order over the node's static base styles.
 
 use super::{InstanceError, NodeInst, Update};
 use crate::bridge;
+use crate::viewport::{Hover, Pointer, Preferences, Viewport};
 use crate::vm::Frame;
 use exact_kernel::{Op, StyleId, StyleMask, StyleProps};
-use exact_plan::{BindingKind, BindingsId, BindingsRow, Opcode, Plan, StrId, Value};
+use exact_plan::{
+    BindingKind, BindingsId, BindingsRow, MediaViewport, Opcode, Plan, StrId, Value,
+    MEDIA_POINTER_COARSE, MEDIA_POINTER_FINE, MEDIA_POINTER_NONE, MEDIA_STATE_BASE,
+};
+
+/// Project a runner [`Viewport`] into [`MediaViewport`] for `Plan.media` matching.
+pub(crate) fn media_viewport(vp: &Viewport) -> MediaViewport {
+    let prefs = vp.preferences;
+    let primary_fine = prefs.pointer == Pointer::Fine;
+    let primary_coarse = prefs.pointer == Pointer::Coarse;
+    let primary_hover = prefs.hover == Hover::Hover;
+    MediaViewport {
+        width: vp.width,
+        hover: primary_hover,
+        pointer: match prefs.pointer {
+            Pointer::Fine => MEDIA_POINTER_FINE,
+            Pointer::Coarse => MEDIA_POINTER_COARSE,
+            Pointer::None => MEDIA_POINTER_NONE,
+        },
+        any_hover: primary_hover || (prefs.extra_input & Preferences::EXTRA_HOVER != 0),
+        any_pointer_fine: primary_fine || (prefs.extra_input & Preferences::EXTRA_FINE != 0),
+        any_pointer_coarse: primary_coarse || (prefs.extra_input & Preferences::EXTRA_COARSE != 0),
+        reduced_motion: prefs.reduced_motion,
+    }
+}
 
 /// Decode a constant binding expression directly without running the VM.
 pub(super) fn literal_value(plan: &Plan, b: BindingsId) -> Option<Value> {
@@ -27,11 +53,13 @@ pub(super) fn literal_value(plan: &Plan, b: BindingsId) -> Option<Value> {
     }
 }
 
-/// Overlay matching `Plan.media` rows onto `patch` for direct document rendering (`document.rs`).
-pub(super) fn fold_into_doc(
+/// Overlay matching base-state `Plan.media` rows for `viewport` onto `patch`.
+/// Pseudo-state rules (`:hover`, `:focus-visible`, `:active`) are skipped so they
+/// never overwrite base styles during SSR / direct document fold.
+pub(super) fn fold_into_doc_viewport(
     plan: &Plan,
     node: exact_plan::NodesId,
-    viewport_width: f64,
+    viewport: &Viewport,
     sites: &super::SiteIndex,
     fonts: &std::cell::RefCell<bridge::RuntimeFonts>,
     patch: &mut StyleProps,
@@ -42,8 +70,9 @@ pub(super) fn fold_into_doc(
         return;
     }
     let themed_plan = !plan.theme.is_empty();
+    let vp = media_viewport(viewport);
     for m in media_rows {
-        if !m.matches(viewport_width) {
+        if m.state != MEDIA_STATE_BASE || !m.matches_viewport(vp) {
             continue;
         }
         for b in m.bindings.iter() {
@@ -123,8 +152,8 @@ pub(super) fn fold_into_doc(
 }
 
 impl NodeInst {
-    /// Apply or restore any `Plan.media` style rows on this node when mounting, crossing
-    /// a viewport-width breakpoint, or re-theming.
+    /// Apply or restore any base-state `Plan.media` style rows on this node when mounting,
+    /// crossing a viewport breakpoint or preference change, or re-theming.
     pub(super) fn emit_media(
         &mut self,
         u: &mut Update<'_>,
@@ -141,9 +170,10 @@ impl NodeInst {
         if media_rows.is_empty() {
             return Ok(());
         }
+        let vp = media_viewport(&u.effective_viewport());
         let next: Vec<bool> = media_rows
             .iter()
-            .map(|m| m.matches(u.viewport_width))
+            .map(|m| m.state == MEDIA_STATE_BASE && m.matches_viewport(vp))
             .collect();
         let unchanged = !fresh
             && !retheme
@@ -159,15 +189,19 @@ impl NodeInst {
             return Ok(());
         }
 
-        // Collect all StyleIds touched by any `@media` block on this node, in order.
+        // Collect all StyleIds touched by any base-state `@media` block on this node, in order.
         let mut touched: Vec<u16> = Vec::new();
-        for m in media_rows {
+        for m in media_rows.iter().filter(|m| m.state == MEDIA_STATE_BASE) {
             for b in m.bindings.iter() {
                 let id = plan.binding(b).id;
                 if !touched.contains(&id) {
                     touched.push(id);
                 }
             }
+        }
+        if touched.is_empty() {
+            self.rare().media_mask = next;
+            return Ok(());
         }
 
         let row = plan.node(self.node);
@@ -189,7 +223,7 @@ impl NodeInst {
                     }
                 }
             }
-            // Overlay every matching `@media` block in source cascade order.
+            // Overlay every matching base-state `@media` block in source cascade order.
             let mut overridden_by_media = false;
             for (k, m) in media_rows.iter().enumerate() {
                 if !next[k] {
@@ -317,5 +351,95 @@ impl NodeInst {
         }
         self.rare().media_mask = next;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exact_plan::builder::{MediaRule, PlanBuilder};
+    use exact_plan::{
+        MEDIA_FEAT_HOVER_SHIFT, MEDIA_FEAT_POINTER_SHIFT, MEDIA_HOVER_HOVER, MEDIA_STATE_HOVER,
+    };
+
+    #[test]
+    fn media_viewport_projects_hybrid_input_and_preferences() {
+        let mut vp = Viewport::sized(1024.0, 768.0);
+        vp.preferences.pointer = Pointer::Coarse;
+        vp.preferences.hover = Hover::None;
+        vp.preferences.extra_input = Preferences::EXTRA_FINE | Preferences::EXTRA_HOVER;
+        vp.preferences.reduced_motion = true;
+        let mv = media_viewport(&vp);
+        assert_eq!(mv.width, 1024.0);
+        assert_eq!(mv.pointer, MEDIA_POINTER_COARSE);
+        assert!(!mv.hover);
+        assert!(mv.any_hover);
+        assert!(mv.any_pointer_fine);
+        assert!(mv.any_pointer_coarse);
+        assert!(mv.reduced_motion);
+    }
+
+    #[test]
+    fn fold_into_doc_viewport_applies_base_media_and_skips_pseudo_states() {
+        let mut b = PlanBuilder::new(0, 1);
+        let node = b.node(
+            exact_kernel::NodeType::View as u8,
+            None,
+            None,
+            0,
+            &[],
+            &[],
+            None,
+        );
+        let base_opacity = BindingsRow {
+            kind: BindingKind::Style,
+            id: StyleId::Opacity as u16,
+            expr: b.constant(&Value::Number(0.5)),
+            written: true,
+        };
+        let hover_opacity = BindingsRow {
+            kind: BindingKind::Style,
+            id: StyleId::Opacity as u16,
+            expr: b.constant(&Value::Number(0.25)),
+            written: true,
+        };
+        b.set_media(
+            node,
+            &[
+                MediaRule {
+                    flags: 0,
+                    features: u16::from(MEDIA_POINTER_COARSE) << MEDIA_FEAT_POINTER_SHIFT,
+                    state: MEDIA_STATE_BASE,
+                    min_px: 0.0,
+                    max_px: 0.0,
+                    bindings: vec![base_opacity],
+                },
+                MediaRule {
+                    flags: 0,
+                    features: u16::from(MEDIA_HOVER_HOVER) << MEDIA_FEAT_HOVER_SHIFT,
+                    state: MEDIA_STATE_HOVER,
+                    min_px: 0.0,
+                    max_px: 0.0,
+                    bindings: vec![hover_opacity],
+                },
+            ],
+        );
+        let plan = b.finish().unwrap();
+        let sites = super::super::SiteIndex::new(&plan);
+        let fonts = std::cell::RefCell::new(bridge::RuntimeFonts::default());
+
+        // Desktop viewport: pointer is fine (coarse rule skipped), hover is hover (pseudo-state rule skipped).
+        let desktop = Viewport::sized(1024.0, 768.0);
+        let mut desktop_patch = StyleProps::default();
+        fold_into_doc_viewport(&plan, node, &desktop, &sites, &fonts, &mut desktop_patch);
+        assert!(!desktop_patch.mask.has(StyleId::Opacity));
+
+        // Touch viewport: pointer is coarse (base rule applies).
+        let mut touch = Viewport::sized(390.0, 844.0);
+        touch.preferences.pointer = Pointer::Coarse;
+        let mut touch_patch = StyleProps::default();
+        fold_into_doc_viewport(&plan, node, &touch, &sites, &fonts, &mut touch_patch);
+        assert!(touch_patch.mask.has(StyleId::Opacity));
+        assert!((touch_patch.opacity - 0.5).abs() < 1e-6);
     }
 }

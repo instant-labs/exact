@@ -24,7 +24,7 @@ mod foresee;
 mod keys;
 mod list_places;
 pub mod looks;
-mod media;
+pub(crate) mod media;
 mod owners;
 pub(crate) mod place;
 mod portal;
@@ -585,6 +585,9 @@ pub struct Update<'a> {
     pub theme: theme::Around,
     /// Layout viewport width in CSS px for `Plan.media` evaluation (LLP 1048.003 D3).
     pub viewport_width: f64,
+    /// Full layout viewport facts for `Plan.media` evaluation (falls back to
+    /// `Viewport::sized(viewport_width, 0.0)` when `None`).
+    pub viewport: Option<crate::viewport::Viewport>,
     /// True when the viewport width crossed a `Plan.media` breakpoint on this commit.
     pub media_changed: bool,
 }
@@ -637,8 +640,14 @@ impl<'a> Update<'a> {
             port_box: None,
             theme,
             viewport_width: 0.0,
+            viewport: None,
             media_changed,
         }
+    }
+
+    pub(super) fn effective_viewport(&self) -> crate::viewport::Viewport {
+        self.viewport
+            .unwrap_or_else(|| crate::viewport::Viewport::sized(self.viewport_width, 0.0))
     }
 
     /// Detach removed views before destroying them, in the same atomic batch.
