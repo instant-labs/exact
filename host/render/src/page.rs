@@ -594,8 +594,9 @@ fn places(shell: &str) -> Result<Places, String> {
     })
 }
 
-/// The shell's `modulepreload` lines between the viewport meta and its
-/// sheet. After the sheet, `host.web.head`'s entries are the app's.
+/// The shell's `modulepreload` lines and its [`SHEET_MARK`] between the
+/// viewport meta and its sheet. After the sheet, `host.web.head`'s entries
+/// are the app's.
 fn preloads(shell: &str, places: &Places) -> Vec<(usize, usize)> {
     let shell = &blanked(shell);
     let mut found = Vec::new();
@@ -603,7 +604,7 @@ fn preloads(shell: &str, places: &Places) -> Vec<(usize, usize)> {
     let end = shell[start_at..places.root]
         .find("<style>")
         .map_or(places.root, |at| at + start_at);
-    for needle in [MODULE_PRELOAD, LAUNCH_PRELOAD] {
+    for needle in [MODULE_PRELOAD, SHEET_MARK, LAUNCH_PRELOAD] {
         let mut from = start_at;
         while let Some(at) = shell[from..end].find(needle) {
             let at = at + from;
@@ -611,7 +612,7 @@ fn preloads(shell: &str, places: &Places) -> Vec<(usize, usize)> {
                 break;
             };
             let span = (at, at + stop + 2);
-            if needle == MODULE_PRELOAD || shell[span.0..span.1].contains(LAUNCH) {
+            if needle != LAUNCH_PRELOAD || shell[span.0..span.1].contains(LAUNCH) {
                 found.push(span);
             }
             from = span.1;
@@ -636,7 +637,9 @@ fn lang_attr(lang: &str) -> String {
 /// the runtime, which only adopts it (LLP 1048.001), so the runtime must not
 /// compete with the page for the link. The shell a `client` route is sent
 /// keeps it at the default priority: that page cannot paint until it runs.
-fn push_low(out: &mut String, line: &str) {
+/// The shell's [`SHEET_MARK`] is a preload of its sheet's file where the
+/// page's head drops the sheet (`dropped`), and nothing elsewhere.
+fn push_low(out: &mut String, line: &str, dropped: bool) {
     // The TypeScript seam's line, which only the shell keeps: a page starts
     // from its checkpoint and loads the seam at its first ask (LLP 1047.003
     // D6).
@@ -644,6 +647,14 @@ fn push_low(out: &mut String, line: &str) {
         return;
     }
     let tag = line.trim_end_matches('\n').trim_end_matches('>');
+    if let Some(href) = tag.strip_prefix(SHEET_MARK) {
+        if dropped {
+            out.push_str("<link rel=\"preload\" as=\"style\" href=\"");
+            out.push_str(href);
+            out.push_str(" fetchpriority=\"low\">\n");
+        }
+        return;
+    }
     out.push_str(tag);
     out.push_str(" fetchpriority=\"low\">\n");
 }
@@ -696,7 +707,7 @@ pub(crate) fn head_js(
     for &(start, stop) in &js.preloads {
         out.push_str(&shell[from..start]);
         if preload {
-            push_low(&mut out, &shell[start..stop]);
+            push_low(&mut out, &shell[start..stop], js.rules.is_some());
         }
         from = stop;
     }
@@ -874,7 +885,7 @@ pub(crate) fn body_open_js(
     }
     if late {
         for &(start, stop) in &js.preloads {
-            push_low(&mut out, &shell[start..stop]);
+            push_low(&mut out, &shell[start..stop], js.rules.is_some());
         }
     }
     match (sheet, js.sheet.filter(|_| js.rules.is_some())) {
@@ -1219,6 +1230,11 @@ pub(crate) const ASKS: &str = " data-exact-asks>";
 const LAUNCH_PRELOAD: &str = "<link rel=\"preload\" as=\"image\" ";
 pub(crate) const LAUNCH: &str = " data-exact-launch>";
 
+/// The JavaScript shell's mark that a page whose head drops the shell's
+/// sheet names the sheet's file, which its runtime takes as it starts
+/// (`host/web-js/glue.mjs` `SHEET_MARK`, for a page that reads storage).
+const SHEET_MARK: &str = "<meta name=\"exact-sheet\" content=\"";
+
 #[cfg(test)]
 #[path = "page_tests.rs"]
 mod tests;
@@ -1287,6 +1303,36 @@ mod preload_never_tests {
                 page.contains("<meta name=\"exact-native\" content=\"./modules/index.js\">"),
                 "{page}"
             );
+        }
+    }
+
+    /// A page whose head drops the shell's sheet names the sheet's file with
+    /// the entry's preloads, at low priority, where the shell marks it (a
+    /// page that reads storage), since its runtime takes the file as it
+    /// starts; a head that keeps the sheet, or names no preloads, names none.
+    /// The mark itself is in no page.
+    #[test]
+    fn a_page_preloads_the_sheet_its_head_drops() {
+        let shell = "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<base href=\"/\">\n<title>Blog</title>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<link rel=\"modulepreload\" href=\"./app.js\">\n<meta name=\"exact-sheet\" content=\"./style.css\">\n<link rel=\"modulepreload\" href=\"./storage-fs.js\">\n<style>p{margin:0}</style>\n<div id=\"exact-root\"></div>\n<script type=\"module\" data-entry src=\"./app.js\"></script>\n";
+        let sheet =
+            "<link rel=\"preload\" as=\"style\" href=\"./style.css\" fetchpriority=\"low\">\n";
+        for rules in [false, true] {
+            let js = Js::of(shell).unwrap();
+            let js = if rules { js.with_rules("[]").unwrap() } else { js };
+            for preload in [true, false] {
+                let head = head_js(shell, &js, "en", "ltr", preload, false, false);
+                assert_eq!(head.contains(sheet), rules && preload, "{head}");
+                assert_eq!(
+                    head.contains("<link rel=\"modulepreload\" href=\"./storage-fs.js\" fetchpriority=\"low\">\n"),
+                    preload,
+                    "{head}"
+                );
+                assert!(!head.contains("exact-sheet"), "{head}");
+            }
+            // A page sent before its render chose to run at once names them after its head.
+            let open = body_open_js(shell, &js, "", false, true, false, Sheet::Sent);
+            assert_eq!(open.contains(sheet), rules, "{open}");
+            assert!(!open.contains("exact-sheet"), "{open}");
         }
     }
 }
