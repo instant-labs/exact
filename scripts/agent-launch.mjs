@@ -1248,6 +1248,14 @@ export function copyCdpFailureContext(from, to) {
   return context ? associateCdpFailure(to, context) : to;
 }
 
+/** How long a DevTools request waits for its reply when its caller names no bound: 15 s, or EXACT_CDP_REPLY_MS
+ * where a host sets one. A test host under load answers late without being stopped, and its tests set a longer bound
+ * so that a slow reply is not read as a dead browser. Read at each request, as a caller may set it after import. */
+export function cdpReplyMs(env = process.env) {
+  const set = Number(env.EXACT_CDP_REPLY_MS);
+  return Number.isFinite(set) && set > 0 ? set : 15000;
+}
+
 /** Also the offline test seam: no getter, Proxy trap, coercion or hashing. */
 export function captureCdpRequest(method, params, sessionId, requestId, timeoutMs) {
   const snapshot = {method:cdpIdentity(method), requestId, cdpSessionId:cdpIdentity(sessionId),
@@ -1333,7 +1341,7 @@ export class Cdp {
     for (const listener of this.closeListeners) listener(this.closed);
     this.closeListeners.clear();
   }
-  send(method, params = {}, sessionId, timeoutMs = 15000) {
+  send(method, params = {}, sessionId, timeoutMs = cdpReplyMs()) {
     if (this.closed) return Promise.reject(finishCdpFailure(new Error(`${this.closed} (${method})`),
       captureCdpRequest(method, params, sessionId, null, timeoutMs), 'closed', this.input));
     const id = this.next++;
