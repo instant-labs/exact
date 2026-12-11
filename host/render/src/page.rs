@@ -760,7 +760,20 @@ pub(crate) fn body_js(
     marked: bool,
     checkpoints: Option<&Checkpoints>,
 ) -> String {
-    body_after_boot_js(shell, js, rendered, late, marked, None, checkpoints)
+    body_after_boot_js_with_sheet(shell, js, rendered, late, marked, None, checkpoints, false)
+}
+
+/// [`body_js`] carrying the shell's whole sheet (`Sheet::Whole`): for
+/// early-flushed responses whose CSP header was already sent at startup.
+pub(crate) fn body_js_whole(
+    shell: &str,
+    js: &Js,
+    rendered: &Rendered,
+    late: bool,
+    marked: bool,
+    checkpoints: Option<&Checkpoints>,
+) -> String {
+    body_after_boot_js_with_sheet(shell, js, rendered, late, marked, None, checkpoints, true)
 }
 
 pub(crate) fn body_after_boot_js(
@@ -771,6 +784,20 @@ pub(crate) fn body_after_boot_js(
     marked: bool,
     boot: Option<&crate::direct::Boot>,
     checkpoints: Option<&Checkpoints>,
+) -> String {
+    body_after_boot_js_with_sheet(shell, js, rendered, late, marked, boot, checkpoints, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn body_after_boot_js_with_sheet(
+    shell: &str,
+    js: &Js,
+    rendered: &Rendered,
+    late: bool,
+    marked: bool,
+    boot: Option<&crate::direct::Boot>,
+    checkpoints: Option<&Checkpoints>,
+    force_whole_sheet: bool,
 ) -> String {
     let document = &rendered.document;
     let mut html = std::borrow::Cow::Borrowed(document.root.as_str());
@@ -790,10 +817,15 @@ pub(crate) fn body_after_boot_js(
         for_runtime_pair(&mut root, &mut held, &html, &document.held, &js.classes);
     }
     // The tokens `render.mjs` reads: the document, then the shell from its root.
-    let style = js.rules.as_ref().map(|rules| {
-        let have = crate::page_style::tokens(&(root.clone() + &held + &shell[js.at.root..]));
-        crate::page_style::select(rules, &have)
-    });
+    let style = (!force_whole_sheet)
+        .then(|| {
+            js.rules.as_ref().map(|rules| {
+                let have =
+                    crate::page_style::tokens(&(root.clone() + &held + &shell[js.at.root..]));
+                crate::page_style::select(rules, &have)
+            })
+        })
+        .flatten();
     // Hoist `<style data-exact-dyn>` beside `<style data-exact-page>` in the head for buffered
     // pages with an analyzed page sheet (`style.is_some() && boot.is_none()`) so progressive HTML
     // paints `#exact-root` with `.xdN` styles already active, while preserving `direct::stream`

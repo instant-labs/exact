@@ -140,9 +140,14 @@ struct Shared {
     plan: exact_runner::Program,
     delivery: exact_runner::delivery::Delivery,
     shell: String,
-    /// A page's CSP header lines, none when the app sends none (D11).
-    csp: String,
+    /// A page's resolved CSP policy, used to extend `style-src-elem` on buffered renders.
     csp_policy: csp::CspPolicy,
+    /// A page's startup CSP header lines, none when the app sends none (D11).
+    csp: String,
+    /// Whether any `head` node in the plan binds `status=`.
+    can_set_status: bool,
+    /// Per-route `head status=` reachability (indexed as `plan.routes`).
+    route_can_set_status: Vec<bool>,
     /// The header lines a page adds beside its CSP: its `Permissions-Policy`
     /// (LLP 1069.008 D6), and the client hints it asks for and varies by
     /// (LLP 1048.006).
@@ -298,6 +303,7 @@ impl Shared {
         let csp_policy = csp::resolve(grants, &serve.dist, &shell, serve.origin.as_deref())
             .map_err(std::io::Error::other)?;
         let csp = csp_policy.header_lines();
+        let (can_set_status, route_can_set_status) = plan_head_flags(&plan);
         let permissions = exact_runner::device::permissions_policy(grants);
         let js = page::is_js(&shell);
         let reads = if js {
@@ -357,8 +363,10 @@ impl Shared {
             plan: plan.into(),
             delivery,
             shell,
-            csp,
             csp_policy,
+            csp,
+            can_set_status,
+            route_can_set_status,
             page_headers,
             reads,
             pages: Mutex::new(VecDeque::new()),
@@ -562,24 +570,20 @@ impl Pool {
 /// report-only policy (`host.web.cspReportOnly`) is refused, since this
 /// names one header.
 pub fn page_policy(grants: &str, dist: &Path, origin: Option<&str>) -> std::io::Result<String> {
-    let lines = csp::headers(grants, dist, &shell_of(dist)?, origin).map_err(std::io::Error::other)?;
-    let mut policy = None;
-    for line in lines.split("\r\n").filter(|line| !line.is_empty()) {
-        match line.split_once(": ") {
-            Some(("Content-Security-Policy", value)) => policy = Some(value.to_owned()),
-            _ => {
-                return Err(std::io::Error::other(format!(
-                    "a page policy is one Content-Security-Policy header, not {line}"
-                )))
-            }
-        }
+    let policy = csp::page_csp(grants, dist, origin).map_err(std::io::Error::other)?;
+    if policy.report_only.is_some() {
+        return Err(std::io::Error::other(
+            "a page policy is one Content-Security-Policy header, not Content-Security-Policy-Report-Only",
+        ));
     }
-    policy.ok_or_else(|| std::io::Error::other("the app's host.web.csp turns its policy off"))
+    policy
+        .enforce_header()
+        .ok_or_else(|| std::io::Error::other("the app's host.web.csp turns its policy off"))
 }
 
 /// The dist's shell: `shell.html`, or `index.html` when nothing renders at
 /// build.
-fn shell_of(dist: &Path) -> std::io::Result<String> {
+pub(crate) fn shell_of(dist: &Path) -> std::io::Result<String> {
     ["shell.html", "index.html"]
         .iter()
         .find_map(|name| std::fs::read_to_string(dist.join(name)).ok())
@@ -635,6 +639,9 @@ struct Response {
     /// Already sent, as a flushed page is ([`crate::stream`]); what it holds
     /// is what a buffered render would have answered, for the origin's cache.
     streamed: bool,
+    /// Per-page CSP header lines overriding `shared.csp` when buffered HTML
+    /// adds inline `<style>` hashes (`style-src-elem`).
+    csp: Option<String>,
 }
 
 impl Response {
@@ -645,6 +652,7 @@ impl Response {
             body: body.as_bytes().to_vec(),
             file: None,
             streamed: false,
+            csp: None,
         }
     }
 
@@ -717,13 +725,9 @@ impl Response {
         // worker made from it, and a module worker evaluates the module text
         // it verified against the receipt (LLP 1027.002 D2).
         if page {
-            if !self
-                .headers
-                .iter()
-                .any(|(n, _)| n.starts_with("Content-Security-Policy"))
-            {
-                out.push_str(csp);
-            }
+            out.push_str(self.csp.as_deref().unwrap_or(csp));
+            // A page's own code never reaches a device the app was not
+            // granted: the same promise the CSP makes for `connect-src`.
             out.push_str(page_headers);
         }
         // A browser takes the last valid Referrer-Policy, so a response's own (the auth callback's) is the only one.
@@ -1182,6 +1186,16 @@ fn respond<D: DataSource + 'static, F: Fn() -> D + Sync>(
     let route = route_at(&shared.plan, target);
     let policy = route.map(|r| r.render);
     let notfound = route.is_some_and(|r| r.notfound);
+    let route_can_set_status = route
+        .and_then(|r| {
+            shared
+                .plan
+                .routes
+                .iter()
+                .position(|row| std::ptr::eq(row, r))
+        })
+        .and_then(|idx| shared.route_can_set_status.get(idx).copied())
+        .unwrap_or(shared.can_set_status);
     // A file the dist doesn't have (a browser's `/favicon.ico`, an old
     // script) is a plain 404: the not-found document is for readers, and
     // rendering it cost 22 ms and 36 KB a visit (Interview's measurement).
@@ -1199,6 +1213,7 @@ fn respond<D: DataSource + 'static, F: Fn() -> D + Sync>(
             body: shared.shell.clone().into_bytes(),
             file: None,
             streamed: false,
+            csp: None,
         };
     }
     if policy != Some(RenderPolicy::Cached)
@@ -1206,7 +1221,16 @@ fn respond<D: DataSource + 'static, F: Fn() -> D + Sync>(
         || request.no_store
         || faults::driven(request, shared)
     {
-        return document(request, target, policy, notfound, shared, data, early);
+        return document(
+            request,
+            target,
+            policy,
+            notfound,
+            route_can_set_status,
+            shared,
+            data,
+            early,
+        );
     }
     // A dictionary the browser holds and names itself (D11). A CDN's request
     // never gets one: the CDN would keep the body for browsers without it.
@@ -1228,7 +1252,17 @@ fn respond<D: DataSource + 'static, F: Fn() -> D + Sync>(
         };
         let Some(page) = page else {
             drop(pages);
-            return render_kept(request, target, policy, notfound, wanted, shared, data, early);
+            return render_kept(
+                request,
+                target,
+                policy,
+                notfound,
+                route_can_set_status,
+                wanted,
+                shared,
+                data,
+                early,
+            );
         };
         let response = page
             .response
@@ -1261,6 +1295,7 @@ fn render_kept<D: DataSource + 'static, F: Fn() -> D + Sync>(
     location: &str,
     policy: Option<RenderPolicy>,
     notfound: bool,
+    route_can_set_status: bool,
     wanted: Option<&str>,
     shared: &Shared,
     data: &F,
@@ -1286,7 +1321,16 @@ fn render_kept<D: DataSource + 'static, F: Fn() -> D + Sync>(
         bake: request.bake.clone(),
         draw: request.draw.clone(),
     };
-    let mut response = document(&unconditional, location, policy, notfound, shared, data, early);
+    let mut response = document(
+        &unconditional,
+        location,
+        policy,
+        notfound,
+        route_can_set_status,
+        shared,
+        data,
+        early,
+    );
     // Keep no page sent `no-store`, such as one whose render drew randomness
     let unkept = response
         .headers
@@ -1499,6 +1543,7 @@ fn stream_file(path: &Path, kind: &str, request: &Request) -> Option<Response> {
         body: Vec::new(),
         file: Some((Arc::new(file), size)),
         streamed: false,
+        csp: None,
     })
 }
 
@@ -1528,11 +1573,13 @@ fn seeded<T>(seed: Option<u32>, render: impl FnOnce() -> T) -> T {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
     request: &Request,
     location: &str,
     policy: Option<RenderPolicy>,
     notfound: bool,
+    route_can_set_status: bool,
     shared: &Shared,
     data: &F,
     early: Option<&mut TcpStream>,
@@ -1554,7 +1601,9 @@ fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
         .then_some(&shared.checkpoints);
     // @ref LLP 1071 D6 — the early flush (crate::stream): a browser's
     // navigation gets the page's head now; its rest follows the render.
-    let js = shared.js && !notfound && request.method == "GET";
+    // Routes that bind `head status=` buffer so true 404/410/503 HTTP status
+    // codes are returned rather than a committed 200 head.
+    let js = shared.js && !notfound && !route_can_set_status && request.method == "GET";
     let preload = crate::page::preloads_early(&shared.plan, location);
     let mut early = early.filter(|_| js && faults.is_none());
     if let Some(out) = early.as_deref_mut().filter(|_| request.cdn && preload) {
@@ -1647,7 +1696,7 @@ fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
                 Some((_, head, at)) => {
                     let late = !preload && crate::page::preloaded(rendered.activate);
                     head.clone()
-                        + &crate::page::body_js(
+                        + &crate::page::body_js_whole(
                             &shared.shell,
                             at,
                             &rendered,
@@ -1691,6 +1740,7 @@ fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
                 ],
                 file: None,
                 streamed: false,
+                csp: None,
                 body: b"<!doctype html>\n<title>Unavailable</title>\n<p>This page couldn't be rendered.</p>\n".to_vec(),
             };
         }
@@ -1714,14 +1764,31 @@ fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
         }
         flush.end();
     }
-    let mut headers = vec![("Content-Type", "text/html; charset=utf-8".into())];
-    headers.extend(shared.csp_policy.page_headers_for_html(&html));
+    let kept = policy == Some(RenderPolicy::Cached)
+        && !serve.lifetime.is_zero()
+        && !request.no_store
+        && !rendered.drew;
+    let response_csp = if !streamed || kept {
+        let extra = csp::extract_inline_style_hashes(&html);
+        if extra.is_empty() {
+            None
+        } else {
+            let lines = shared
+                .csp_policy
+                .with_extra_style_hashes(&extra)
+                .header_lines();
+            (lines != shared.csp).then_some(lines)
+        }
+    } else {
+        None
+    };
     let mut response = Response {
         status,
-        headers,
+        headers: vec![("Content-Type", "text/html; charset=utf-8".into())],
         body: html.into_bytes(),
         file: None,
         streamed: false,
+        csp: response_csp,
     };
     let lifetime = serve.lifetime.as_secs();
     match status {
@@ -1764,10 +1831,6 @@ fn document<D: DataSource + 'static, F: Fn() -> D + Sync>(
     // sent, so what follows reaches only the origin's cache, which keeps a
     // flushed 200 of a cached route. A page nothing keeps skips it (the
     // page's SHA-256 was ~3% of RealWorld's CPU per page).
-    let kept = policy == Some(RenderPolicy::Cached)
-        && !serve.lifetime.is_zero()
-        && !request.no_store
-        && !rendered.drew;
     if streamed && !kept {
         return response;
     }
@@ -1815,6 +1878,475 @@ fn keys(rendered: &Rendered) -> Vec<String> {
 use crate::csp;
 #[cfg(test)]
 use csp::csp;
+
+/// Static scan of `head status=` reachability: returns `(any, per_route)` where
+/// `any` is whether any `head` node in `plan` binds `PropId::HeadStatus`, and
+/// `per_route[i]` is whether route `i` may reach such a node. Unknown guards
+/// stay conservative (`true`) so early flush never commits a 200 head for a
+/// route that might choose a non-200 status.
+fn plan_head_flags(plan: &Plan) -> (bool, Vec<bool>) {
+    let mut per_route = vec![false; plan.routes.len()];
+    let mut any = false;
+    let has_tabs = plan.routes.iter().any(|r| r.tab);
+    for node in &plan.nodes {
+        if node.node_type != exact_kernel::NodeType::Head as u8 {
+            continue;
+        }
+        let sets_status = node.bindings.iter().any(|id| {
+            let b = plan.binding(id);
+            b.kind == exact_plan::BindingKind::Prop
+                && b.id == exact_kernel::PropId::HeadStatus as u16
+        });
+        if !sets_status {
+            continue;
+        }
+        any = true;
+        if plan.routes.is_empty() {
+            continue;
+        }
+        let Some(router) = plan.router else {
+            per_route.fill(true);
+            continue;
+        };
+        let mut chain = Vec::new();
+        let mut parent_node = node.parent;
+        let mut parent_arm = node.arm;
+        for _ in 0..=plan.nodes.len() + plan.regions.len() {
+            if let Some(p) = parent_node {
+                let nr = plan.node(p);
+                parent_node = nr.parent;
+                parent_arm = nr.arm;
+            } else if let Some(a) = parent_arm {
+                let r = plan.arm(a).region;
+                chain.push((r, a));
+                let rr = plan.region(r);
+                parent_node = rr.parent;
+                parent_arm = rr.arm;
+            } else {
+                break;
+            }
+        }
+        for (route_idx, flag) in per_route.iter_mut().enumerate() {
+            if *flag {
+                continue;
+            }
+            if head_reachable_for_route(plan, router, route_idx, &chain, has_tabs) {
+                *flag = true;
+            }
+        }
+    }
+    (any, per_route)
+}
+
+fn route_ancestors<'a>(plan: &'a Plan, route_idx: usize) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut cur = Some(route_idx);
+    for _ in 0..plan.routes.len() {
+        let Some(idx) = cur else { break };
+        let row = &plan.routes[idx];
+        out.push(plan.str(row.name));
+        cur = row.parent.map(|p| p.0 as usize);
+    }
+    out
+}
+
+fn head_reachable_for_route(
+    plan: &Plan,
+    router: exact_plan::SlotsId,
+    route_idx: usize,
+    chain: &[(exact_plan::RegionsId, exact_plan::ArmsId)],
+    has_tabs: bool,
+) -> bool {
+    let top_name = plan.str(plan.routes[route_idx].name);
+    for (idx, &(region_id, arm_id)) in chain.iter().enumerate() {
+        let region = plan.region(region_id);
+        if region.kind != exact_plan::RegionKind::When {
+            continue;
+        }
+        let want_true = match arm_id.0.checked_sub(region.arms.start) {
+            Some(0) => true,
+            Some(1) => false,
+            _ => continue,
+        };
+        let reader_arm = chain.get(idx + 1).map(|&(_, a)| a);
+        let stack_depth = (!has_tabs)
+            .then(|| {
+                chain[idx + 1..].iter().position(|&(enc_r, _)| {
+                    let enc = plan.region(enc_r);
+                    enc.kind == exact_plan::RegionKind::Each
+                        && is_stack_of_router(plan, plan.code(enc.subject), router, 0)
+                })
+            })
+            .flatten();
+        let code = plan.code(region.subject);
+        if let Some(depth) = stack_depth {
+            let ancestors = route_ancestors(plan, route_idx);
+            let possible = ancestors.iter().any(|&entry_name| {
+                !matches!(
+                    eval_route_guard(
+                        plan,
+                        router,
+                        code,
+                        reader_arm,
+                        top_name,
+                        Some((depth, entry_name)),
+                        0,
+                    ),
+                    GuardVal::Bool(b) if b != want_true
+                )
+            });
+            if !possible {
+                return false;
+            }
+        } else if matches!(
+            eval_route_guard(plan, router, code, reader_arm, top_name, None, 0),
+            GuardVal::Bool(b) if b != want_true
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_stack_of_router(
+    plan: &Plan,
+    code: &[u8],
+    router: exact_plan::SlotsId,
+    depth: u8,
+) -> bool {
+    use exact_plan::{Opcode as O, Stdlib};
+    if depth > 8 {
+        return false;
+    }
+    let Ok(insns) = exact_runner::vm::instructions(code).collect::<Result<Vec<_>, _>>() else {
+        return false;
+    };
+    match insns.as_slice() {
+        [a, b, c]
+            if a.op == O::LoadSlot
+                && a.args[0] == u64::from(router.0)
+                && b.op == O::Call
+                && Stdlib::from_wire(b.args[0] as u8) == Some(Stdlib::Stack)
+                && c.op == O::Return =>
+        {
+            true
+        }
+        [a, b] if a.op == O::LoadDerive && b.op == O::Return => plan
+            .derives
+            .get(a.args[0] as usize)
+            .is_some_and(|row| {
+                row.owner.is_none()
+                    && is_stack_of_router(plan, plan.code(row.body), router, depth + 1)
+            }),
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GuardVal<'a> {
+    Unknown,
+    LocalBool(usize, bool),
+    Router,
+    Entry(&'a str),
+    Str(&'a str),
+    Bool(bool),
+}
+
+fn eval_route_guard<'a>(
+    plan: &'a Plan,
+    router: exact_plan::SlotsId,
+    code: &[u8],
+    reader_arm: Option<exact_plan::ArmsId>,
+    top_name: &'a str,
+    stack_entry: Option<(usize, &'a str)>,
+    depth: u8,
+) -> GuardVal<'a> {
+    let Ok(insns) = exact_runner::vm::instructions(code).collect::<Result<Vec<_>, _>>() else {
+        return GuardVal::Unknown;
+    };
+    let mut steps = 0usize;
+    eval_route_guard_step(
+        plan,
+        router,
+        &insns,
+        0,
+        reader_arm,
+        top_name,
+        stack_entry,
+        depth,
+        Vec::new(),
+        Vec::new(),
+        &mut steps,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_route_guard_step<'a>(
+    plan: &'a Plan,
+    router: exact_plan::SlotsId,
+    insns: &[exact_runner::machine::Instruction],
+    mut ip: usize,
+    reader_arm: Option<exact_plan::ArmsId>,
+    top_name: &'a str,
+    stack_entry: Option<(usize, &'a str)>,
+    depth: u8,
+    mut stack: Vec<GuardVal<'a>>,
+    mut locals: Vec<GuardVal<'a>>,
+    steps: &mut usize,
+) -> GuardVal<'a> {
+    use exact_plan::Opcode as O;
+    while ip < insns.len() {
+        *steps += 1;
+        if *steps > 256 {
+            return GuardVal::Unknown;
+        }
+        let ins = insns[ip];
+        ip += 1;
+        match ins.op {
+            O::Bool => stack.push(GuardVal::Bool(ins.args[0] != 0)),
+            O::Str => {
+                if (ins.args[0] as usize) < plan.strings.len() {
+                    stack.push(GuardVal::Str(plan.str(exact_plan::StrId(
+                        ins.args[0] as u32,
+                    ))));
+                } else {
+                    return GuardVal::Unknown;
+                }
+            }
+            O::LoadSlot => {
+                if ins.args[0] == u64::from(router.0) {
+                    stack.push(GuardVal::Router);
+                } else {
+                    stack.push(GuardVal::Unknown);
+                }
+            }
+            O::LoadDerive => {
+                let val = if depth < 8 {
+                    plan.derives
+                        .get(ins.args[0] as usize)
+                        .map_or(GuardVal::Unknown, |row| {
+                            if row.owner.is_none() {
+                                eval_route_guard(
+                                    plan,
+                                    router,
+                                    plan.code(row.body),
+                                    None,
+                                    top_name,
+                                    None,
+                                    depth + 1,
+                                )
+                            } else if let Some(cut) = plan.frame_cut(reader_arm, row.owner) {
+                                let adjusted = stack_entry.and_then(|(d, name)| {
+                                    d.checked_sub(cut as usize).map(|d| (d, name))
+                                });
+                                eval_route_guard(
+                                    plan,
+                                    router,
+                                    plan.code(row.body),
+                                    row.owner,
+                                    top_name,
+                                    adjusted,
+                                    depth + 1,
+                                )
+                            } else {
+                                GuardVal::Unknown
+                            }
+                        })
+                } else {
+                    GuardVal::Unknown
+                };
+                stack.push(val);
+            }
+            O::LoadItem => match stack_entry {
+                Some((d, name)) if ins.args[0] == d as u64 => stack.push(GuardVal::Entry(name)),
+                _ => stack.push(GuardVal::Unknown),
+            },
+            O::Field => {
+                let Some(obj) = stack.pop() else {
+                    return GuardVal::Unknown;
+                };
+                match (obj, ins.args[0]) {
+                    (GuardVal::Entry(name), 1) => stack.push(GuardVal::Str(name)),
+                    _ => stack.push(GuardVal::Unknown),
+                }
+            }
+            O::Call => {
+                let Some(std_fn) = exact_plan::Stdlib::from_wire(ins.args[0] as u8) else {
+                    return GuardVal::Unknown;
+                };
+                let arity = std_fn.arity();
+                if stack.len() < arity {
+                    return GuardVal::Unknown;
+                }
+                let at = stack.len() - arity;
+                let res = if std_fn == exact_plan::Stdlib::Top
+                    && arity == 1
+                    && stack[at] == GuardVal::Router
+                {
+                    GuardVal::Entry(top_name)
+                } else {
+                    GuardVal::Unknown
+                };
+                stack.truncate(at);
+                stack.push(res);
+            }
+            O::Eq | O::Ne => {
+                let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
+                    return GuardVal::Unknown;
+                };
+                let val = match (a, b) {
+                    (GuardVal::Str(x), GuardVal::Str(y)) => {
+                        GuardVal::Bool(if ins.op == O::Eq { x == y } else { x != y })
+                    }
+                    (GuardVal::Bool(x), GuardVal::Bool(y)) => {
+                        GuardVal::Bool(if ins.op == O::Eq { x == y } else { x != y })
+                    }
+                    _ => GuardVal::Unknown,
+                };
+                stack.push(val);
+            }
+            O::Not => {
+                let Some(v) = stack.pop() else {
+                    return GuardVal::Unknown;
+                };
+                let val = match v {
+                    GuardVal::Bool(b) => GuardVal::Bool(!b),
+                    GuardVal::LocalBool(idx, neg) => GuardVal::LocalBool(idx, !neg),
+                    _ => GuardVal::Unknown,
+                };
+                stack.push(val);
+            }
+            O::Pop => {
+                if stack.pop().is_none() {
+                    return GuardVal::Unknown;
+                }
+            }
+            O::BindLocal => {
+                let Some(v) = stack.pop() else {
+                    return GuardVal::Unknown;
+                };
+                locals.push(v);
+            }
+            O::LoadLocal => {
+                let idx = ins.args[0] as usize;
+                let Some(&v) = locals.get(idx) else {
+                    return GuardVal::Unknown;
+                };
+                stack.push(match v {
+                    GuardVal::Unknown => GuardVal::LocalBool(idx, false),
+                    other => other,
+                });
+            }
+            O::DropLocal => {
+                if locals.pop().is_none() {
+                    return GuardVal::Unknown;
+                }
+            }
+            O::Jump => {
+                let Ok(next) = insns.binary_search_by_key(&(ins.args[0] as usize), |i| i.pc) else {
+                    return GuardVal::Unknown;
+                };
+                ip = next;
+            }
+            O::JumpIfFalse => {
+                let Some(v) = stack.pop() else {
+                    return GuardVal::Unknown;
+                };
+                let Ok(target) = insns.binary_search_by_key(&(ins.args[0] as usize), |i| i.pc)
+                else {
+                    return GuardVal::Unknown;
+                };
+                match v {
+                    GuardVal::Bool(false) => ip = target,
+                    GuardVal::Bool(true) => {}
+                    other => {
+                        let mut taken_locals = locals.clone();
+                        let mut fall_locals = locals;
+                        if let GuardVal::LocalBool(idx, neg) = other {
+                            if let Some(slot) = taken_locals.get_mut(idx) {
+                                *slot = GuardVal::Bool(neg);
+                            }
+                            if let Some(slot) = fall_locals.get_mut(idx) {
+                                *slot = GuardVal::Bool(!neg);
+                            }
+                        }
+                        let a = eval_route_guard_step(
+                            plan,
+                            router,
+                            insns,
+                            target,
+                            reader_arm,
+                            top_name,
+                            stack_entry,
+                            depth,
+                            stack.clone(),
+                            taken_locals,
+                            steps,
+                        );
+                        let b = eval_route_guard_step(
+                            plan,
+                            router,
+                            insns,
+                            ip,
+                            reader_arm,
+                            top_name,
+                            stack_entry,
+                            depth,
+                            stack,
+                            fall_locals,
+                            steps,
+                        );
+                        return if a == b { a } else { GuardVal::Unknown };
+                    }
+                }
+            }
+            O::Return => {
+                return match stack.pop() {
+                    Some(GuardVal::LocalBool(_, _)) | None => GuardVal::Unknown,
+                    Some(v) => v,
+                };
+            }
+            O::Number
+            | O::None
+            | O::Unit
+            | O::LoadResource
+            | O::LoadParam
+            | O::LoadBound
+            | O::LoadIndex
+            | O::PendingResource
+            | O::PendingMutation
+            | O::FailedResource
+            | O::FailureResource
+            | O::FailedMutation
+            | O::FailureMutation
+            | O::CurrentResource => stack.push(GuardVal::Unknown),
+            O::Some | O::Neg | O::Unwrap => {
+                if stack.pop().is_none() {
+                    return GuardVal::Unknown;
+                }
+                stack.push(GuardVal::Unknown);
+            }
+            O::Add
+            | O::Sub
+            | O::Mul
+            | O::Div
+            | O::Rem
+            | O::Lt
+            | O::Le
+            | O::Gt
+            | O::Ge
+            | O::Concat => {
+                if stack.len() < 2 {
+                    return GuardVal::Unknown;
+                }
+                stack.truncate(stack.len() - 2);
+                stack.push(GuardVal::Unknown);
+            }
+            _ => return GuardVal::Unknown,
+        }
+    }
+    GuardVal::Unknown
+}
 
 #[cfg(test)]
 #[path = "serve_tests.rs"]
@@ -2027,7 +2559,7 @@ mod warm_tests {
         )
         .unwrap();
         let plan = contract::compile(
-            "routes nav\n  item \"/\" render=cached\ncomponent App\n  resource item = item() as shape string\n  view\n    column\n      if item == \"unavailable\"\n        head status=503\n      text item\n",
+            "routes nav\n  item \"/\" render=cached\n  plain \"/plain\" render=cached\ncomponent App\n  resource item = item() as shape string\n  view\n    column\n      if top(nav).name == \"item\" && item == \"unavailable\"\n        head status=503\n      text item\n",
         )
         .unwrap();
         // What a JavaScript build writes beside its shell, without which a
@@ -2142,12 +2674,17 @@ mod warm_tests {
             assert_eq!(fresh.status, 200);
             assert!(String::from_utf8_lossy(&fresh.body).contains("ready-again"));
 
-            // 6. A tagged navigation whose head goes out before its render (crate::stream) is no-store from its
-            //    first byte, as its buffered answer is.
+            // 6. A tagged navigation on a route that cannot set head status flushes its head before its render
+            //    (crate::stream) and is no-store from its first byte, as its buffered answer is.
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let mut reader = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
             let mut out = listener.accept().unwrap().0;
-            let navigation = Request { navigate: true, ..req(Some("ok-tok"), false) };
+            let navigation = Request {
+                target: "/plain".into(),
+                page: crate::page_url::named("https://site.test/plain"),
+                navigate: true,
+                ..req(Some("ok-tok"), false)
+            };
             let flushed = respond(&navigation, &shared, &OwnServerItem::default, Some(&mut out));
             assert!(flushed.streamed, "{:?}", flushed.headers);
             drop(out);
@@ -2323,6 +2860,125 @@ mod warm_tests {
         assert!(
             item_body.contains("href=\"https://site.test/app/item\""),
             "{item_body}"
+        );
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_route_with_head_status_buffers_navigation_while_sibling_streams_and_hashes_page_style() {
+        use std::io::Read;
+        use std::net::{TcpListener, TcpStream};
+
+        struct Nothing;
+        impl DataSource for Nothing {
+            fn query(
+                &mut self,
+                source: &str,
+                _: &[exact_plan::Value],
+            ) -> Result<exact_plan::Value, exact_runner::DataError> {
+                Err(exact_runner::DataError::UnknownSource(source.into()))
+            }
+        }
+        let dir =
+            std::env::temp_dir().join(format!("exact-render-status-csp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".gen")).unwrap();
+        std::fs::write(
+            dir.join("shell.html"),
+            "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<title>Status</title>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<link rel=\"modulepreload\" href=\"./app.js\">\n<style>div{margin:0}.unused{color:red}</style>\n<div id=\"exact-root\"></div>\n<script type=\"module\" data-entry src=\"./app.js\"></script>\n",
+        )
+        .unwrap();
+        let plan = contract::compile(
+            "routes nav\n  home \"/\" render=cached\n  detail \"/detail\" render=request\ncomponent App\n  view\n    column\n      if top(nav).name == \"detail\"\n        head status=404\n      text `${top(nav).name}`\n",
+        )
+        .unwrap();
+        let nodes = serde_json::json!({
+            "media": {},
+            "nodes": {},
+            "sites": false,
+            "plan": exact_web::document::plan_digest(&plan),
+        });
+        let rules = serde_json::json!([
+            ["", "div{margin:0}", [["t:div"]]],
+            ["", ".unused{color:red}", [["c:unused"]]],
+        ]);
+        for (name, text) in [
+            ("page-style.json", rules.to_string()),
+            ("views.json", "{}".to_owned()),
+            ("nodes.json", nodes.to_string()),
+        ] {
+            std::fs::write(dir.join(".gen").join(name), text).unwrap();
+        }
+        let cfg = serve(&dir, false);
+        let shared = Shared::load(cfg, plan, "", "the plan served").unwrap();
+        assert!(shared.can_set_status);
+        assert_eq!(shared.route_can_set_status, vec![false, true]);
+
+        let nav = |target: &str| Request {
+            method: "GET".into(),
+            target: target.into(),
+            if_none_match: None,
+            revalidate: false,
+            no_store: false,
+            accepts: Accepts::default(),
+            cdn: false,
+            dictionary: None,
+            navigate: true,
+            keep: false,
+            hints: Default::default(),
+            faults: None,
+            seed: None,
+            page: None,
+            bake: None,
+            draw: None,
+        };
+
+        // Route binding `head status=404` buffers navigation and returns true HTTP 404.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut reader = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut out = listener.accept().unwrap().0;
+        let detail = respond(&nav("/detail"), &shared, &|| Nothing, Some(&mut out));
+        assert!(!detail.streamed, "status-bearing route must not early-flush");
+        assert_eq!(detail.status, 404);
+        let body = String::from_utf8_lossy(&detail.body);
+        assert!(body.contains("<style data-exact-page>div{margin:0}</style>"), "{body}");
+        detail.write(&mut out, false, &shared.csp, &shared.page_headers, false);
+        drop(out);
+        let mut wire = Vec::new();
+        reader.read_to_end(&mut wire).unwrap();
+        let wire = String::from_utf8_lossy(&wire);
+        assert!(wire.starts_with("HTTP/1.1 404 Not Found\r\n"), "{wire}");
+        let expected_hash = {
+            use sha2::{Digest, Sha256};
+            format!(
+                "'sha256-{}'",
+                exact_data::envelope::base64(&Sha256::digest(b"div{margin:0}"))
+            )
+        };
+        let csp_line = wire
+            .lines()
+            .find(|line| line.starts_with("Content-Security-Policy: "))
+            .unwrap_or_else(|| panic!("missing CSP header: {wire}"));
+        assert!(
+            csp_line.contains(&expected_hash),
+            "buffered page <style> hash {expected_hash} missing from {csp_line}"
+        );
+
+        // Sibling route without `head status=` still early-flushes with Sheet::Whole.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut reader = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut out = listener.accept().unwrap().0;
+        let home = respond(&nav("/"), &shared, &|| Nothing, Some(&mut out));
+        assert!(home.streamed, "sibling route without head status should early-flush");
+        drop(out);
+        let mut streamed_wire = Vec::new();
+        reader.read_to_end(&mut streamed_wire).unwrap();
+        let streamed_wire = String::from_utf8_lossy(&streamed_wire);
+        assert!(streamed_wire.contains("HTTP/1.1 200 OK\r\n"), "{streamed_wire}");
+        assert!(
+            streamed_wire.contains("<style>div{margin:0}.unused{color:red}</style>"),
+            "early-flushed response must use Sheet::Whole: {streamed_wire}"
         );
 
         std::fs::remove_dir_all(dir).unwrap();

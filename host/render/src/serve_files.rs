@@ -124,6 +124,7 @@ pub(super) fn response(request: &Request, shared: &Shared, path: &str) -> Option
         body: delta.map_or_else(|| served.body.to_vec(), <[u8]>::to_vec),
         file: None,
         streamed: false,
+        csp: None,
     })
 }
 

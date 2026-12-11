@@ -105,6 +105,7 @@ pub(super) fn response(path: &str, store: &Checkpoints) -> Option<super::Respons
             body: text.as_bytes().to_vec(),
             file: None,
             streamed: false,
+            csp: None,
         },
         None => super::Response::text(
             404,
