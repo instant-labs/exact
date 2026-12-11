@@ -157,7 +157,7 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
         "undeliverable parser step kinds: {}",
         crate::script::undeliverable_kinds()
     );
-    println!("delivered forms: tap press without modifiers; type replacement; type key press at a box or text without press (its handlers; no default); answer source; clock +N, data, settle, until state (fields, indices and a list's length included); leading size (no layout) and prefer platform; expect (host-only reads omitted)");
+    println!("delivered forms: tap press without modifiers; type replacement; type key press at a box or text without press (its handlers; no default); answer source; clock +N, data, settle, until state (fields, indices and a list's length included); leading size (no layout), prefer platform and at (the launch location); expect (host-only reads omitted)");
     let mut delivery = crate::receipt::Delivery::default();
     let mut located = Vec::new();
     // Each phase below runs its scripts side by side and takes their results
@@ -167,27 +167,27 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
         .iter()
         .flat_map(|(test_file, tests)| tests.iter().map(move |t| (test_file, t)))
         .collect();
-    let mut scripts = crate::side_by_side(authored.len() + 1, jobs, |i| match authored.get(i) {
-        Some((test_file, t)) => crate::script::test_case_for_host(
+    let scripts = crate::side_by_side(authored.len(), jobs, |i| {
+        let (test_file, t) = authored[i];
+        crate::script::test_case_for_host(
             &show(test_file),
             &source,
             Some(&file),
             t,
             Some(&plan),
             options.js,
-        ),
-        None => Ok(crate::explore_for_host(
-            &show(&file),
-            &source,
-            Some(&file),
-            Some(&plan),
-            options.js,
-        )),
+        )
     });
-    let explore = scripts.pop().expect("the explore script")?;
+    // Where the tests launch the app: fresh walks and the explore script boot
+    // at each, the root first, so an app whose screens are routes is walked
+    // on them and not only at `/`.
+    let mut locations = vec!["/".to_string()];
     let mut delivered = Vec::new();
     for (&(test_file, t), scripted) in authored.iter().zip(scripts) {
         let scripted = scripted?;
+        if !locations.contains(&scripted.case.location) {
+            locations.push(scripted.case.location.clone());
+        }
         let d = &scripted.delivery;
         delivery.settle_bounds += d.settle_bounds;
         delivery.until_met += d.until_met;
@@ -227,13 +227,30 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
         located.push(Located { scripted, steps });
     }
     let tests = located.len();
-    located.push(Located {
-        scripted: explore,
-        steps: Vec::new(),
+    let explores = crate::side_by_side(locations.len(), jobs, |i| {
+        crate::explore_for_host(
+            &show(&file),
+            &source,
+            Some(&file),
+            Some(&plan),
+            &locations[i],
+            options.js,
+        )
     });
-    delivery.mutation_events += located[tests].scripted.delivery.mutation_events;
-    delivery.mutation_bounds += located[tests].scripted.delivery.mutation_bounds;
-    let base = located[tests].scripted.case.clone();
+    for explored in explores {
+        delivery.mutation_events += explored.delivery.mutation_events;
+        delivery.mutation_bounds += explored.delivery.mutation_bounds;
+        located.push(Located {
+            scripted: explored,
+            steps: Vec::new(),
+        });
+    }
+    let explored = locations.len();
+    delivery.locations = locations;
+    // Each fresh walk boots at the next launch location in turn.
+    let bases: Vec<_> = (0..explored)
+        .map(|i| located[tests + i].scripted.case.clone())
+        .collect();
     // Each script's run as the JS check replays it (`--js`), beside its observation.
     let record = |case: &Case, data: &oracle::Oracle, observation: &[String]| {
         options
@@ -272,8 +289,9 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
         } else {
             None
         };
+        let base = &bases[(i / 2) % bases.len()];
         let (walk, driver) =
-            crate::walk::generate(&plan, &base, prefix, seeds[i], i, options.steps, &inputs);
+            crate::walk::generate(&plan, base, prefix, seeds[i], i, options.steps, &inputs);
         (
             record(&walk.scripted.case, driver.oracle(), &walk.observation),
             walk,
@@ -296,13 +314,13 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
     if plan.slots.iter().any(|s| s.is_persisted()) {
         let stored = crate::side_by_side(originals, jobs, |i| {
             let scripted = crate::stored_variant(&located[i].scripted);
-            let (lines, actions, driver) = stored_run(&plan, &scripted.case, i > tests);
+            let (lines, actions, driver) = stored_run(&plan, &scripted.case, i >= tests + explored);
             let run = record(&scripted.case, driver.oracle(), &lines);
             (run, scripted, lines, actions)
         });
         for (i, (run, scripted, lines, actions)) in stored.into_iter().enumerate() {
             rendered.extend(actions);
-            if i > tests {
+            if i >= tests + explored {
                 walk_census.observe(&lines);
             }
             recorded.push(run);
@@ -414,9 +432,9 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
     } else {
         let then = Instant::now();
         leanrun::build()?;
-        let mut selected: Vec<Located> = located[..tests + 1].to_vec();
+        let mut selected: Vec<Located> = located[..tests + explored].to_vec();
         selected.extend(
-            located[tests + 1..originals]
+            located[tests + explored..originals]
                 .iter()
                 .take(options.confirm)
                 .cloned(),

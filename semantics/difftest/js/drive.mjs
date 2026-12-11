@@ -302,10 +302,14 @@ async function drive(script, c, hostSources, css = '') {
     };
   };
   const localStorage = storage(false), sessionStorage = storage(true);
-  const search = c.platform ? `?agent&platform=${encodeURIComponent(c.platform)}` : '?agent';
+  // The launch location, as the runner boots at it: the page's own query with
+  // the agent's flag and a preferred platform, which `launchLocation` takes off again.
+  const launched = new URL(c.location ?? '/', 'http://difftest.invalid');
+  const agent = c.platform ? `agent&platform=${encodeURIComponent(c.platform)}` : 'agent';
+  launched.search = launched.search ? `${launched.search}&${agent}` : `?${agent}`;
   const ctx = vm.createContext({
     // Agent mode owns the clock without prerender's eager tab construction.
-    document, location: { pathname: '/', search, href: `http://difftest.invalid/${search}`, origin: 'http://difftest.invalid' },
+    document, location: { pathname: launched.pathname, search: launched.search, hash: launched.hash, href: launched.href, origin: launched.origin },
     history: { replaceState() {}, pushState() {}, go() {}, state: null }, localStorage, sessionStorage,
     addEventListener() {}, removeEventListener() {}, navigator: {},
     // Default viewport and CSS globals matching render.mjs / runner/src/viewport.rs.

@@ -362,9 +362,11 @@ pub(crate) fn record(
         .map(|p| format!(",\"platform\":{}", string(p.name())))
         .unwrap_or_default();
     Recorded(format!(
-        "{{\"hostSources\":[{}],\"launchAnswers\":[{}],\"events\":[{}],\"answers\":[{}],\"facts\":{{{}}},\"stored\":{{{}}},\"persisted\":[{}],\"commandTypes\":[{}],\"moduleEffects\":[{}],\"effectTypes\":[{}]{}}}",
+        "{{\"hostSources\":[{}],\"launchAnswers\":[{}],\"location\":{},\"events\":[{}],\"answers\":[{}],\"facts\":{{{}}},\"stored\":{{{}}},\"persisted\":[{}],\"commandTypes\":[{}],\"moduleEffects\":[{}],\"effectTypes\":[{}]{}}}",
         hosts.join(","),
         launch_answers.join(","),
+        // Where the host launches the app, as the runner boots it.
+        string(&case.location),
         events.join(","),
         answers.join(","),
         facts.join(","),
@@ -872,6 +874,7 @@ mod tests {
             launch: Default::default(),
             prerendered: false,
             web_host: false,
+            location: "/".into(),
         };
         let verdicts = [JsVerdict::Refused("syntax error".into())];
         assert!(!report(
@@ -981,6 +984,7 @@ mod tests {
             launch: Default::default(),
             prerendered: false,
             web_host: false,
+            location: "/".into(),
         };
         let cases = ["a", "b", "a", "b", "a"].map(case);
         let (prepared, batches) = (
@@ -1182,6 +1186,7 @@ mod tests {
             launch: Default::default(),
             prerendered: false,
             web_host: false,
+            location: "/".into(),
         };
         let ready = prepare(&case, Path::new("app.contract"), None, None).unwrap();
         let json: serde_json::Value = serde_json::from_str(&ready.json.0).unwrap();
@@ -1227,6 +1232,7 @@ component App
             launch: Default::default(),
             prerendered: false,
             web_host: false,
+            location: "/".into(),
         };
         let ready = prepare(&case, Path::new("app.contract"), None, None).unwrap();
         let last = crate::chunks(&ready.rust).pop().unwrap();

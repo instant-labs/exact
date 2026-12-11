@@ -671,13 +671,14 @@ theorem startTimers_actions {p slots timers} (h : startTimers p slots = .ok time
 /-- Where a slot's value at boot comes from: a root state's initializer
 (or `()`, for a late slot before boot settlement, or the device's stored
 value of its type, for a persisted state), or a mutation, which starts as
-`none`, or the router slot, which starts at the launch of `/`. -/
+`none`, or the router slot, which starts at the launch of a location (the
+oracle's: `/` unless the run names another). -/
 def SlotOrigin (p : Program) (x : String) (v : Value) : Prop :=
   (∃ st ∈ p.states, st.name = x ∧ st.owner = .none ∧
     ((st.late = true ∧ v = .unit) ∨ (∃ env, EvalR env false [] st.init v) ∨
      (st.persist = true ∧ conforms p v st.ty = true))) ∨
   (∃ m ∈ p.mutations, m.name = x ∧ v = .none) ∨
-  (p.router = .some x ∧ ∃ r, Route.launch p.routes "/" = .ok r ∧ v = Route.routerValue p.routes r)
+  (p.router = .some x ∧ ∃ l r, Route.launch p.routes l = .ok r ∧ v = Route.routerValue p.routes r)
 
 theorem mem_setSlot {x y : String} {v w : Value} :
     ∀ {s : List (String × Value)}, (x, w) ∈ setSlot s y v → (x, w) ∈ s ∨ (x = y ∧ w = v)
@@ -718,15 +719,17 @@ theorem boot_slots_origin {p o c out} (h : boot p o = (c, out)) :
           obtain ⟨rfl, rfl⟩ := hx
           exact .inl ⟨a, ha, rfl, by simpa using ‹¬a.owner.isSome = true›, .inl ⟨‹_›, rfl⟩⟩
       split at hf
-      · split at hf
-        · simp only [Except.pure_ok_iff] at hf
+      · rename_i hrouter
+        split at hf
+        · rename_i r hlaunch
+          simp only [Except.pure_ok_iff] at hf
           subst hf
           intro x v hx
           rcases List.mem_append.mp hx with hx | hx
           · exact hb x v hx
           · simp only [List.mem_singleton, Prod.mk.injEq] at hx
             obtain ⟨rfl, rfl⟩ := hx
-            exact .inr (.inr ⟨by simpa using ‹(p.router == Option.some a.name) = true›, _, ‹_›, rfl⟩)
+            exact .inr (.inr ⟨by simpa using hrouter, o.location, r, hlaunch, rfl⟩)
         · simp [throw, throwThe, MonadExceptOf.throw] at hf
       simp only [Except.bind_ok_iff] at hf
       obtain ⟨w, hw, hf⟩ := hf

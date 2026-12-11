@@ -90,6 +90,7 @@ pub fn case(seed: u64, size: &Size) -> Case {
         web_host: false,
         launch: Default::default(),
         answers: Vec::new(),
+        location: "/".to_string(),
     }
 }
 

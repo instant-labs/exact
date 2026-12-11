@@ -226,6 +226,7 @@ fn every_independent_refusal_is_reported() {
         stored: false,
         prerendered: false,
         web_host: false,
+        location: "/".into(),
         launch: Default::default(),
         answers: Vec::new(),
     };
@@ -252,6 +253,7 @@ fn the_plan_verify_shares_is_the_plan_a_case_compiles_to() {
         stored: false,
         prerendered: false,
         web_host: false,
+        location: "/".into(),
         launch: Default::default(),
         answers: Vec::new(),
     };

@@ -59,6 +59,9 @@ pub(crate) struct Delivery {
     pub partial: Vec<String>,
     pub skipped: Vec<String>,
     pub walks: usize,
+    /// Where the explore scripts and fresh walks launch the app, the root
+    /// first: `/` and each test's leading `at`.
+    pub locations: Vec<String>,
     pub stores: usize,
 }
 #[derive(Default)]
@@ -124,7 +127,10 @@ impl Receipt<'_> {
             "  app sha256:{}  tests sha256:{}  embedding sha256:{}  exact2 {}",
             id.app, id.tests, id.embedding, id.commit
         );
-        println!("  scripts: {} tests delivered ({} whole; {} in part: {}; {} skipped: {}), 1 explored, {} walks", d.whole+d.partial.len(), d.whole, d.partial.len(), names(&d.partial), d.skipped.len(), names(&d.skipped), d.walks);
+        println!("  scripts: {} tests delivered ({} whole; {} in part: {}; {} skipped: {}), {} explored, {} walks", d.whole+d.partial.len(), d.whole, d.partial.len(), names(&d.partial), d.skipped.len(), names(&d.skipped), d.locations.len().max(1), d.walks);
+        if d.locations.len() > 1 {
+            println!("  launch locations: {}", d.locations.join(" "));
+        }
         println!(
             "  delivery: {} settle bounds; {} test-clock advances, {} bounds",
             d.settle_bounds, d.mutation_events, d.mutation_bounds
