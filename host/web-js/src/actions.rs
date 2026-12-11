@@ -63,14 +63,6 @@ impl Em<'_> {
             };
             let expr = templates.expression(expr);
             write!(actions, "const a_{i}={expr};").unwrap();
-            // EXACT: its name, which the page module's `dispatched` hatch hears for each event dispatch that runs it
-            // first (rt.js `Dispatch`).
-            write!(
-                actions,
-                "a_{i}.n={};",
-                serde_json::to_string(plan.str(r.name)).unwrap()
-            )
-            .unwrap();
         }
         let (factories, actions) = templates.render(actions, false, "$action");
         body.push_str(&factories);
@@ -313,15 +305,28 @@ impl Em<'_> {
 mod dispatched_tests {
     #[test]
     fn each_action_carries_its_name_for_the_dispatched_hatch() {
-        // rt.js `Dispatch`: an event dispatch names the first action it runs to the page module's `dispatched` hatch.
-        let js = crate::emit::emit(
+        // Without commit traps, the emitter attaches `.n` on bare `act(...)` actions.
+        let simple = crate::emit::emit(
             &contract::compile("component App\n  state n = 0\n  action bump\n    n = n + 1\n  view\n    button press=bump \"+\"\n").unwrap(),
             false,
             false,
         )
         .unwrap()
         .js;
-        assert!(js.contains(".n=\"bump\";"), "{js}");
+        assert!(simple.contains(".n=\"bump\";"), "{simple}");
+        // With commit traps (`namedActions`), `act()` sets `.n` from the table and emits no duplicate `.n="..."`.
+        let named = crate::emit::emit(
+            &contract::compile("component App\n  state t = \"\"\n  action put(v: string, n: number)\n    t = v\n  view\n    button press=put(\"a\", range(1).length) \"+\"\n").unwrap(),
+            false,
+            false,
+        )
+        .unwrap()
+        .js;
+        assert!(
+            named.contains("const act=namedActions(\"put\");"),
+            "{named}"
+        );
+        assert!(!named.contains(".n=\"put\";"), "{named}");
     }
 
     fn document_tag<'r>(root: &'r str, testid: &str) -> Option<&'r str> {

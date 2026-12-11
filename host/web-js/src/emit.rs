@@ -515,6 +515,7 @@ pub fn emit_with_answers(
         let _ = write!(body, "{now}.bit={next_bit};");
     }
     em.declare_actions(&mut body)?;
+    let actions_end = body.len();
     for i in 0..plan.mutations.len() {
         body.push_str(&mutations::root_then(plan, i, &top, &mut em.uses)?);
     }
@@ -787,6 +788,17 @@ pub fn emit_with_answers(
         exact_runner::activation::offers_tools(plan)
     );
     let action_names = em.action_names();
+    if !em.uses.commit_trap && !plan.actions.is_empty() {
+        let mut tags = String::new();
+        for (i, r) in plan.actions.iter().enumerate() {
+            let _ = write!(
+                tags,
+                "a_{i}.n={};",
+                serde_json::to_string(plan.str(r.name)).unwrap()
+            );
+        }
+        body.insert_str(actions_end, &tags);
+    }
     let baked_reader = resources::baked_has_reader(plan, em.baked);
     debug_assert!(!baked_reader || each::readers(plan));
     let baked_fn = resources::baked_helper(plan, em.baked, &mut em.uses);
