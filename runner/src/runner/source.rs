@@ -76,6 +76,9 @@ pub struct RenderWeb {
     pub url: Option<String>,
     pub origin: Option<String>,
     pub same_origin_fetches: std::sync::Mutex<std::collections::HashSet<u64>>,
+    /// The origin of the page a render draws, where a host answers that origin's requests itself (host/render
+    /// `page_url`): its own server's and the app's files, with no credentials, so `origin` is none.
+    pub page_origin: Option<String>,
 }
 
 /// A host's wake for a pending [`DataSource::preload`]. A source holds at

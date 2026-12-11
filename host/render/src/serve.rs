@@ -14,6 +14,9 @@
 //! line: location, status, time, answers, pending and bytes.
 //! Successful `cached` pages are also kept at the origin for their public
 //! lifetime, bounded to 64 locations and 32 MiB. Other routes render fresh.
+//! A page whose render a resource failed for ([`crate::Rendered::failed`])
+//! is `no-store` whatever its route, names those resources in its
+//! `Exact-Failed` header, and is never kept.
 
 use crate::encode::{self, Accepts, Variants};
 use crate::files::{asset_shaped, percent_decode};
@@ -69,6 +72,31 @@ pub struct Serve {
     /// Retained builds for versioned URLs and delta dictionaries
     /// (LLP 1047.000 §9, LLP 1048.000 D10).
     pub generations: Option<PathBuf>,
+    /// Every page carries its checkpoint inline, never one kept in this
+    /// process for the page to fetch (`/.exact/checkpoint/<hash>.json`,
+    /// deferred.rs): for a server behind another that keeps pages longer
+    /// than this process keeps their checkpoints, or serves them from
+    /// another process.
+    pub inline_checkpoints: bool,
+    /// A server in front serves every file of the dist, and sends this one
+    /// pages only: it answers no file and compresses none as it binds.
+    pub pages_only: bool,
+}
+
+impl Serve {
+    /// The files compressed as the server binds, off the request path: every
+    /// public file of the dist and the retained builds', none when a server
+    /// in front serves them.
+    fn warmed(&self, generations: Option<&crate::generations::Generations>) -> Vec<PathBuf> {
+        if self.pages_only {
+            return Vec::new();
+        }
+        let mut files = encode::files(&self.dist);
+        if let Some(generations) = generations {
+            files.extend(generations.files());
+        }
+        files
+    }
 }
 
 /// A bound server, not yet serving.
@@ -200,10 +228,7 @@ impl Server {
         grants: &str,
         rendered: &str,
     ) -> std::io::Result<Server> {
-        let shell = ["shell.html", "index.html"]
-            .iter()
-            .find_map(|name| std::fs::read_to_string(serve.dist.join(name)).ok())
-            .ok_or_else(|| std::io::Error::other("the dist has no shell"))?;
+        let shell = shell_of(&serve.dist)?;
         let delivery = crate::delivery::beside(&serve.dist.join("app.plan"))?;
         let listener = TcpListener::bind(("127.0.0.1", serve.port))?;
         let csp_policy = csp::resolve(grants, &serve.dist, &shell, serve.origin.as_deref())
@@ -231,11 +256,7 @@ impl Server {
             )?),
             None => None,
         };
-        let mut files = encode::files(&serve.dist);
-        if let Some(generations) = &generations {
-            files.extend(generations.files());
-        }
-        variants.warm(files);
+        variants.warm(serve.warmed(generations.as_ref()));
         let lang = (plan.locale.is_none() || plan.locales.len() <= 1).then(|| {
             plan.locales
                 .first()
@@ -445,6 +466,39 @@ impl Server {
     }
 }
 
+/// The Content-Security-Policy a server over `dist` sends with each page,
+/// for an app whose grants are `grants` and whose origin is `origin`
+/// (`--origin`): for a site that serves the app's other documents itself,
+/// so that every page of the app has one policy. It is the server's own
+/// header ([`csp::headers`]): Exact's policy, the shell's head scripts by
+/// hash, and the app's `host.web.csp`. An app that also asks for a
+/// report-only policy (`host.web.cspReportOnly`) is refused, since this
+/// names one header.
+pub fn page_policy(grants: &str, dist: &Path, origin: Option<&str>) -> std::io::Result<String> {
+    let lines = csp::headers(grants, dist, &shell_of(dist)?, origin).map_err(std::io::Error::other)?;
+    let mut policy = None;
+    for line in lines.split("\r\n").filter(|line| !line.is_empty()) {
+        match line.split_once(": ") {
+            Some(("Content-Security-Policy", value)) => policy = Some(value.to_owned()),
+            _ => {
+                return Err(std::io::Error::other(format!(
+                    "a page policy is one Content-Security-Policy header, not {line}"
+                )))
+            }
+        }
+    }
+    policy.ok_or_else(|| std::io::Error::other("the app's host.web.csp turns its policy off"))
+}
+
+/// The dist's shell: `shell.html`, or `index.html` when nothing renders at
+/// build.
+fn shell_of(dist: &Path) -> std::io::Result<String> {
+    ["shell.html", "index.html"]
+        .iter()
+        .find_map(|name| std::fs::read_to_string(dist.join(name)).ok())
+        .ok_or_else(|| std::io::Error::other("the dist has no shell"))
+}
+
 /// The request fields that affect a response.
 struct Request {
     method: String,
@@ -468,6 +522,10 @@ struct Request {
     /// What it says of its reader's viewport (LLP 1048.006).
     hints: crate::viewport::Hints,
     faults: Option<String>,
+    /// The URL its server was asked for, as that server sees its scheme and host (`Exact-Page-Url`, an absolute
+    /// `http(s):` URL, `page_url::named`): the page the render draws, whose origin is the page's own. Only the
+    /// embedder in front of this loopback host sends it; without it the page is at `--origin`, or at none.
+    page: Option<url::Url>,
 }
 
 #[derive(Clone)]
@@ -715,6 +773,7 @@ fn indexed<D: DataSource + 'static>(
             keep: false,
             hints: Default::default(),
             faults: None,
+            page: None,
         };
         let response = respond(&request, shared, data, None);
         let noindex = response.headers.iter().any(|(name, value)| {
@@ -838,9 +897,14 @@ fn read_request(stream: &mut TcpStream, within: Duration) -> Result<Request, ()>
                 .any(|part| part.trim().eq_ignore_ascii_case("close"))
     });
     let keep = version == "HTTP/1.1" && !close && !pipelined && matches!(method, "GET" | "HEAD");
+    let page = headers
+        .iter()
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("exact-page-url"))
+        .and_then(|(_, value)| crate::page_url::named(value));
     Ok(Request {
         faults,
         keep,
+        page,
         hints: crate::viewport::Hints::parse(&headers),
         method: method.to_string(),
         target: target.to_string(),
@@ -902,8 +966,10 @@ fn respond<D: DataSource + 'static>(
             format!("public, max-age=0, s-maxage={lifetime}"),
         );
     }
-    if let Some(response) = files::response(request, shared, path) {
-        return response;
+    if !shared.serve.pages_only {
+        if let Some(response) = files::response(request, shared, path) {
+            return response;
+        }
     }
     // One URL per page: any other spelling redirects to the canonical one.
     let canonical = canonical_location(&request.target);
@@ -1008,6 +1074,7 @@ fn render_kept<D: DataSource + 'static>(
         keep: request.keep,
         hints: request.hints,
         faults: request.faults.clone(),
+        page: request.page.clone(),
     };
     let mut response = document(&unconditional, policy, notfound, shared, data, early);
     // Keep no page sent `no-store`, such as one whose render drew randomness
@@ -1244,9 +1311,8 @@ fn document<D: DataSource + 'static>(
         origin: serve.origin.as_deref(),
     };
     let location = request.target.as_str();
-    let checkpoints = (faults.is_none()
-        && matches!(policy, Some(RenderPolicy::Request | RenderPolicy::Cached)))
-    .then_some(&shared.checkpoints);
+    let checkpoints = (faults.is_none() && deferred::kept(policy, serve.inline_checkpoints))
+        .then_some(&shared.checkpoints);
     // @ref LLP 1071 D6 — the early flush (crate::stream): a browser's
     // navigation gets the page's head now; its rest follows the render.
     let js = shared.js && !notfound && request.method == "GET";
@@ -1285,7 +1351,8 @@ fn document<D: DataSource + 'static>(
     // A flushed JavaScript page whose plan allows it is written from its
     // runner's instance tree and sent as it is written (LLP 1048.004).
     let mut streamed_body = false;
-    let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    // The page this render draws (`page_url`): the URL its embedder named, else this location at `--origin`.
+    let rendered = crate::page_url::drawing(request.page.clone(), || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut projection = Projection::Auto;
         if let Some((out, head, at)) = flush.as_mut() {
             let mut send = |bytes: &[u8]| out.send(bytes);
@@ -1356,7 +1423,7 @@ fn document<D: DataSource + 'static>(
             }
             Ok((rendered, html))
         })
-    }))
+    })))
     .unwrap_or_else(|_| Err("the render panicked".into()));
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     let (rendered, html) = match rendered {
@@ -1420,8 +1487,9 @@ fn document<D: DataSource + 'static>(
             response.headers.push(("Retry-After", "1".into()));
         }
         // A page whose render drew randomness is the reader's alone, whatever
-        // its status, as a draw is the device's (LLP 1069.005 D2)
-        _ if rendered.drew || faults.is_some() => {
+        // its status, as a draw is the device's (LLP 1069.005 D2); a page with a
+        // failed resource is the reader's alone too, so the next render asks again
+        _ if rendered.drew || faults.is_some() || !rendered.failed.is_empty() => {
             response.headers.push(("Cache-Control", "no-store".into()));
         }
         404 | 410 => {
@@ -1439,6 +1507,13 @@ fn document<D: DataSource + 'static>(
     }
     if let Some(robots) = &rendered.document.head.robots {
         response.headers.push(("X-Robots-Tag", robots.clone()));
+    }
+    // Said to whatever serves the page on (a site's server), which then keeps
+    // nothing of it either.
+    if !rendered.failed.is_empty() {
+        response
+            .headers
+            .push((FAILED_HEADER, rendered.failed.join(" ")));
     }
     response.streamed = streamed;
     // A flushed page's head went out before the render: its headers are
@@ -1466,6 +1541,11 @@ fn document<D: DataSource + 'static>(
     }
     response
 }
+
+/// The header naming the resources a page's render failed to get
+/// ([`Rendered::failed`]), space-separated; a page that carries it is
+/// `no-store` and never kept at the origin.
+pub(crate) const FAILED_HEADER: &str = "Exact-Failed";
 
 /// What a flushed page's rest is when its render fails: the 500's text,
 /// after the head ([`crate::stream`]).
@@ -1498,3 +1578,38 @@ mod tests;
 
 #[path = "sitemap.rs"]
 mod sitemap;
+
+#[cfg(test)]
+mod warm_tests {
+    use super::*;
+
+    fn serve(dist: &Path, pages_only: bool) -> Serve {
+        Serve {
+            dist: dist.to_path_buf(),
+            port: 0,
+            name: String::new(),
+            origin: None,
+            deadline: Duration::from_secs(1),
+            renders: 1,
+            queue: 1,
+            viewport: exact_runner::Viewport::default(),
+            lifetime: Duration::ZERO,
+            generations: None,
+            inline_checkpoints: true,
+            pages_only,
+        }
+    }
+
+    #[test]
+    fn a_server_that_answers_pages_only_compresses_no_file() {
+        let dir = std::env::temp_dir().join(format!("exact-render-warm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".gen")).unwrap();
+        std::fs::write(dir.join("app.js"), b"x").unwrap();
+        std::fs::write(dir.join(".gen/server.js"), b"x").unwrap();
+        let root = dir.canonicalize().unwrap();
+        assert_eq!(serve(&dir, false).warmed(None), vec![root.join("app.js")]);
+        assert_eq!(serve(&dir, true).warmed(None), Vec::<PathBuf>::new());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

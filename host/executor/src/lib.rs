@@ -989,6 +989,12 @@ fn wake(state: &mut State) {
     }
 }
 
+/// The most of a reply `request` may read: what a host that answers the request with its own work (`Work::Now`)
+/// reads up to, as this core's transport does, rather than reading it whole for the core to refuse after.
+pub fn response_limit(request: &Request) -> usize {
+    body_to::limit(request)
+}
+
 /// The lane, the charge at admission and the ceiling a job may retain.
 fn reservation(request: &Request) -> Result<(usize, usize, usize), String> {
     if request.stream

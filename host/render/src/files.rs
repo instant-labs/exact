@@ -1,9 +1,11 @@
 //! The dist's files as the server names them (LLP 1048.000 D10): which
 //! paths are files, their types, and the build a URL names.
 
+use exact_runner::Outcome;
 use exact_web::document::NodeTables;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 
 /// The build's files named by their content (`routes.json` `files`, LLP
 /// 1153.004 D4): from the name each had (`app.js`; a chunk's own) to the
@@ -285,6 +287,74 @@ pub(crate) fn percent_decode(path: &str, allow_slash: bool) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// A rooted path to one of the app's own files, as the web's data module
+/// fetches one with no grant (`/assets/` in host/web-js/admission.js): every
+/// segment letters, digits, `_` and `-`, the last with one extension. The
+/// part after `/assets/`, or `None`; no `.`, `..` or query can match.
+pub(crate) fn own_asset(url: &str) -> Option<&str> {
+    let path = url.strip_prefix("/assets/")?;
+    let word = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    let (dirs, last) = path
+        .rsplit_once('/')
+        .map_or((None, path), |(d, l)| (Some(d), l));
+    let (stem, extension) = last.split_once('.')?;
+    let dirs_ok = dirs.is_none_or(|d| d.split('/').all(word));
+    let extension_ok =
+        !extension.is_empty() && extension.bytes().all(|b| b.is_ascii_alphanumeric());
+    (dirs_ok && word(stem) && extension_ok).then_some(path)
+}
+
+/// The answer to a render's GET of `path` under the app's `assets`
+/// directory: the file with its type, else 404 as a static server answers,
+/// or refused when it is over `limit` bytes, the request's ceiling.
+/// `path` stays inside the directory by its segments alone, and a link in
+/// it is followed as the page's own server follows it: a build or test
+/// sandbox stages each of the app's files as a link out of the directory.
+pub(crate) fn asset_response(assets: &Path, path: &str, limit: usize) -> Outcome {
+    let missing = Outcome::Response(exact_runner::Response {
+        status: 404,
+        headers: Vec::new(),
+        body: Vec::new(),
+    });
+    let relative = Path::new(path);
+    if relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return missing;
+    }
+    let file = assets.join(relative);
+    let extension = path.rsplit_once('.').map_or("", |(_, e)| e);
+    match read_within(&file, limit) {
+        Ok(Some(body)) => Outcome::Response(exact_runner::Response {
+            status: 200,
+            headers: vec![("content-type".into(), content_type(extension).into())],
+            body,
+        }),
+        Ok(None) => crate::executor::over_limit(),
+        Err(_) => missing,
+    }
+}
+
+/// `file`'s bytes, or none when it is over `limit`: one whose size is over is
+/// not read, and one that grows is read no further than a byte past it.
+fn read_within(file: &Path, limit: usize) -> std::io::Result<Option<Vec<u8>>> {
+    let file = std::fs::File::open(file)?;
+    let size = usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX);
+    if size > limit {
+        return Ok(None);
+    }
+    let mut body = Vec::with_capacity(size);
+    file.take(limit as u64 + 1).read_to_end(&mut body)?;
+    Ok((body.len() <= limit).then_some(body))
+}
+
 /// The media type of a file with this extension, in any letter case. Bun's
 /// server names the same for each extension it knows (`WEB_CONTENT_TYPES`,
 /// host/web/serve.mjs).
@@ -494,5 +564,127 @@ mod tests {
         )
         .unwrap();
         assert_eq!(auth_callback(&dist), "/v1.2/oauth");
+    }
+}
+
+#[cfg(test)]
+mod own_asset_tests {
+    use super::{asset_response, own_asset};
+    use crate::executor::answered;
+    use exact_runner::{FailureKind, Outcome};
+
+    /// More than any file here holds.
+    const LIMIT: usize = 1 << 20;
+
+    #[test]
+    fn a_rooted_asset_path_is_the_part_after_assets() {
+        assert_eq!(own_asset("/assets/a.json"), Some("a.json"));
+        assert_eq!(own_asset("/assets/items/a.json"), Some("items/a.json"));
+        assert_eq!(
+            own_asset("/assets/content/en/how-to-choose_2.json"),
+            Some("content/en/how-to-choose_2.json")
+        );
+    }
+
+    #[test]
+    fn no_other_path_is_an_asset() {
+        for url in [
+            "/assets/../app.plan",
+            "/assets/items/../../app.plan",
+            "/assets/./a.json",
+            "/assets//a.json",
+            "/assets/a.json?v=1",
+            "/assets/a.json#top",
+            "/assets/a.b.json",
+            "/assets/.json",
+            "/assets/a.",
+            "/assets/a",
+            "/assets/",
+            "assets/a.json",
+            "/api/a.json",
+            "https://example.com/assets/a.json",
+            "/assets/a%2e%2e/b.json",
+            "/assets/a\\b.json",
+        ] {
+            assert_eq!(own_asset(url), None, "{url}");
+        }
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("exact-render-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("assets/items")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_file_is_answered_with_its_type_and_a_missing_one_is_404() {
+        let dir = scratch("answer");
+        std::fs::write(dir.join("assets/items/a.json"), br#"{"name":"Alpha"}"#).unwrap();
+        let found = answered(asset_response(&dir.join("assets"), "items/a.json", LIMIT));
+        assert_eq!(found.status, 200);
+        assert_eq!(found.body, br#"{"name":"Alpha"}"#);
+        assert_eq!(
+            found.headers,
+            vec![("content-type".to_string(), "application/json".to_string())]
+        );
+        let missing = answered(asset_response(&dir.join("assets"), "items/b.json", LIMIT));
+        assert_eq!((missing.status, missing.body.len()), (404, 0));
+        let no_dir = answered(asset_response(&dir.join("absent"), "items/a.json", LIMIT));
+        assert_eq!(no_dir.status, 404);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A file at the request's ceiling is answered; one byte past it is
+    /// refused, as the core refuses an HTTP response over it.
+    #[test]
+    fn a_file_over_the_requests_ceiling_is_refused() {
+        let dir = scratch("ceiling");
+        std::fs::write(dir.join("assets/items/a.json"), br#"{"name":"Alpha"}"#).unwrap();
+        let at = answered(asset_response(&dir.join("assets"), "items/a.json", 16));
+        assert_eq!((at.status, at.body.len()), (200, 16));
+        let over = asset_response(&dir.join("assets"), "items/a.json", 15);
+        assert!(
+            matches!(over, Outcome::Failed { kind: FailureKind::Refused, .. }),
+            "{over:?}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A sandbox that stages each input as a link (Bazel's processwrapper
+    /// sandbox) links every asset to a file outside the directory.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_staged_as_a_link_is_answered() {
+        let dir = scratch("link");
+        std::fs::write(dir.join("staged.json"), br#"{"name":"Alpha"}"#).unwrap();
+        std::os::unix::fs::symlink(dir.join("staged.json"), dir.join("assets/items/a.json"))
+            .unwrap();
+        let found = answered(asset_response(&dir.join("assets"), "items/a.json", LIMIT));
+        assert_eq!(
+            (found.status, found.body),
+            (200, br#"{"name":"Alpha"}"#.to_vec())
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_path_that_leaves_the_directory_is_404() {
+        let dir = scratch("leave");
+        std::fs::write(dir.join("secret.json"), b"{}").unwrap();
+        for path in [
+            "../secret.json",
+            "items/../../secret.json",
+            "/etc/hostname",
+            "",
+            "items",
+        ] {
+            assert_eq!(
+                answered(asset_response(&dir.join("assets"), path, LIMIT)).status,
+                404,
+                "{path}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

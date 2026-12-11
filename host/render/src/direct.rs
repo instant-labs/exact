@@ -283,6 +283,7 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
     let to = boot.as_ref().map(|boot| boot.to(&document.controls));
     hand(close_after_boot(close.clone(), to).as_bytes());
     let (settled, drew) = (page.settled, crate::ambient_tainted(&mut page.runner));
+    let failed = std::mem::take(&mut page.failed);
     retire(page, data);
     if over {
         return Err(format!("the page is {sent} bytes"));
@@ -302,6 +303,7 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
             chooses_scheme: exact_runner::uses::chooses_scheme(plan),
             persisted_state: crate::persisted_state(plan),
             drew,
+            failed,
         },
         body,
         boot,

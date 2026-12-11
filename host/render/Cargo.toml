@@ -29,6 +29,9 @@ exact-web-capabilities = { path = "../web-capabilities" }
 # vendored v4 crate gates it behind a default feature (27275f3d4), which
 # default-features = false had turned off.
 ibex2 = { path = "../../vendor/ibex/crates/ibex2", default-features = false, features = ["websocket", "portable-http"] }
+# The forward of a render's GETs to its own server (src/own_server.rs): plain
+# HTTP/1.1 on loopback, so no TLS or content coding of its own.
+ureq = { package = "exact-ureq", path = "../../vendor/ureq", default-features = false }
 # A page's base URL, for its CSP (src/csp.rs).
 url = "2.5"
 serde = { version = "1.0", features = ["derive"] }

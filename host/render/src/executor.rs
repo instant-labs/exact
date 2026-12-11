@@ -4,8 +4,9 @@
 //! loop. Dropping it aborts whatever is still in flight.
 pub use exact_executor::pump;
 use exact_executor::{Core, RenderHttpStarts, SharedHttpCache, StreamHost, WorkerBudget};
-use exact_runner::{CompletionTiming, Outcome, RequestOut, Work};
-use std::sync::{Arc, Condvar, Mutex};
+use exact_runner::{CompletionTiming, FailureKind, Outcome, Request, RequestOut, Work};
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Instant;
 /// Each test thread shares a worker budget among its servers and renders. The
 /// dev-dependency enables this for integration tests; production shares one process bound.
@@ -30,10 +31,71 @@ fn http_cache() -> SharedHttpCache {
         .unwrap_or_else(|| BUILD.get_or_init(SharedHttpCache::new).clone())
 }
 
+/// The app's own files, where a render answers its data module's fetches of
+/// rooted `/assets/` paths ([`serve_assets`]).
+static ASSETS: OnceLock<PathBuf> = OnceLock::new();
+
+/// Answer a render's fetch of a rooted `/assets/<path>` from `dir`, the
+/// app's assets as its web build writes them, as the browser's page answers
+/// it from its own server: a page made at build has the data its client
+/// would fetch, with no server and no grant. Set once, before the first
+/// render; false when already set. Without it such a fetch is refused, and
+/// its resource keeps its placeholder for the client.
+pub fn serve_assets(dir: PathBuf) -> bool {
+    ASSETS.set(dir).is_ok()
+}
+
+/// A GET with no body, stream, socket, continuation, storage or surface:
+/// what a render answers outside the core, from the app's own files or its
+/// own server.
+pub(crate) fn plain_get(request: &Request) -> bool {
+    request.method == "GET"
+        && request.body.is_empty()
+        && request.body_from.is_none()
+        && request.body_to.is_none()
+        && !request.stream
+        && !request.socket
+        && request.long_poll.is_none()
+        && request.continuation.is_none()
+        && request.storage.is_none()
+        && request.surface.is_none()
+}
+
+/// A plain GET of one of the app's own files, with no headers, at `origin`,
+/// the page's: its path under `/assets/`. A render resolves a relative fetch
+/// against the document base before it reaches the executor (the prelude by
+/// door 12 `render-base`, the source by `source.rs` `narrow_request`), so a
+/// bundled asset comes at the page's origin, as the browser sends it.
+fn own_asset(request: &Request, origin: &str) -> Option<String> {
+    let path = crate::own_server::own_path(request, origin).filter(|_| request.headers.is_empty())?;
+    crate::files::own_asset(&path).map(str::to_owned)
+}
+
+/// What a render answers for one of its own reads past the request's ceiling
+/// ([`exact_executor::response_limit`]): refused, as the core's transport
+/// refuses an HTTP response over it.
+pub(crate) fn over_limit() -> Outcome {
+    Outcome::Failed {
+        kind: FailureKind::Refused,
+        message: "HTTP response exceeds limit".into(),
+    }
+}
+
+/// The response in `outcome`, for a test of an answer that is one.
+#[cfg(test)]
+pub(crate) fn answered(outcome: Outcome) -> exact_runner::Response {
+    match outcome {
+        Outcome::Response(response) => response,
+        other => panic!("not a response: {other:?}"),
+    }
+}
+
 /// The native core with a condition variable for its wake.
 pub struct Executor {
     core: Core,
     wake: Arc<(Mutex<bool>, Condvar)>,
+    /// The origin of the page this executor's render draws (`crate::page_url`), set before its requests run.
+    page_origin: String,
 }
 
 impl Executor {
@@ -87,7 +149,14 @@ impl Executor {
             BUDGET,
         );
         core.set_shared_http_cache(cache);
-        Self { core, wake }
+        let page_origin = crate::page_url::NO_ORIGIN.to_owned();
+        Self { core, wake, page_origin }
+    }
+
+    /// The origin of the page the next render draws (`RenderWeb::page_origin`), whose plain GETs of the app's own
+    /// server go there (a pooled executor serves one render at a time); with none, [`crate::page_url::NO_ORIGIN`].
+    pub(crate) fn set_page_origin(&mut self, origin: Option<&str>) {
+        origin.unwrap_or(crate::page_url::NO_ORIGIN).clone_into(&mut self.page_origin);
     }
 
     /// Where an app's files are, for a request whose body is one of them
@@ -99,6 +168,35 @@ impl Executor {
 
     /// Admit work, or refuse it (a limit, the core retired).
     pub fn run(&self, request: RequestOut, work: Option<Work>) -> Result<(), String> {
+        // A read here stops at the request's ceiling, as the core's transport does.
+        let limit = exact_executor::response_limit(&request.request);
+        // One of the app's own files is read in the request's place on its
+        // lane, so it keeps its order among the source's other requests.
+        let asset = match (&work, ASSETS.get()) {
+            (None, Some(root)) => {
+                own_asset(&request.request, &self.page_origin).map(|path| (root.clone(), path))
+            }
+            _ => None,
+        };
+        if let Some((root, path)) = asset {
+            let read = Work::Now(Box::new(move || {
+                crate::files::asset_response(&root, &path, limit)
+            }));
+            return self.core.run_owned(request, Some(read));
+        }
+        // A plain GET of the app's own server goes to the server that started this host (`--own-server`), on the
+        // request's lane as an asset read does.
+        let forwarded = match (&work, crate::own_server::address()) {
+            (None, Some(address)) => crate::own_server::own_path(&request.request, &self.page_origin)
+                .map(|path| (address, path, request.request.headers.clone())),
+            _ => None,
+        };
+        if let Some((address, path, headers)) = forwarded {
+            let fetch = Work::Now(Box::new(move || {
+                crate::own_server::forward(address, &path, &headers, limit)
+            }));
+            return self.core.run_owned(request, Some(fetch));
+        }
         self.core.run_owned(request, work)
     }
 
@@ -167,5 +265,102 @@ impl Executor {
             guard = ready.wait_timeout(guard, until - now).unwrap().0;
         }
         *guard = false;
+    }
+}
+
+#[cfg(test)]
+mod plain_get_tests {
+    use super::{own_asset, plain_get};
+    use crate::own_server::own_path;
+    use exact_runner::Request;
+
+    #[test]
+    fn a_header_keeps_a_get_plain_for_the_own_server_but_not_for_the_files() {
+        let mut asset = Request::get("https://site.test/assets/a.json");
+        assert_eq!(own_asset(&asset, "https://site.test").as_deref(), Some("a.json"));
+        // An asset of another origin, or one no base resolved, is not the page's.
+        assert_eq!(own_asset(&asset, "https://cdn.test"), None);
+        assert_eq!(own_asset(&Request::get("/assets/a.json"), "https://site.test"), None);
+        asset.headers.push(("accept".into(), "application/json".into()));
+        assert!(plain_get(&asset));
+        assert_eq!(own_asset(&asset, "https://site.test"), None);
+        let mut api = Request::get("https://site.test/api/lists");
+        api.headers.push(("accept".into(), "application/json".into()));
+        assert_eq!(own_path(&api, "https://site.test").as_deref(), Some("/api/lists"));
+        let mut streamed = Request::get("https://site.test/api/lists");
+        streamed.stream = true;
+        assert!(!plain_get(&streamed));
+        assert_eq!(own_path(&streamed, "https://site.test"), None);
+    }
+}
+
+#[cfg(test)]
+mod assets_tests {
+    use super::{serve_assets, Executor};
+    use exact_runner::{Outcome, Request, RequestOut};
+    use std::time::{Duration, Instant};
+
+    fn outcome(executor: &Executor, request: Request, ticket: u64) -> Outcome {
+        let out = RequestOut {
+            ticket,
+            target: "item".into(),
+            request,
+            class: Default::default(),
+            forced: false,
+            completion: None,
+        };
+        executor.run(out, None).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some((_, outcome, _)) =
+                executor.drain().into_iter().find(|(t, _, _)| *t == ticket)
+            {
+                return outcome;
+            }
+            assert!(Instant::now() < until, "no outcome for ticket {ticket}");
+            executor.wait(until);
+        }
+    }
+
+    // The only test in this crate that sets the process's assets directory.
+    #[test]
+    fn a_render_answers_its_own_assets_and_nothing_else_from_them() {
+        let dir =
+            std::env::temp_dir().join(format!("exact-render-executor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("items")).unwrap();
+        std::fs::write(dir.join("items/a.json"), br#"{"name":"Alpha"}"#).unwrap();
+        assert!(serve_assets(dir.clone()));
+        assert!(!serve_assets(dir.clone()), "set once");
+        let executor = Executor::start("");
+        // The page's own origin, where a render resolves a bundled asset (`own_asset`).
+        let own = |path: &str| Request::get(&format!("{}{path}", crate::page_url::NO_ORIGIN));
+        match outcome(&executor, own("/assets/items/a.json"), 1) {
+            Outcome::Response(r) => assert_eq!(
+                (r.status, r.body.as_slice()),
+                (200, br#"{"name":"Alpha"}"#.as_slice())
+            ),
+            other => panic!("{other:?}"),
+        }
+        match outcome(&executor, own("/assets/items/b.json"), 2) {
+            Outcome::Response(r) => assert_eq!(r.status, 404),
+            other => panic!("{other:?}"),
+        }
+        // Not a plain GET of the page's asset: the core's, which a render with no grant refuses.
+        let mut headed = own("/assets/items/a.json");
+        headed.headers.push(("x-token".into(), "1".into()));
+        let requests = [
+            (3, headed),
+            (4, own("/assets/../items/a.json")),
+            (5, Request::get("/assets/items/a.json")),
+            (6, Request::get("https://cdn.test/assets/items/a.json")),
+        ];
+        for (ticket, request) in requests {
+            assert!(
+                matches!(outcome(&executor, request, ticket), Outcome::Failed { .. }),
+                "ticket {ticket} reached the files"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

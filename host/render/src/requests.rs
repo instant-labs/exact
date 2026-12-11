@@ -224,15 +224,22 @@ pub(super) fn settle_aborts<D: DataSource>(
 /// Run `runner`'s requests through `executor` until none is in flight but
 /// the ones the environment refused, or until `deadline`. Each reply is a
 /// commit, as on a host; a failed request is the source's data to shape
-/// (LLP 1016 D4). An error returned by fulfillment ends the render.
+/// (LLP 1016 D4), and its resource's name goes in `failed`
+/// ([`failed_outcome`]). An error returned by fulfillment ends the render.
 pub fn settle<D: DataSource>(
     runner: &mut Runner<D>,
     executor: &Executor,
     deadline: Instant,
+    failed: &mut Vec<String>,
 ) -> Result<Settled, RunnerError> {
-    settle_with_clock(runner, executor, deadline, Instant::now, || {
-        executor.drain().pop()
-    })
+    settle_with_clock(
+        runner,
+        executor,
+        deadline,
+        Instant::now,
+        || executor.drain().pop(),
+        failed,
+    )
 }
 
 fn settle_with_clock<D: DataSource>(
@@ -241,10 +248,11 @@ fn settle_with_clock<D: DataSource>(
     deadline: Instant,
     clock: impl Fn() -> Instant,
     next: impl FnMut() -> Option<super::pump::Completion>,
+    failed: &mut Vec<String>,
 ) -> Result<Settled, RunnerError> {
     let starts = Arc::new(RenderHttpStarts::open());
     executor.set_render_http_starts(Some(starts.clone()));
-    let result = pump_render(runner, executor, &starts, deadline, clock, next);
+    let result = pump_render(runner, executor, &starts, deadline, clock, next, failed);
     for ticket in starts.close() {
         runner.record_render_dispatch(ticket);
     }
@@ -267,6 +275,7 @@ fn pump_render<D: DataSource>(
     deadline: Instant,
     clock: impl Fn() -> Instant,
     mut next: impl FnMut() -> Option<super::pump::Completion>,
+    failed: &mut Vec<String>,
 ) -> Result<Settled, RunnerError> {
     let mut held = Held::default();
     loop {
@@ -335,7 +344,17 @@ fn pump_render<D: DataSource>(
                 } if !(creds && message.contains(exact_runner::RENDER_CREDENTIALS_REFUSAL)) => {
                     defer(runner, executor, &mut held, ticket);
                 }
-                _ => _ = runner.fulfill_measured(ticket, outcome, timing)?,
+                _ => {
+                    if failed_outcome(&outcome) {
+                        let pending = runner.pending();
+                        if let Some((name, _)) = pending.into_iter().find(|(_, t)| *t == ticket) {
+                            if !failed.contains(&name) {
+                                failed.push(name);
+                            }
+                        }
+                    }
+                    runner.fulfill_measured(ticket, outcome, timing)?;
+                }
             }
             if clock() >= deadline {
                 return Ok(Settled::Deadline);
@@ -348,6 +367,19 @@ fn pump_render<D: DataSource>(
             return Ok(Settled::Deadline);
         }
         executor.wait(deadline);
+    }
+}
+
+/// A request that did not complete, or that its server answered as failing
+/// for now (5xx, 408, 429). A refusal is the environment's, which the client
+/// asks again, and an abort the page's own.
+pub(crate) fn failed_outcome(outcome: &Outcome) -> bool {
+    match outcome {
+        Outcome::Response(response) => matches!(response.status, 408 | 429 | 500..),
+        Outcome::Failed { kind, .. } => {
+            !matches!(kind, FailureKind::Refused | FailureKind::Aborted)
+        }
+        _ => false,
     }
 }
 
