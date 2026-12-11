@@ -24,7 +24,6 @@ pub(crate) fn activation(
     viewport: &exact_runner::Viewport,
     js: bool,
 ) -> (exact_plan::ActivatePolicy, String) {
-    use exact_runner::activation::{REPLAYED, WOKEN};
     let mut activation = route_at(plan, location)
         .map_or(exact_plan::ActivatePolicy::Inferred, |route| route.activate);
     if activation == exact_plan::ActivatePolicy::Inferred {
@@ -33,10 +32,7 @@ pub(crate) fn activation(
             && state.pending.is_empty()
             && state.open.is_empty()
             && !clocked
-            && handlers
-                .values()
-                .flatten()
-                .all(|kind| REPLAYED.contains(kind) || WOKEN.contains(kind));
+            && exact_runner::activation::waits_with(handlers.values().flatten().copied());
         if waits && inference.tools {
             return (exact_plan::ActivatePolicy::Idle, String::new());
         }
@@ -57,24 +53,13 @@ pub(crate) fn activation(
         }
         return (activation, String::new());
     }
-    // A partial document needs to finish without waiting for an action. Gesture,
-    // media and other continuous handlers likewise need the host's ordinary
-    // boot (undeclared: idle on the wasm host, eager on the JavaScript one);
-    // interaction activation only replays discrete form and press semantics.
+    // A partial document needs to finish without waiting for an action, and a
+    // handler the capture script can neither replay nor wake for (a pan, a
+    // wheel) needs the host's ordinary boot (undeclared: idle on the wasm
+    // host, eager on the JavaScript one).
     if activation == exact_plan::ActivatePolicy::Interaction
         && (!state.pending.is_empty()
-            || handlers.values().flatten().any(|kind| {
-                !matches!(
-                    kind,
-                    exact_plan::EventKind::Press
-                        | exact_plan::EventKind::Change
-                        | exact_plan::EventKind::Focus
-                        | exact_plan::EventKind::Blur
-                        | exact_plan::EventKind::Key
-                        | exact_plan::EventKind::Submit
-                        | exact_plan::EventKind::Navigate
-                )
-            }))
+            || !exact_runner::activation::waits_with(handlers.values().flatten().copied()))
     {
         activation = exact_plan::ActivatePolicy::Inferred;
     }
@@ -141,4 +126,76 @@ pub(crate) fn inference(plan: &Plan, js: bool) -> std::sync::Arc<Inference> {
     }
     known.push((plan.clone(), js, std::sync::Arc::clone(&found)));
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exact_plan::{ActivatePolicy, EventKind, PaintPolicy, RenderPolicy};
+
+    const AT: &str = "/domain-age-checker";
+
+    /// The activation of a page at a route declared `activate=interaction`
+    /// whose render left these handlers and pending answers.
+    fn declared_interaction(handlers: &[EventKind], pending: &[&str]) -> ActivatePolicy {
+        let mut builder = exact_plan::builder::PlanBuilder::new(0, 0);
+        let route = builder.route("age", AT, None, false, false);
+        builder.set_route_policy(
+            route,
+            RenderPolicy::Request,
+            ActivatePolicy::Interaction,
+            PaintPolicy::Settled,
+        );
+        let plan = builder.finish().unwrap();
+        let state = exact_runner::Checkpoint {
+            location: AT.to_owned(),
+            pending: pending.iter().map(|name| (*name).to_owned()).collect(),
+            ..Default::default()
+        };
+        let mut on = exact_kernel::SortedMap::new();
+        on.insert(1, handlers.to_vec());
+        activation(
+            &plan,
+            AT,
+            &state,
+            &on,
+            false,
+            &exact_runner::Viewport::default(),
+            false,
+        )
+        .0
+    }
+
+    /// The site chrome's handlers, a mouse's hover and a pointer's down
+    /// among them, are all ones the capture script replays, so a declared
+    /// `interaction` page that carries them waits.
+    #[test]
+    fn a_declared_interaction_page_with_hover_handlers_waits() {
+        let chrome = [
+            EventKind::Press,
+            EventKind::Hover,
+            EventKind::Focusin,
+            EventKind::Focusout,
+            EventKind::Key,
+            EventKind::Pointerdown,
+        ];
+        assert_eq!(
+            declared_interaction(&chrome, &[]),
+            ActivatePolicy::Interaction
+        );
+    }
+
+    /// A handler the capture script can't replay, or an answer still
+    /// pending, needs the host's ordinary boot.
+    #[test]
+    fn a_declared_interaction_page_with_a_wheel_or_a_pending_answer_starts() {
+        assert_eq!(
+            declared_interaction(&[EventKind::Press, EventKind::Wheel], &[]),
+            ActivatePolicy::Inferred
+        );
+        assert_eq!(
+            declared_interaction(&[EventKind::Press], &["saved"]),
+            ActivatePolicy::Inferred
+        );
+    }
 }

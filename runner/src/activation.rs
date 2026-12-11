@@ -7,17 +7,44 @@ use crate::viewport_reads::{Media, Reads};
 use exact_kernel::{NodeType, PropId, StyleId};
 use exact_plan::{BindingKind, EventKind, Opcode, Plan, Stdlib};
 
-/// The handlers the capture script replays once the runtime has adopted
-/// the page (`host/web-js/capture.js`): a press, a change, typing, and a
-/// link, which navigates natively. A page with any other handler runs its
-/// runtime at once. That includes `focus`: the script replays the focus's
-/// last arrival, but a field the reader focuses and leaves untouched wakes
-/// no runtime, so its handler would wait for the reader's next act.
-pub const REPLAYED: [EventKind; 4] = [
+/// The handlers the capture script replays once the runtime has adopted the
+/// page (`host/web-js/capture.js`, `mount.js`'s `mount`): a press, a change,
+/// typing, a link, which navigates natively, a mouse's hover, replayed as an
+/// entry while the pointer is still on its node, the focus's last arrival,
+/// replayed as its `focus` and `focusin` while the focus is still there (a
+/// focus move a handler hears wakes the runtime; a move the focus has left
+/// again is not replayed, nor is its `blur` or `focusout`, so a handler hears
+/// both halves of a move or neither), and the rest as a copy of the event
+/// each heard, where it happened and in order: a key (a field's Enter is its
+/// `submit`), a pointer's down, moves and up, and a popover's `toggle` (one
+/// its invoker opened, or light dismiss closed, before boot), whose copy
+/// carries its old and new state. A replayed key's default (a scroll, a Tab's
+/// focus move) has happened by then, so its handler's `preventDefault()` is
+/// too late. A page with any other handler runs its runtime at once: a wheel,
+/// a context menu, a double click, a clipboard event or an edit about to
+/// apply is there to stop or replace what the browser has done by then, and a
+/// pan or a swipe is the input piece's to recognize, which comes after first
+/// paint and never sees a replayed down. An input method's composition events
+/// bracket the typing between them, which the capture script would replay
+/// without them.
+pub const REPLAYED: [EventKind; 17] = [
     EventKind::Press,
     EventKind::Change,
     EventKind::Input,
     EventKind::Navigate,
+    EventKind::Hover,
+    EventKind::Key,
+    EventKind::Keycapture,
+    EventKind::Keyup,
+    EventKind::Submit,
+    EventKind::Focus,
+    EventKind::Blur,
+    EventKind::Focusin,
+    EventKind::Focusout,
+    EventKind::Pointerdown,
+    EventKind::Pointermove,
+    EventKind::Pointerup,
+    EventKind::Toggle,
 ];
 
 /// The handlers whose first report waits for the reader's view: an
@@ -26,6 +53,15 @@ pub const REPLAYED: [EventKind; 4] = [
 /// wakes the runtime then, and the runtime reports it as it is (LLP
 /// 1048.001 D4's `visible`).
 pub const WOKEN: [EventKind; 1] = [EventKind::Intersect];
+
+/// Whether a page can wait for the reader with these handlers: the capture
+/// script replays each ([`REPLAYED`]) or wakes the runtime for it
+/// ([`WOKEN`]).
+pub fn waits_with(kinds: impl IntoIterator<Item = EventKind>) -> bool {
+    kinds
+        .into_iter()
+        .all(|kind| REPLAYED.contains(&kind) || WOKEN.contains(&kind))
+}
 
 /// The reserved sources a plan may read and its pages still wait: the
 /// viewport, whose comparisons every page carries for the capture script
@@ -108,4 +144,51 @@ fn drawn(plan: &Plan) -> bool {
                 || b.kind == BindingKind::Style && b.id == StyleId::SymbolEffect as u16
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_waits_when_every_handler_is_replayed_or_woken() {
+        // The trends hub's: tabs and a treemap by key, tooltips on focus and
+        // blur, a globe dragged by pointer, its finder's submit, and a count
+        // popover kept in step with light dismiss by its toggle.
+        assert!(waits_with([
+            EventKind::Toggle,
+            EventKind::Press,
+            EventKind::Hover,
+            EventKind::Key,
+            EventKind::Focus,
+            EventKind::Blur,
+            EventKind::Focusout,
+            EventKind::Pointerdown,
+            EventKind::Pointermove,
+            EventKind::Pointerup,
+            EventKind::Input,
+            EventKind::Change,
+            EventKind::Submit,
+            EventKind::Intersect,
+        ]));
+        assert!(waits_with([]));
+    }
+
+    #[test]
+    fn a_handler_the_capture_script_cannot_replay_keeps_the_page_from_waiting() {
+        for kind in [
+            EventKind::Pan,
+            EventKind::Swipeleft,
+            EventKind::Wheel,
+            EventKind::Contextmenu,
+            EventKind::Dblclick,
+            EventKind::Paste,
+            EventKind::Beforeinput,
+        ] {
+            assert!(
+                !waits_with([EventKind::Press, EventKind::Pointerdown, kind]),
+                "{kind:?}"
+            );
+        }
+    }
 }

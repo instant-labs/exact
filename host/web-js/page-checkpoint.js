@@ -191,19 +191,23 @@ const EARLY_FOCUS = true;
 /** The copy of the early act `t` on `to`, as `early` dispatches any, for an act the page module heard: its
  * `replayed()` (capture.js) is true while this one is dispatched. The capture script's listener, added as that script
  * starts and so ahead of any the module adds, as it loads or in `connect`, puts the copy's event in place of `true` as
- * the dispatch begins, for `replayed(event)`. */
-function replay(t, to) {
+ * the dispatch begins, for `replayed(event)`: a hover's is the `pointerenter` it is replayed as. */
+function replay(t, to, taken) {
   globalThis.exact.nativeReplay = true;
   try {
-    copy(t, to);
+    copy(t, to, taken);
   } finally { globalThis.exact.nativeReplay = false; }
 }
-/** The copy of the early act `t` on `to`: a press as a click, a focus event as a `FocusEvent` with the element the
- * focus came from, `focusin` bubbling (UI Events, "Focus Event Types"), an edit as its event. */
-function copy(t, to) {
+/** The copy of the early act `t` on `to`: a press as a click, a hover as the entry its handler missed if the pointer is
+ * still on its node, a focus event as a `FocusEvent` with the element the focus came from, `focusin` bubbling (UI
+ * Events, "Focus Event Types"), an edit as its event, and any other event kept whole as a copy of itself. A key whose
+ * copy a handler took (prevented its default) joins `taken`. */
+function copy(t, to, taken) {
   if (t.type === 'click') replayClick(t, to);
-  else if (EARLY_FOCUS && (t.type === 'focus' || t.type === 'focusin')) to.dispatchEvent(new FocusEvent(t.type, { bubbles: t.type === 'focusin', composed: true, relatedTarget: t.related }));
-  else to.dispatchEvent(new Event(t.type, { bubbles: true }));
+  else if (t.type === 'hover') {
+    if (to.matches(':hover')) to.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' }));
+  } else if (EARLY_FOCUS && (t.type === 'focus' || t.type === 'focusin')) to.dispatchEvent(new FocusEvent(t.type, { bubbles: t.type === 'focusin', composed: true, relatedTarget: t.related }));
+  else if (!to.dispatchEvent(t.e ? new t.e.constructor(t.type, t.e) : new Event(t.type, { bubbles: true })) && t.e) taken?.add(t.e);
 }
 /** Whether the live connected page module already heard early act `t` (false if `connect` threw and cleared `nativeTopics`). */
 const heardByModule = t => !!(t.native && (t.native === true || t.native === globalThis.exact?.nativeTopics));
@@ -276,7 +280,7 @@ function readControlSites(root) {
 /** What the reader did before the runtime ran (the capture script) and what each edited control showed then, taken
  * before the boot's commit writes the state's values over them; the returned replay runs once the boot stands, with
  * the boot's autofocus `offer`. `rows` is the mount's waiting rows (mount.js `Waiting`). */
-function early(rows, root) {
+export function early(rows, root) {
   ServedControls = null;
   ServedControlsRoot = root;
   const taps = globalThis.exact?.taps?.(EARLY_FOCUS) ?? [];
@@ -305,7 +309,8 @@ function early(rows, root) {
   }
   const edits = new Map();
   for (const t of taps) {
-    if (t.type === 'click' || t.type === 'focus') continue;
+    // Only an edit shows what the reader left in its control; a key, a hover or a pointer's act kept whole shows none.
+    if (t.type !== 'input' && t.type !== 'change') continue;
     const e = t.target;
     edits.set(t, {
       type: e.type,
@@ -355,12 +360,21 @@ function early(rows, root) {
         return true;
       } : null);
     }
+    // A hover is replayed only if the pointer is still on its node: its handler hears the entry it missed. Every other
+    // event kept whole is dispatched again as a copy of itself, where it happened: a key after the typing before it (a
+    // field's Enter, its submit, reads the text), a pointer's down, moves and up, the moves coalesced as pointer.js
+    // coalesces its own, and a popover's toggle with its old and new state. A default the browser took meanwhile stays
+    // taken.
+    const taken = new WeakSet();
     for (const t of taps) {
       if (EARLY_FOCUS && t.type === 'focus') {
         const to = targetFor(t);
         if (!moved && to === resting && to !== document.body && focusable(to)) arrive(t, to);
         continue;
       }
+      // An Enter or Space on a pressable inside a key handler is kept twice, as the key and as its press. Once the
+      // key's copy was taken (the input piece pressed it, or a handler prevented it), skip its derived click.
+      if (t.type === 'click' && t.event && taken.has(t.event)) continue;
       const to = targetFor(t), edit = edits.get(t);
       const why = !to ? 'its control could not be matched' : !to.isConnected ? 'its element is gone' : edit && edit.type !== to.type ? 'its control type changed' : '';
       if (why) {
@@ -373,16 +387,14 @@ function early(rows, root) {
         // Setting a value moves the caret to its end.
         if (document.activeElement === to && (!t.k || to.value === s[0])) select(s, to);
       }
-      // The page module heard an act kept after it connected (`native`) whose event has the copy's type. A key kept
-      // as a press was no click to it, so that copy is the first it hears.
-      if (PAGE_MODULE && heardByModule(t) && (t.event ?? t).type === t.type) replay(t, to);
-      else if (t.type === 'click') {
-        const target = PAGE_MODULE ? (Portals ? Portals.replaysAt(to) : to) : null;
-        replayClick(t, to);
-        if (PAGE_MODULE) keepModuleCopy('click', target, t);
-      } else {
-        to.dispatchEvent(new Event(t.type, { bubbles: true }));
-        if (PAGE_MODULE) keepModuleCopy(t.type, to, t);
+      // The page module heard an act kept after it connected (`native`) whose event has the copy's type: a key, a
+      // hover, a pointer's or a toggle as much as a press. A key kept as a press was no click to it, so that copy is the
+      // first it hears.
+      if (PAGE_MODULE && heardByModule(t) && (t.event ?? t).type === t.type) replay(t, to, taken);
+      else {
+        const target = PAGE_MODULE && t.type === 'click' ? (Portals ? Portals.replaysAt(to) : to) : to;
+        copy(t, to, taken);
+        if (PAGE_MODULE && (t.type === 'click' || t.type === 'input' || t.type === 'change')) keepModuleCopy(t.type, target, t);
       }
     }
     if (PAGE_MODULE) {
