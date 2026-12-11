@@ -1271,7 +1271,11 @@ function shows(e, prop, t) {
   }
   const now = ownStyle(e, prop);
   if (t == null) return !now;
-  return same(now) === (normal(prop, t) || 'unset') || same(now) === same(t);
+  return (
+    same(now) === (normal(prop, t) || 'unset') ||
+    same(now) === same(t) ||
+    (now === 'unset' && (/^inherit$/i.test(t) || (prop === 'color' && /^currentcolor$/i.test(t))))
+  );
 }
 export const GPU_PLACEMENT = true; // The build clears this for apps without a GPU module.
 export function css(e, prop, unit, v, rendered) {
