@@ -4,7 +4,10 @@ use super::*;
 /// parameterized one's as its `pages=` source lists them now, a route
 /// without one left out — absolute against the configured origin. Without
 /// an origin there is none.
-pub(super) fn sitemap<D: DataSource + 'static>(shared: &Shared, data: fn() -> D) -> Response {
+pub(super) fn sitemap<D: DataSource + 'static, F: Fn() -> D + Sync>(
+    shared: &Shared,
+    data: &F,
+) -> Response {
     let Some(origin) = shared.serve.origin.as_deref() else {
         return Response::text(404, "no origin, no sitemap\n");
     };

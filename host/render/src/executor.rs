@@ -35,6 +35,26 @@ fn http_cache() -> SharedHttpCache {
 /// rooted `/assets/` paths ([`serve_assets`]).
 static ASSETS: OnceLock<PathBuf> = OnceLock::new();
 
+thread_local! {
+    /// The assets of the bake this thread renders ([`crate::with_bake`]), which
+    /// stand before the process's ([`ASSETS`]): a server of many bakes
+    /// answers each render from its own bake's files.
+    static CURRENT_ASSETS: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Make `dir` the assets of the bake this thread renders; what they were.
+pub(crate) fn swap_assets(dir: Option<PathBuf>) -> Option<PathBuf> {
+    CURRENT_ASSETS.with(|current| current.replace(dir))
+}
+
+/// Where this thread's render reads the app's own files: its bake's assets,
+/// else the process's.
+pub(crate) fn assets() -> Option<PathBuf> {
+    CURRENT_ASSETS
+        .with(|current| current.borrow().clone())
+        .or_else(|| ASSETS.get().cloned())
+}
+
 /// Answer a render's fetch of a rooted `/assets/<path>` from `dir`, the
 /// app's assets as its web build writes them, as the browser's page answers
 /// it from its own server: a page made at build has the data its client
@@ -176,11 +196,10 @@ impl Executor {
         let limit = exact_executor::response_limit(&request.request);
         // One of the app's own files is read in the request's place on its
         // lane, so it keeps its order among the source's other requests.
-        let asset = match (&work, ASSETS.get()) {
-            (None, Some(root)) => {
-                own_asset(&request.request, &self.page_origin).map(|path| (root.clone(), path))
-            }
-            _ => None,
+        let asset = match &work {
+            None => own_asset(&request.request, &self.page_origin)
+                .and_then(|path| assets().map(|root| (root, path))),
+            Some(_) => None,
         };
         if let Some((root, path)) = asset {
             let read = Work::Now(Box::new(move || {
