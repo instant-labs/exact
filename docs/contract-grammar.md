@@ -327,10 +327,13 @@ inside a paragraph is `lower-state-target`. An `:active`
 row beside the same paint's `-exact-press-` row is `lower-state-press-paint`.
 The node's block wins over its class's, row by row.
 
-A width media block (`@media`, LLP 1048.003 D3) overrides static style rows at
-breakpoints of the viewport's width (the window's, as `exactViewport().width`), inside a `style` declaration or under a view
-element before its children (never nested, and never inside a `:state` part):
+A media block (`@media`, LLP 1048.003 D3) overrides static style rows at
+viewport width breakpoints (`min-width`, `max-width`, or MQ4 ranges like `width >= 900px`),
+input capability queries (`hover: hover|none`, `pointer: fine|coarse|none`, `not (pointer: fine|coarse)`, `any-hover`, `any-pointer`),
+or reduced motion (`prefers-reduced-motion: reduce|no-preference`), optionally combined with `and`,
+inside a `style` declaration or under a view element before its children (never nested in another `@media`, and never inside a `:state` part; a `@media` block may itself contain `:hover`, `:focus-visible`, or `:active` sub-blocks):
 `@media (min-width: 900px)`, `@media (max-width: 899px)`, `@media (min-width: 600px) and (max-width: 1199px)`,
+`@media (hover: hover)`, `@media (pointer: coarse)`, `@media (prefers-reduced-motion: reduce)`,
 or Media Queries Level 4 ranges (`@media (width >= 900px)`, `@media (600px <= width < 1200px)`).
 Widths are non-negative `px` (or unitless `0`). Only literal style rows (theme
 tokens and `unset` included) are admitted. A length row may read a node's custom
@@ -543,7 +546,7 @@ provider      = FIELD [ "=" expr ] NL ;
 resource      = "resource" IDENT "=" source-call
                 [ "for" IDENT "in" expr [ "key" "=" expr ] ]
                 [ "with" expr { "," expr } ] [ "when" expr ] "as" "shape" type
-                [ "else" source-call ] [ "transient" | "keep" ] NL ;
+                [ "else" source-call ] [ "role" "=" ( "primary" | "secondary" ) ] [ "transient" | "keep" ] NL ;
 mutation      = "mutation" IDENT "as" "shape" type [ "queue" | "parallel" ]
                 [ "refreshes" IDENT { "," IDENT } ]
                 [ "then" IDENT ] NL ;
