@@ -83,13 +83,20 @@ pub(crate) fn routes_args(plan: &exact_plan::Plan) -> String {
                 r.tab as u8,
                 r.notfound as u8
             );
-            if r.external == exact_plan::ExternalPolicy::None {
-                match r.external_fallback {
-                    Some(fb) => format!("{base},1,{}]", fb.0),
-                    None => format!("{base},1]"),
-                }
-            } else {
-                format!("{base}]")
+            // EXACT: a route that lists its links (`links=`) carries the values last, after its external policy.
+            let mut links = String::new();
+            if r.links.len > 0 {
+                let values = exact_plan::Value::from_bytes(plan.bytes(r.links)).unwrap();
+                links.push(',');
+                exact_runner::instance::value_json(&values, &mut links);
+            }
+            let none = r.external == exact_plan::ExternalPolicy::None;
+            match (none, r.external_fallback) {
+                (true, Some(fb)) => format!("{base},1,{}{links}]", fb.0),
+                (true, None) if !links.is_empty() => format!("{base},1,-1{links}]"),
+                (true, None) => format!("{base},1]"),
+                (false, _) if !links.is_empty() => format!("{base},0,-1{links}]"),
+                (false, _) => format!("{base}]"),
             }
         })
         .collect();

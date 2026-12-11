@@ -690,11 +690,20 @@ impl PlanBuilder {
             pages_args: Bytes { offset: 0, len: 0 },
             external: ExternalPolicy::Link,
             external_fallback: None,
+            links: Bytes { offset: 0, len: 0 },
         });
         let id = RoutesId(self.plan.routes.len() as u32 - 1);
         self.plan.routes[id.0 as usize].pages = self.str("");
         self.plan.routes[id.0 as usize].pages_args = self.no_data();
+        self.plan.routes[id.0 as usize].links = self.no_data();
         id
+    }
+
+    /// EXACT: the values of a route's parameter that a link reaches in place,
+    /// as `links=` lists them.
+    pub fn set_route_links(&mut self, id: RoutesId, values: &[String]) {
+        let values = self.data(&Value::list(values.iter().map(|v| Value::str(v)).collect()));
+        self.plan.routes[id.0 as usize].links = values;
     }
 
     /// The source that lists a parameterized route's pages, with its

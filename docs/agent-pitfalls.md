@@ -2503,6 +2503,14 @@ price: answers arrive `Later`, outside the action's transaction (LLP 1027.002 D1
   fails the build, naming both routes: with `special "/product/special"` before `product
   "/product/:id"`, the page at a listed `special` is `special`'s.
 
+- **A link to another app's page under a route's pattern opens in place, as the route's
+  page.** A route `"/product/:id"` matches every value, so the web router follows a plain
+  link to `/product/statistics` in place even when another app serves that address. List
+  the values a link reaches in place with `links=["shoe", "hat"]`, or `links=ids()` where
+  `fn ids(): string[]` has a written list of strings as its body. A link to any other value
+  under the pattern is then the browser's to load, fragment and all, and the server says
+  what is there. A launch, Back, Forward and `go` still take every value the pattern does.
+
 - **A link to the same route with a new query pushes a second entry.** A filter written as
   `link href=(path("shop") + "?cat=" + c)` on the shop page reached `follow`, whose
   `go(nav, url)` pushed `/?cat=dry` as a second `shop` entry, so a derive reading

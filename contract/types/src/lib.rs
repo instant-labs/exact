@@ -1517,6 +1517,10 @@ fn check_root(
                 &types.shapes,
             ));
         }
+        // EXACT: and its `links=` values.
+        for field in row.fields.iter().filter(|f| f.name == "links") {
+            sink.keep_unit(routes::links_values(row, field, &file.fns).map(|_| ()));
+        }
     }
     // @ref LLP 1038 D5 — the app's own launch location, read from the root's states.
     if let Some(r) = &file.routes {
