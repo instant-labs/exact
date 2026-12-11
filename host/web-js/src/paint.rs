@@ -436,22 +436,22 @@ pub fn media_facts(plan: &Plan, node_idx: usize, node: &NodeFacts<'_>) -> Option
     } else {
         &[(exact_plan::MEDIA_POINTER_FINE, 0)]
     };
-    let any_hover_opts: &[(bool, u16)] =
-        if used_features & exact_plan::MEDIA_FEAT_ANY_HOVER_MASK != 0 {
-            &[
-                (
-                    true,
-                    (exact_plan::MEDIA_HOVER_HOVER as u16)
-                        << exact_plan::MEDIA_FEAT_ANY_HOVER_SHIFT,
-                ),
-                (
-                    false,
-                    (exact_plan::MEDIA_HOVER_NONE as u16) << exact_plan::MEDIA_FEAT_ANY_HOVER_SHIFT,
-                ),
-            ]
-        } else {
-            &[(true, 0)]
-        };
+    let any_hover_opts: &[(bool, u16)] = if used_features & exact_plan::MEDIA_FEAT_ANY_HOVER_MASK
+        != 0
+    {
+        &[
+            (
+                true,
+                (exact_plan::MEDIA_HOVER_HOVER as u16) << exact_plan::MEDIA_FEAT_ANY_HOVER_SHIFT,
+            ),
+            (
+                false,
+                (exact_plan::MEDIA_HOVER_NONE as u16) << exact_plan::MEDIA_FEAT_ANY_HOVER_SHIFT,
+            ),
+        ]
+    } else {
+        &[(true, 0)]
+    };
     let has_any_pointer = used_features
         & (exact_plan::MEDIA_FEAT_ANY_POINTER_FINE
             | exact_plan::MEDIA_FEAT_ANY_POINTER_COARSE
@@ -564,7 +564,8 @@ pub fn media_facts(plan: &Plan, node_idx: usize, node: &NodeFacts<'_>) -> Option
                             if differs {
                                 any_non_base = true;
                             }
-                            if differs || (has_any_pointer && any_pointer_fine && any_pointer_coarse)
+                            if differs
+                                || (has_any_pointer && any_pointer_fine && any_pointer_coarse)
                             {
                                 group_entries.push((feat_bits, lo, hi, bits, z));
                             }

@@ -808,7 +808,9 @@ mod tests {
         fn named(&mut self, name: &str) -> Result<Named, FoldError> {
             Ok(match name {
                 "space.rem" => Named::Length(Length::Rem(1.0)),
-                "hero.vw" => Named::Length(Length::Calc(CalcLength::viewport(ViewportUnit::Vw, 4.0))),
+                "hero.vw" => {
+                    Named::Length(Length::Calc(CalcLength::viewport(ViewportUnit::Vw, 4.0)))
+                }
                 "bad.em" => Named::Length(Length::Em(1.5)),
                 _ => Named::Unknown,
             })
@@ -830,7 +832,10 @@ mod tests {
         for (src, expected) in [
             ("0vw", "0px"),
             ("calc(100vw - 32px)", "calc(100vw - 32px)"),
-            ("clamp(16px, 2vw + 1rem, 48px)", "clamp(16px, 1rem + 2vw, 48px)"),
+            (
+                "clamp(16px, 2vw + 1rem, 48px)",
+                "clamp(16px, 1rem + 2vw, 48px)",
+            ),
             ("calc(space.rem + 4px)", "calc(1rem + 4px)"),
             ("clamp(16px, hero.vw, 64px)", "clamp(16px, 4vw, 64px)"),
             ("min(100svw, 1200px)", "min(100svw, 1200px)"),

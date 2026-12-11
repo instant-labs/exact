@@ -85,3 +85,13 @@ export function postTask(fn) {
 export function inputPending(continuous = false) {
   return !!globalThis.navigator?.scheduling?.isInputPending?.({ includeContinuous: !!continuous });
 }
+
+export const runAhead = (work, waits, agentMode, say) =>
+  typeof document !== 'object' || agentMode()
+    ? null
+    : Promise.all(waits).then(() => new Promise(next => {
+        for (const f of work) {
+          try { f(); } catch (e) { say(`ahead of the first render: ${e?.message ?? e}`); }
+        }
+        postTask(next);
+      }));

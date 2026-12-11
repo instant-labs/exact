@@ -340,10 +340,7 @@ component App
                 }
                 _ => "no file".to_owned(),
             };
-            Ok(Answer::Now(Value::str(&format!(
-                "{} reads {file}",
-                self.0
-            ))))
+            Ok(Answer::Now(Value::str(&format!("{} reads {file}", self.0))))
         }
     }
 
@@ -412,7 +409,11 @@ component App
     fn get(addr: SocketAddr, target: &str, bake: Option<&str>) -> String {
         let mut stream = TcpStream::connect(addr).unwrap();
         let bake = bake.map_or(String::new(), |key| format!("Exact-Bake: {key}\r\n"));
-        write!(stream, "GET {target} HTTP/1.1\r\n{bake}Connection: close\r\n\r\n").unwrap();
+        write!(
+            stream,
+            "GET {target} HTTP/1.1\r\n{bake}Connection: close\r\n\r\n"
+        )
+        .unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).unwrap();
         answer
@@ -420,10 +421,7 @@ component App
 
     #[test]
     fn each_bake_answers_with_its_own_data_and_its_own_files() {
-        let (a, b) = (
-            dist("own", "a", "alpha"),
-            dist("own", "b", "beta"),
-        );
+        let (a, b) = (dist("own", "a", "alpha"), dist("own", "b", "beta"));
         let bakes = HashMap::from([
             ("a".to_owned(), BakeSource::Eager(loaded(a.clone(), "a"))),
             ("b".to_owned(), BakeSource::Eager(loaded(b.clone(), "b"))),
@@ -435,11 +433,17 @@ component App
             let page = get(addr, "/", Some("a"));
             assert!(page.starts_with("HTTP/1.1 200 "), "{page}");
             assert!(page.contains("a reads alpha"), "{page}");
-            assert!(!page.contains("b reads") && !page.contains("beta"), "{page}");
+            assert!(
+                !page.contains("b reads") && !page.contains("beta"),
+                "{page}"
+            );
             let page = get(addr, "/", Some("b"));
             assert!(page.starts_with("HTTP/1.1 200 "), "{page}");
             assert!(page.contains("b reads beta"), "{page}");
-            assert!(!page.contains("a reads") && !page.contains("alpha"), "{page}");
+            assert!(
+                !page.contains("a reads") && !page.contains("alpha"),
+                "{page}"
+            );
         }
         stop();
         for dir in [a, b] {
@@ -462,8 +466,14 @@ component App
         for (target, bake, status, body) in cases {
             let answer = get(addr, target, bake);
             assert!(answer.starts_with(status), "{target} {bake:?}: {answer}");
-            assert!(answer.ends_with(&format!("\r\n\r\n{body}")), "{target} {bake:?}: {answer}");
-            assert!(answer.contains("Cache-Control: no-store\r\n"), "{target} {bake:?}: {answer}");
+            assert!(
+                answer.ends_with(&format!("\r\n\r\n{body}")),
+                "{target} {bake:?}: {answer}"
+            );
+            assert!(
+                answer.contains("Cache-Control: no-store\r\n"),
+                "{target} {bake:?}: {answer}"
+            );
         }
         stop();
         std::fs::remove_dir_all(a).unwrap();
@@ -492,7 +502,11 @@ component App
             ),
         ]);
         let (addr, stop) = serving(bakes);
-        assert_eq!(LOADS.load(Ordering::SeqCst), 0, "nothing loads before its request");
+        assert_eq!(
+            LOADS.load(Ordering::SeqCst),
+            0,
+            "nothing loads before its request"
+        );
         for _ in 0..2 {
             let page = get(addr, "/", Some("late"));
             assert!(page.starts_with("HTTP/1.1 200 "), "{page}");

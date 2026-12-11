@@ -41,7 +41,9 @@ fn validate_base(base: &str) -> Result<(), &'static str> {
         || base.contains("/./")
         || base.contains("/../")
         || base.contains(['\\', '?', '#', '"'])
-        || base.chars().any(|c| c.is_control() || c.is_ascii_whitespace())
+        || base
+            .chars()
+            .any(|c| c.is_control() || c.is_ascii_whitespace())
     {
         return Err("must not contain `//`, `/./`, `/../`, query, fragment, quotes, or whitespace");
     }
@@ -732,7 +734,13 @@ mod own_asset_tests {
         assert_eq!((at.status, at.body.len()), (200, 16));
         let over = asset_response(&dir.join("assets"), "items/a.json", 15);
         assert!(
-            matches!(over, Outcome::Failed { kind: FailureKind::Refused, .. }),
+            matches!(
+                over,
+                Outcome::Failed {
+                    kind: FailureKind::Refused,
+                    ..
+                }
+            ),
             "{over:?}"
         );
         std::fs::remove_dir_all(dir).unwrap();

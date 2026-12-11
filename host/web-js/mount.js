@@ -2,7 +2,7 @@
 // runs out, the boot, and the page's checkpoint.
 import { rt as Link } from './rt-link.js';
 import { inOrder, rowKey } from './rows.js';
-import { servedKeyText } from './served-keys.js';
+import { servedRowKey, eachOpen, scanArmEnd as scanArm, scanListEnd as scanList, COMMAND_ID_FIRST, COMMAND_ID_SECOND } from './served-keys.js';
 import { reloadOnGone } from './generation-reload.js';
 import { viewChildren, listRow, listOwner, unwrapListItem, sheetLeaves, refreshPreparedLinkHrefs, liveById } from './navigation.js';
 import { head, syncHead } from './document.js';
@@ -54,7 +54,7 @@ import { at, mark, passed, isBoundary, Mismatch, adoptUnmarked } from './tree.js
 import { Leave, exiting } from './pieces.js';
 import { Resources } from './resources.js';
 import { conforms } from './shape.js';
-import { scheduleSlice, postTask, yieldToMain, inputPending } from './yield.js';
+import { scheduleSlice, runAhead, yieldToMain, inputPending } from './yield.js';
 import { overlaps, mergeMask } from './read-mask.js';
 import { runSlice } from './commit-phase.js';
 export { overlaps };
@@ -252,32 +252,7 @@ function preparedView(view, own, parent) {
 // argument then means the arm or row holds no `sharedElement` node. Without it
 // (direct runtime tests), omitted `sh` stays conservative (`1`, any name).
 export function sharedRegions() { Link.sharedRegions = true; }
-/** Scan a served marked arm from `<!--a0-->`/`<!--a1-->` to its matching `<!--/a-->` among direct siblings. */
-function scanArmEnd(a) {
-  let depth = 1;
-  const els = [];
-  for (let n = a.nextSibling; n; n = n.nextSibling) {
-    if (n.nodeType === 8) {
-      const d = n.data;
-      if (d === 'a0' || d === 'a1') depth++;
-      else if (d === '/a' && --depth === 0) return [n, els];
-    } else if (n.nodeType === 1 && !passed(n)) els.push(n);
-  }
-  throw new Mismatch('adoption: expected <!--/a-->, found nothing');
-}
-/** Scan a served marked list from `<!--e ...-->` to its matching `<!--/e-->` among direct siblings. */
-function scanListEnd(a) {
-  let depth = 1;
-  const els = [];
-  for (let n = a.nextSibling; n; n = n.nextSibling) {
-    if (n.nodeType === 8) {
-      const d = n.data;
-      if (d === 'e' || d.startsWith('e ') || d.startsWith('e!')) depth++;
-      else if (d === '/e' && --depth === 0) return [n, els];
-    } else if (n.nodeType === 1 && !passed(n)) els.push(n);
-  }
-  throw new Mismatch('adoption: expected <!--/e-->, found nothing');
-}
+const scanArmEnd = a => scanArm(a, passed, Mismatch), scanListEnd = a => scanList(a, passed, Mismatch);
 /** Region-local recovery (#3068): rebuild only `[a, endMark]` with control-site and focus transfer,
  * preserving untouched siblings and drafts outside the mismatched region. */
 function recoverArm(p, a, view, own, message) {
@@ -841,21 +816,6 @@ function buildRow(p, r, row, own, prepared, inputs, detached = prepared) {
     row(p, r.item, r.index, r.k);
   }, own, prepared, detached);
 }
-function servedRowKey(k) {
-  const [, repeat, kind, value] = /^(?:d(\d+):)?(string|number|boolean):([\s\S]*)$/.exec(k);
-  if (kind === 'string' && !value.isWellFormed()) return null;
-  return servedKeyText(kind === 'string' ? value : kind === 'number' ? Number(value) : value === 'true', Number(repeat ?? 0));
-}
-function eachOpen(keys) {
-  if (!keys.length) return 'e';
-  const out = [];
-  for (const k of keys) {
-    const s = servedRowKey(k);
-    if (s === null) return `e! ${keys.length}`;
-    out.push(s);
-  }
-  return 'e ' + out.join(' ');
-}
 /** The served keys of the rows around the scope being built, outermost first; null where one has none. A row's scope
  * holds its key while a page is rendered or adopted (`buildRow`, list.js `createRow`). */
 function rowKeys() {
@@ -1199,39 +1159,6 @@ export function adoptDropTarget(path) {
   }
   return false;
 }
-const COMMAND_ID_FIRST = DOCUMENTS ? new Set([
-  'blur',
-  'cancelReorder',
-  'captureScreenshot',
-  'close',
-  'fastSeek',
-  'focus',
-  'format',
-  'hidePopover',
-  'load',
-  'navigate',
-  'openDevTools',
-  'reload',
-  'requestFullscreen',
-  'requestPermission',
-  'requestPictureInPicture',
-  'saveFile',
-  'scrollBy',
-  'scrollIntoView',
-  'selectText',
-  'setRangeText',
-  'setSelectionRange',
-  'showDirectoryPicker',
-  'showModal',
-  'showOpenFilePicker',
-  'showPicker',
-  'showPopover',
-  'showSaveFilePicker',
-  'stopLoading',
-  'togglePopover',
-  'traverseHistory',
-]) : null;
-const COMMAND_ID_SECOND = DOCUMENTS ? new Set(['openURL', 'postMessage', 'showPopover', 'togglePopover']) : null;
 export function adoptId(id) {
   if (!DOCUMENTS || !LazyRows.size || typeof id !== 'string' || !id) return;
   const el = liveById(id);
@@ -1293,19 +1220,7 @@ function slice() {
  * `waits`; the promise settles in the next task, where the entry starts the first render. A reader's press made
  * meanwhile waits for one of the two tasks, not for both as one. A piece that throws is said and the rest still run.
  * Null under the agent's clock and in a render, whose first render starts in the entry's own task. */
-export const ahead = (work, waits) =>
-  typeof document !== 'object' || agentMode()
-    ? null
-    : Promise.all(waits).then(() => new Promise(next => {
-        for (const f of work) {
-          try {
-            f();
-          } catch (e) {
-            say(`ahead of the first render: ${e?.message ?? e}`);
-          }
-        }
-        postTask(next);
-      }));
+export const ahead = (work, waits) => runAhead(work, waits, agentMode, say);
 /** Async-capable boot wrapper for live browser boots: yields once before mount's adoption
  * commit so module setup and adoption do not share one long task, while keeping `mount()`
  * synchronous for callers that rely on synchronous return (SSR, difftest, agent mode). */

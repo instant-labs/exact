@@ -157,7 +157,10 @@ pub fn tags_by_data(node_type: NodeType, prop: PropId) -> Vec<&'static str> {
     match (node_type, prop) {
         (NodeType::Pressable, PropId::Href | PropId::PanelHref) => vec!["a", "button"],
         (NodeType::Text, PropId::Href) => vec!["a", "span"],
-        (NodeType::Text | NodeType::View, PropId::AccessibilityRole | PropId::AccessibilityHeadingLevel) => {
+        (
+            NodeType::Text | NodeType::View,
+            PropId::AccessibilityRole | PropId::AccessibilityHeadingLevel,
+        ) => {
             vec!["h1", "h2", "h3", "h4", "h5", "h6", "div"]
         }
         (NodeType::Control, PropId::Value | PropId::Start | PropId::End) => vec!["progress", "div"],

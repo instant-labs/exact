@@ -396,20 +396,8 @@ pub(crate) fn head_of<'a>(
             stack.push((child, depth + 1));
         }
     }
-    let [
-        title,
-        description,
-        image,
-        canonical,
-        robots,
-        theme_color,
-        url,
-        languages,
-        locale,
-        image_type,
-        image_width,
-        image_height,
-    ] = best.map(|slot| slot.map(|(_, value)| value.to_owned()));
+    let [title, description, image, canonical, robots, theme_color, url, languages, locale, image_type, image_width, image_height] =
+        best.map(|slot| slot.map(|(_, value)| value.to_owned()));
     Head {
         title,
         description,

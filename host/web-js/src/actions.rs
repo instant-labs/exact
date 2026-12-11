@@ -65,7 +65,12 @@ impl Em<'_> {
             write!(actions, "const a_{i}={expr};").unwrap();
             // EXACT: its name, which the page module's `dispatched` hatch hears for each event dispatch that runs it
             // first (rt.js `Dispatch`).
-            write!(actions, "a_{i}.n={};", serde_json::to_string(plan.str(r.name)).unwrap()).unwrap();
+            write!(
+                actions,
+                "a_{i}.n={};",
+                serde_json::to_string(plan.str(r.name)).unwrap()
+            )
+            .unwrap();
         }
         let (factories, actions) = templates.render(actions, false, "$action");
         body.push_str(&factories);
@@ -361,11 +366,14 @@ mod dispatched_tests {
             .unwrap()
             .root;
         let tree = runner.document_tree().unwrap();
-        let direct =
-            exact_web::document::project_tree(&tree, &runner, exact_web::document::Writing::at("/"))
-                .unwrap()
-                .0
-                .root;
+        let direct = exact_web::document::project_tree(
+            &tree,
+            &runner,
+            exact_web::document::Writing::at("/"),
+        )
+        .unwrap()
+        .0
+        .root;
         for root in [&kernel, &direct] {
             for (testid, open) in [
                 ("q", "<h3"),
@@ -410,7 +418,10 @@ mod dispatched_tests {
         }
         let positional = "component App\n  view\n    column\n      h2 \"Title\"\n        link href=\"/y\"\n          text \"y\"\n";
         let error = contract::compile(positional).unwrap_err().to_string();
-        assert!(error.contains("writes its text as a `text` child"), "{error}");
+        assert!(
+            error.contains("writes its text as a `text` child"),
+            "{error}"
+        );
         let runs =
             "component App\n  view\n    column\n      h2\n        text \"a\"\n        strong \"b\"\n";
         assert!(

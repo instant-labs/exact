@@ -58,10 +58,21 @@ fn own_server_address(origin: &str) -> Result<String, String> {
         None => false,
     };
     let bare = url.path() == "/" && url.query().is_none() && url.fragment().is_none();
-    if url.scheme() != "http" || !loopback || url.port().is_none() || !bare || !url.username().is_empty() {
-        return Err(format!("{origin}: the own server is an http:// origin on loopback with a port and no path"));
+    if url.scheme() != "http"
+        || !loopback
+        || url.port().is_none()
+        || !bare
+        || !url.username().is_empty()
+    {
+        return Err(format!(
+            "{origin}: the own server is an http:// origin on loopback with a port and no path"
+        ));
     }
-    Ok(format!("{}:{}", url.host_str().unwrap_or_default(), url.port().unwrap_or_default()))
+    Ok(format!(
+        "{}:{}",
+        url.host_str().unwrap_or_default(),
+        url.port().unwrap_or_default()
+    ))
 }
 
 /// Forward the app's own-server GETs to `origin` ([`own_server_address`]).
@@ -80,7 +91,9 @@ pub(crate) fn address() -> Option<Cow<'static, str>> {
     if let Some(address) = TEST_OWN_SERVER.with(|slot| slot.borrow().clone()) {
         return Some(Cow::Owned(address));
     }
-    OWN_SERVER.get().map(|address| Cow::Borrowed(address.as_str()))
+    OWN_SERVER
+        .get()
+        .map(|address| Cow::Borrowed(address.as_str()))
 }
 
 /// The grant line for the page's own origin. The grant set admits nothing
@@ -146,7 +159,11 @@ pub(crate) fn forward(
             name.to_ascii_lowercase().as_str(),
             "cookie" | "host" | "connection" | "accept-encoding" | "content-length" | DRAW_HEADER
         );
-        if let (false, Ok(name), Ok(value)) = (hop, HeaderName::try_from(name), HeaderValue::try_from(value)) {
+        if let (false, Ok(name), Ok(value)) = (
+            hop,
+            HeaderName::try_from(name),
+            HeaderValue::try_from(value),
+        ) {
             request = request.header(name, value);
         }
     }
@@ -155,7 +172,11 @@ pub(crate) fn forward(
     }
     let answer = request.call().and_then(|mut answer| {
         // A byte past the ceiling tells an answer over it from one at it.
-        let body = answer.body_mut().with_config().limit(limit as u64 + 1).read_to_vec()?;
+        let body = answer
+            .body_mut()
+            .with_config()
+            .limit(limit as u64 + 1)
+            .read_to_vec()?;
         Ok((answer, body))
     });
     match answer {
@@ -165,9 +186,17 @@ pub(crate) fn forward(
                 .headers()
                 .iter()
                 .filter(|(name, _)| {
-                    !matches!(name.as_str(), "connection" | "transfer-encoding" | "set-cookie" | "keep-alive")
+                    !matches!(
+                        name.as_str(),
+                        "connection" | "transfer-encoding" | "set-cookie" | "keep-alive"
+                    )
                 })
-                .map(|(name, value)| (name.to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned()))
+                .map(|(name, value)| {
+                    (
+                        name.to_string(),
+                        String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                    )
+                })
                 .collect(),
             body,
         }),
@@ -204,7 +233,9 @@ mod tests {
     /// A loopback server that answers each request with the next of
     /// `answers`, on one connection while the client keeps it, and hands back
     /// what it was sent.
-    fn stand_in(answers: &'static [&'static str]) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    fn stand_in(
+        answers: &'static [&'static str],
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let served = std::thread::spawn(move || {
@@ -230,12 +261,18 @@ mod tests {
         let response = answered(forward(
             &address,
             "/api/lists?page=2",
-            &[("accept".into(), "application/json".into()), ("Cookie".into(), "session=secret".into())],
+            &[
+                ("accept".into(), "application/json".into()),
+                ("Cookie".into(), "session=secret".into()),
+            ],
             LIMIT,
             None,
         ));
         let sent = served.join().unwrap().remove(0);
-        assert!(sent.starts_with("GET /api/lists?page=2 HTTP/1.1\r\n"), "{sent}");
+        assert!(
+            sent.starts_with("GET /api/lists?page=2 HTTP/1.1\r\n"),
+            "{sent}"
+        );
         assert!(sent.contains("accept: application/json"));
         assert!(!sent.to_ascii_lowercase().contains("cookie"), "{sent}");
         assert_eq!(response.status, 200);
@@ -266,9 +303,23 @@ mod tests {
         let sent = served.join().unwrap();
         assert_eq!(r1.status, 503);
         assert_eq!(r2.status, 200);
-        assert!(sent[0].to_ascii_lowercase().contains("exact-draw: draw-123\r\n"), "{}", sent[0]);
-        assert!(!sent[0].to_ascii_lowercase().contains("spoofed"), "{}", sent[0]);
-        assert!(!sent[1].to_ascii_lowercase().contains("exact-draw"), "{}", sent[1]);
+        assert!(
+            sent[0]
+                .to_ascii_lowercase()
+                .contains("exact-draw: draw-123\r\n"),
+            "{}",
+            sent[0]
+        );
+        assert!(
+            !sent[0].to_ascii_lowercase().contains("spoofed"),
+            "{}",
+            sent[0]
+        );
+        assert!(
+            !sent[1].to_ascii_lowercase().contains("exact-draw"),
+            "{}",
+            sent[1]
+        );
     }
 
     #[test]
@@ -276,8 +327,14 @@ mod tests {
         let (address, served) = stand_in(&["HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n5\r\n{\"lis\r\n6\r\nts\":1}\r\n0\r\n\r\n"]);
         let response = answered(forward(&address, "/api/lists", &[], LIMIT, None));
         served.join().unwrap();
-        assert_eq!((response.status, response.body.as_slice()), (200, b"{\"lists\":1}".as_slice()));
-        assert!(response.headers.iter().all(|(n, _)| n != "transfer-encoding"));
+        assert_eq!(
+            (response.status, response.body.as_slice()),
+            (200, b"{\"lists\":1}".as_slice())
+        );
+        assert!(response
+            .headers
+            .iter()
+            .all(|(n, _)| n != "transfer-encoding"));
     }
 
     /// An answer at the request's ceiling is taken; one a byte past it is
@@ -289,11 +346,20 @@ mod tests {
             "HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\nfour",
             "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nfives\r\n0\r\n\r\n",
         ]);
-        assert_eq!(answered(forward(&address, "/api/a", &[], 4, None)).body, b"four");
+        assert_eq!(
+            answered(forward(&address, "/api/a", &[], 4, None)).body,
+            b"four"
+        );
         let over = forward(&address, "/api/b", &[], 4, None);
         served.join().unwrap();
         assert!(
-            matches!(over, Outcome::Failed { kind: FailureKind::Refused, .. }),
+            matches!(
+                over,
+                Outcome::Failed {
+                    kind: FailureKind::Refused,
+                    ..
+                }
+            ),
             "{over:?}"
         );
     }
@@ -304,8 +370,14 @@ mod tests {
             "HTTP/1.1 200 OK\r\nset-cookie: s=1; Path=/\r\ncontent-length: 2\r\n\r\n{}",
             "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n",
         ]);
-        assert_eq!(answered(forward(&address, "/api/a", &[], LIMIT, None)).status, 200);
-        assert_eq!(answered(forward(&address, "/api/b", &[], LIMIT, None)).status, 404);
+        assert_eq!(
+            answered(forward(&address, "/api/a", &[], LIMIT, None)).status,
+            200
+        );
+        assert_eq!(
+            answered(forward(&address, "/api/b", &[], LIMIT, None)).status,
+            404
+        );
         let sent = served.join().unwrap();
         assert!(sent[1].starts_with("GET /api/b HTTP/1.1\r\n"), "{sent:?}");
         assert!(!sent[1].to_ascii_lowercase().contains("cookie"), "{sent:?}");
@@ -316,21 +388,30 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         drop(listener);
-        assert_eq!(answered(forward(&address, "/api/x", &[], LIMIT, None)).status, 502);
+        assert_eq!(
+            answered(forward(&address, "/api/x", &[], LIMIT, None)).status,
+            502
+        );
     }
 
     #[test]
     fn a_redirect_is_an_answer() {
-        let (address, served) = stand_in(&["HTTP/1.1 302 Found\r\nlocation: /elsewhere\r\ncontent-length: 0\r\n\r\n"]);
+        let (address, served) =
+            stand_in(&["HTTP/1.1 302 Found\r\nlocation: /elsewhere\r\ncontent-length: 0\r\n\r\n"]);
         let r = answered(forward(&address, "/get/acme.com", &[], LIMIT, None));
         served.join().unwrap();
         assert_eq!(r.status, 302);
-        assert!(r.headers.iter().any(|(n, v)| n == "location" && v == "/elsewhere"));
+        assert!(r
+            .headers
+            .iter()
+            .any(|(n, v)| n == "location" && v == "/elsewhere"));
     }
 
     #[test]
     fn only_a_render_granted_its_own_origin_forwards() {
-        assert!(own_origin("net.fetch https://api.example.com\n  net.fetch self\n"));
+        assert!(own_origin(
+            "net.fetch https://api.example.com\n  net.fetch self\n"
+        ));
         assert!(!own_origin("net.fetch https://api.example.com"));
         assert!(!own_origin("net.fetch selfish.example"));
     }
@@ -343,11 +424,26 @@ mod tests {
         const PAGE: &str = "https://site.test";
         let own = |url: &str| own_path(&Request::get(url), PAGE);
         // A rooted path, a relative one (`data.json`), and an absolute URL at the page's origin.
-        assert_eq!(own("https://site.test/services/rpc/x").as_deref(), Some("/services/rpc/x"));
-        assert_eq!(own("https://site.test/a/data.json").as_deref(), Some("/a/data.json"));
-        assert_eq!(own("https://site.test/get/acme.com?x=1#part").as_deref(), Some("/get/acme.com?x=1"));
-        assert_eq!(own("https://SITE.test:443/api/lists").as_deref(), Some("/api/lists"));
-        assert_eq!(own("https://site.test/assets/x.json").as_deref(), Some("/assets/x.json"));
+        assert_eq!(
+            own("https://site.test/services/rpc/x").as_deref(),
+            Some("/services/rpc/x")
+        );
+        assert_eq!(
+            own("https://site.test/a/data.json").as_deref(),
+            Some("/a/data.json")
+        );
+        assert_eq!(
+            own("https://site.test/get/acme.com?x=1#part").as_deref(),
+            Some("/get/acme.com?x=1")
+        );
+        assert_eq!(
+            own("https://SITE.test:443/api/lists").as_deref(),
+            Some("/api/lists")
+        );
+        assert_eq!(
+            own("https://site.test/assets/x.json").as_deref(),
+            Some("/assets/x.json")
+        );
         // Another origin, a scheme-relative URL resolved to one, another port or scheme, credentials.
         let credentials = ["https://", "user", ":", "pw", "@", "site.test/api/x"].concat();
         for url in [
@@ -361,7 +457,13 @@ mod tests {
             assert_eq!(own(url), None, "{url}");
         }
         // A string the prelude never hands a host with a page: no URL, so no request of the page's.
-        for url in ["/api/lists", "//site.test/api/x", "data.json", "", "https://"] {
+        for url in [
+            "/api/lists",
+            "//site.test/api/x",
+            "data.json",
+            "",
+            "https://",
+        ] {
             assert_eq!(own(url), None, "{url:?}");
         }
         let mut post = Request::get("https://site.test/api/x");
@@ -370,7 +472,10 @@ mod tests {
         assert_eq!(own_path(&post, PAGE), None);
         // A page whose embedder named no origin is at render.invalid, which its own server answers.
         let unnamed = Request::get("http://render.invalid/services/rpc/x");
-        assert_eq!(own_path(&unnamed, crate::page_url::NO_ORIGIN).as_deref(), Some("/services/rpc/x"));
+        assert_eq!(
+            own_path(&unnamed, crate::page_url::NO_ORIGIN).as_deref(),
+            Some("/services/rpc/x")
+        );
         assert_eq!(own_path(&unnamed, PAGE), None);
     }
 
@@ -382,7 +487,10 @@ mod tests {
         assert!(serve_own_server("http://127.0.0.1").is_err());
         assert!(serve_own_server("http://127.0.0.1:3100/api").is_err());
         assert!(serve_own_server("http://127.0.0.1:3100").is_ok());
-        assert!(serve_own_server("http://127.0.0.1:3101").is_err(), "set once");
+        assert!(
+            serve_own_server("http://127.0.0.1:3101").is_err(),
+            "set once"
+        );
     }
 }
 
@@ -405,7 +513,11 @@ mod address_tests {
             ("http://user@127.0.0.1:3000", None),
         ];
         for (origin, expected) in cases {
-            assert_eq!(own_server_address(origin).ok().as_deref(), expected, "{origin}");
+            assert_eq!(
+                own_server_address(origin).ok().as_deref(),
+                expected,
+                "{origin}"
+            );
         }
     }
 }

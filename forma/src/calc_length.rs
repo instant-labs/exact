@@ -151,7 +151,11 @@ impl CalcLength {
 
     pub(crate) fn viewport(unit: ViewportUnit, n: f64) -> Self {
         let c = clean_zero(n);
-        let vp = if c == 0.0 { Vec::new() } else { vec![(unit, c)] };
+        let vp = if c == 0.0 {
+            Vec::new()
+        } else {
+            vec![(unit, c)]
+        };
         Self {
             terms: Vec::new(),
             rem: 0.0,
@@ -183,7 +187,9 @@ impl CalcLength {
     /// Pure single viewport-unit length when neither `px`, `rem`, nor any comparison term remains.
     pub(crate) fn as_viewport(&self) -> Option<(ViewportUnit, f64)> {
         match self.vp.as_slice() {
-            [(u, n)] if self.terms.is_empty() && self.rem == 0.0 && self.px == 0.0 => Some((*u, *n)),
+            [(u, n)] if self.terms.is_empty() && self.rem == 0.0 && self.px == 0.0 => {
+                Some((*u, *n))
+            }
             _ => None,
         }
     }
@@ -359,9 +365,7 @@ impl CalcLength {
             return 0;
         }
         match self.terms.as_slice() {
-            [(term, c)]
-                if *c == 1.0 && self.rem == 0.0 && self.vp.is_empty() && self.px == 0.0 =>
-            {
+            [(term, c)] if *c == 1.0 && self.rem == 0.0 && self.vp.is_empty() && self.px == 0.0 => {
                 term.depth()
             }
             _ => 1 + self.inner_depth(),
@@ -425,9 +429,7 @@ impl CalcLength {
             return format!("{}{}", num(n), unit.css());
         }
         match self.terms.as_slice() {
-            [(term, c)]
-                if *c == 1.0 && self.rem == 0.0 && self.vp.is_empty() && self.px == 0.0 =>
-            {
+            [(term, c)] if *c == 1.0 && self.rem == 0.0 && self.vp.is_empty() && self.px == 0.0 => {
                 term.css()
             }
             _ => format!("calc({})", self.sum_css()),
@@ -1013,7 +1015,9 @@ mod tests {
             Ok(match name {
                 "min.px" => Named::Length(Length::Px(23.0)),
                 "scale.rem" => Named::Length(Length::Rem(1.3529)),
-                "fluid.vw" => Named::Length(Length::Calc(CalcLength::viewport(ViewportUnit::Vw, 4.0))),
+                "fluid.vw" => {
+                    Named::Length(Length::Calc(CalcLength::viewport(ViewportUnit::Vw, 4.0)))
+                }
                 "factor" => Named::Number(2.0),
                 "bad.em" => Named::Length(Length::Em(1.2)),
                 "style.body" => Named::Length(Length::Named("-exact-body".into())),
