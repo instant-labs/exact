@@ -38,10 +38,36 @@ function scan({ reads, writes, unnamed, atLoad }, f, text) {
       read(n.property.name);
       named.add(n.object);
     }
+    const objectKeys = expr => {
+      if (expr.type === 'ObjectExpression') {
+        const names = [];
+        for (const p of expr.properties) {
+          if (p.type === 'SpreadElement') {
+            const spread = objectKeys(p.argument);
+            if (!spread) return null;
+            names.push(...spread);
+          } else {
+            const name = key(p);
+            if (!name) return null;
+            names.push(name);
+          }
+        }
+        return names;
+      }
+      if (expr.type === 'LogicalExpression' && expr.operator === '&&') return objectKeys(expr.right);
+      if (expr.type === 'ConditionalExpression') {
+        const a = objectKeys(expr.consequent), b = objectKeys(expr.alternate);
+        return a && b ? [...a, ...b] : null;
+      }
+      return null;
+    };
     if (n.type === 'CallExpression' && n.callee.type === 'MemberExpression' && n.callee.object.name === 'Object'
-      && n.callee.property.name === 'assign' && isLink(n.arguments[0]) && n.arguments.slice(1).every(a => a.type === 'ObjectExpression')) {
-      for (const source of n.arguments.slice(1)) for (const p of source.properties) add(writes, key(p), f);
-      named.add(n.arguments[0]);
+      && n.callee.property.name === 'assign' && isLink(n.arguments[0])) {
+      const all = n.arguments.slice(1).map(objectKeys);
+      if (all.every(Boolean)) {
+        for (const names of all) for (const name of names) add(writes, name, f);
+        named.add(n.arguments[0]);
+      }
     }
     if (n.type === 'VariableDeclarator' && isLink(n.init) && n.id.type === 'ObjectPattern' && n.id.properties.every(key)) {
       for (const p of n.id.properties) read(key(p));
@@ -81,4 +107,14 @@ test('a compound assignment to the link is a read as its module loads, and a pla
   const fixture = found();
   scan(fixture, 'fixture.js', "import { rt } from './rt-link.js';\nconst hooks = (rt.Hooks ??= {});\nrt.After = [];\n");
   expect([fixture.atLoad, [...fixture.writes.keys()], fixture.unnamed]).toEqual([['fixture.js Hooks'], ['Hooks', 'After'], []]);
+});
+
+test('conditional object spreads in Object.assign record named writes, while unknown spreads are unnamed', () => {
+  const ok = found();
+  scan(ok, 'ok.js', "import { rt } from './rt-link.js';\nObject.assign(rt, { ...(globalThis.__exactRender && { renderHttp }), clock });\n");
+  expect([[...ok.writes.keys()], ok.unnamed]).toEqual([['renderHttp', 'clock'], []]);
+
+  const bad = found();
+  scan(bad, 'bad.js', "import { rt } from './rt-link.js';\nObject.assign(rt, { ...extra });\n");
+  expect(bad.unnamed.length).toBe(1);
 });

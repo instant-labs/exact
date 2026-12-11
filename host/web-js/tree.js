@@ -79,8 +79,8 @@ export function headingText(p, cls, attrs, text, role, level) {
 }
 /** An SVG element (the compiler knows the node's type; element.rs's tag). */
 export const hs = (p, tag, cls, attrs, text) => h(p, tag, cls, attrs, text, SVG);
-const StaticTemplates = new Map(),
-  StaticHtml = new Map();
+const StaticTemplates = /*#__PURE__*/ new Map(),
+  StaticHtml = /*#__PURE__*/ new Map();
 /** HTML-only static subtree: skips all descendants in O(1) during adoption, optionally detaches
  * and caches the root element on unmount inside toggling arms (`cacheable`), and materializes
  * once via a cached `<template>` on fresh client render. */

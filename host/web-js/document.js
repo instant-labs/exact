@@ -386,7 +386,7 @@ export function waitingDeferred(overrides, leaving) {
  * `shown` writes the body on the server, preloads its module (`shownViews`, `preload_views`), and adopts it once both
  * arrive, retrying failed module loads on online, backoff, and retry button clicks.
  */
-const Deferred = new Map(), Due = [];
+const Deferred = /*#__PURE__*/ new Map(), Due = [];
 let Intent = false, Idle = false, Holding = false;
 /** Once the page is idle, prefetch waiting bodies unless the reader requested reduced data or is offline. */
 function fetchAtIdle() {
@@ -399,7 +399,7 @@ function fetchAtIdle() {
   });
 }
 /** The plan node of each body a render draws at once (`shown`), by its element, while it is on the page. */
-const Shown = new Map();
+const Shown = /*#__PURE__*/ new Map();
 /** The plan nodes of the bodies a render drew at once, once each, in the order drawn: its page fetches their modules
  * with it (render.mjs, as host/render/src/page.rs `preload_views` does). */
 export const shownViews = () => [...new Set(Shown.values())];
