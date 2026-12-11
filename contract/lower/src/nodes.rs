@@ -1237,17 +1237,15 @@ impl Lowerer<'_> {
                 && !expanded.iter().any(|a| a.name == "text");
             // Columns lay a paragraph's lines out apart, which an image's
             // place is not read from (LLP 1011.002, "Not built").
-            fn has_image(c: &Node) -> bool {
-                match c {
-                    Node::Element { tag, .. } => tag == "image",
-                    Node::Use { .. } | Node::Children { .. } => false,
-                    region => region.children().any(has_image),
-                }
-            }
+            let has_image = Node::walk_with(children, (), |c, ()| match c {
+                Node::Element { .. } | Node::Use { .. } | Node::Children { .. } => [None, None],
+                _ => [Some(()), Some(())],
+            })
+            .any(|(c, ())| matches!(c, Node::Element { tag, .. } if tag == "image"));
             let columns = expanded
                 .iter()
                 .find(|a| matches!(a.name.as_str(), "columns" | "column-count" | "column-width"));
-            if let (Some(a), true) = (columns, children.iter().any(has_image)) {
+            if let (Some(a), true) = (columns, has_image) {
                 return err(
                     "lower-attr-tag",
                     format!(

@@ -92,7 +92,7 @@ export function launchSplash(manifest, appDir, outDir, contentFiles = null) {
   const preloads = `<link rel="preload" as="image" href="./${lightFile}" media="(prefers-color-scheme: light)" data-exact-launch>\n`
     + `<link rel="preload" as="image" href="./${darkFile}" media="(prefers-color-scheme: dark)" data-exact-launch>\n`;
   const css = base
-    + `@media (prefers-color-scheme:dark){${LAUNCHING}:not([style*="color-scheme: light" i],[style*="color-scheme:light" i])::before{background-image:url(./${darkFile})}}`
-    + `${LAUNCHING}:is([style*="color-scheme: dark" i],[style*="color-scheme:dark" i])::before{background-image:url(./${darkFile})}`;
+    + `@media (prefers-color-scheme:dark){${LAUNCHING}:not([data-exact-scheme="light"])::before{background-image:url(./${darkFile})}}`
+    + `${LAUNCHING}[data-exact-scheme="dark"]::before{background-image:url(./${darkFile})}`;
   return { preloads, css };
 }

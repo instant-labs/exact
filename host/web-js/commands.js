@@ -44,7 +44,7 @@ export const blur = () => id => blurNode(id);
 // The scheme the app chose is kept beside persisted state under "#scheme", as runner/src/runner/held.rs keeps it
 // ("system" forgets it), and asked again as this command is installed, before the plan's first render.
 const keptScheme = () => statePrefix() + "#scheme";
-const scheme = s => () => { document.documentElement.style.colorScheme = s === "system" ? "" : s; globalThis.exact?.syncThemeColor?.(); };
+const scheme = s => () => { const h = document.documentElement; if (s === "system") { h.style.colorScheme = ""; delete h.dataset.exactScheme; } else { h.style.colorScheme = s; h.dataset.exactScheme = s; } globalThis.exact?.syncThemeColor?.(); };
 export const setScheme = say => {
   if (!globalThis.__exactRender) try {
     const s = JSON.parse(localStorage.getItem(keptScheme()));
