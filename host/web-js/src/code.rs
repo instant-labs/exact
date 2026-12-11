@@ -868,7 +868,12 @@ impl<'a> Translator<'a> {
         ternaries: &BTreeMap<usize, Ternary>,
         targets: &[(usize, usize)],
     ) -> Result<Body, String> {
-        let label = |t: usize| format!("L{t}");
+        // A block's label is its place among the function's blocks. A ternary's arm has none of its own (`targets` is
+        // empty there): a jump in it makes the arm statements, and the choice is emitted as those instead.
+        let label = |t: usize| match targets.iter().position(|(_, target)| *target == t) {
+            Some(n) => format!("L{n}"),
+            None => format!("L{t}"),
+        };
         let mut depth_at: Vec<(usize, usize, u16)> = Vec::new(); // target, depth, locals
         let mut dead = false;
         let mut i = from;
@@ -1414,36 +1419,41 @@ impl<'a> Translator<'a> {
         let r = reg(self.stack.len());
         self.max_depth = self.max_depth.max(self.stack.len() + 1);
         let t = self.uses.budget("$T");
-        let (p, q, eb, u) = (
+        let (p, q, eb, u, m) = (
             self.uses.budget("$p"),
             self.uses.budget("$x"),
             self.uses.budget("EB"),
             self.uses.budget("utf8"),
+            self.uses.budget("$m"),
         );
-        // `$c` values and `$b` bytes so far, `$e` once those bytes are exact
-        // (then a part counts its own exactly); a scalar part inline.
-        let kept = if map { "$k+1" } else { "$o.length" };
-        let add = format!(
-            "if(typeof $v===\"string\"){{$c++;$b+=$e?{u}($v):3*$v.length}}else if(typeof $v===\"object\"&&$v!==null){{$c+={p}($v,$e);$b+={eb}}}else $c++;if($c>16777216||$b>67108864&&($e||($e=1,$b={q}($o,{kept}))>67108864)){t}(\"ValueTooLarge\",{pc})"
-        );
+        let helper = self.uses.constant(if map { "$$map" } else { "$$flt" }, || {
+            // `$c` values and `$b` bytes so far, `$e` once those bytes are exact
+            // (then a part counts its own exactly); a scalar part inline.
+            let kept = if map { "$k+1" } else { "$o.length" };
+            let add = format!(
+                "if(typeof $v===\"string\"){{$c++;$b+=$e?{u}($v):3*$v.length}}else if(typeof $v===\"object\"&&$v!==null){{$c+={p}($v,$e);$b+={eb}}}else $c++;if($c>16777216||$b>67108864&&($e||($e=1,$b={q}($o,{kept}))>67108864)){t}(\"ValueTooLarge\",$pc)"
+            );
+            let step = format!("if($u()>65536){t}(\"IterationLimit\",$pc);");
+            let each = if map {
+                format!("const $v=$f($a[$k],$k);$o[$k]=$v;{add}")
+            } else {
+                format!("if($f($a[$k],$k)){{const $v=$a[$k];$o.push($v);{add}}}")
+            };
+            let out = if map { "new Array($n)" } else { "[]" };
+            // The result's extent is remembered, as the runner's `remember`.
+            let done = if map {
+                format!("return {m}($o,$c,$b,$e)")
+            } else {
+                format!("return $o.length<$n?{m}($o,$c,$b,$e):$a")
+            };
+            format!(
+                "($a,$f,$u,$pc)=>{{const $n=$a.length;if(!$n)return $a;const $o={out};let $c=1,$b=0,$e=0;for(let $k=0;$k<$n;$k++){{{step}{each}}}{done}}}"
+            )
+        });
+        // The step counter is the instance's or, in a body shared between instances, the budget's (`$budget.s`).
         let steps = if self.shared { "$budget.s" } else { "$s" };
-        let step = format!("if(++{steps}>65536){t}(\"IterationLimit\",{pc});");
-        let each = if map {
-            format!("const $v=$f($a[$k],$k);$o[$k]=$v;{add}")
-        } else {
-            format!("if($f($a[$k],$k)){{const $v=$a[$k];$o.push($v);{add}}}")
-        };
-        let out = if map { "new Array($n)" } else { "[]" };
-        // The result's extent is remembered, as the runner's `remember`.
-        let m = self.uses.budget("$m");
-        let done = if map {
-            format!("{r}={m}($o,$c,$b,$e)")
-        } else {
-            format!("if($o.length<$n){r}={m}($o,$c,$b,$e)")
-        };
-        self.out.push_str(&format!(
-            "{{const $a={list},$f={f},$n=$a.length;{r}=$a;if($n){{const $o={out};let $c=1,$b=0,$e=0;for(let $k=0;$k<$n;$k++){{{step}{each}}}{done}}}}}"
-        ));
+        self.out
+            .push_str(&format!("{r}={helper}({list},{f},()=>++{steps},{pc});"));
         r
     }
 

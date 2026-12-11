@@ -491,6 +491,9 @@ fn call_fn_web_js_matches_runner_in_bun_across_nesting_derives_callbacks_and_tra
     module_src.push_str("const s_0 = () => 5;\n");
     module_src.push_str("const d_0 = () => 15;\n");
     module_src.push_str(&format!("const d_1 = $atRead({d1_js});\n"));
+    for (name, value) in &uses.consts {
+        module_src.push_str(&format!("const {name}={value};\n"));
+    }
     module_src.push_str(&fns_js);
     module_src.push_str(&format!(
         "const run = f => {{ try {{ return {{ ok: f() }}; }} catch (e) {{ return {{ trap: e.kind, pc: e.pc }}; }} }};\n\
@@ -830,5 +833,144 @@ component Checked
             "asc": "a,b,c",
             "desc": "c,b,a",
         })
+    );
+}
+
+#[test]
+fn map_and_filter_emit_one_module_helper_each_and_share_the_callers_steps() {
+    let plan = contract::compile(
+        r#"component App
+  state xs: number[] = [1, 2, 3]
+  derive a = xs.map(x => x + 1).filter(x => x > 2)
+  derive b = xs.map(x => x * 10).filter(x => x > 0)
+  derive nested = range(260).map(i => range(260).map(j => i + j))
+  view
+    text `${a.length + b.length + nested.length}`
+"#,
+    )
+    .unwrap();
+    let js = crate::emit::emit(&plan, false, false).unwrap().js;
+    assert_eq!(js.matches("const $$map=").count(), 1, "{js}");
+    assert_eq!(js.matches("const $$flt=").count(), 1, "{js}");
+    assert_eq!(
+        js.matches("\"IterationLimit\"").count(),
+        2,
+        "map and filter loops should not be duplicated inline:\n{js}"
+    );
+
+    let mut uses = super::Uses::default();
+    let scope = super::Scope::default();
+    let nested = plan
+        .derives
+        .iter()
+        .find(|d| plan.str(d.name) == "nested")
+        .unwrap();
+    let nested_fn = super::function(&plan, plan.code(nested.body), &scope, 0, &mut uses).unwrap();
+    let map_helper = uses.consts.get("$$map").unwrap();
+    let flt_plan = contract::compile(
+        "component App\n  state xs: number[] = [1, 2]\n  derive all = xs.filter(x => x > 0)\n  view\n    text `${all.length}`\n",
+    )
+    .unwrap();
+    let mut flt_uses = super::Uses::default();
+    let _ = super::function(
+        &flt_plan,
+        flt_plan.code(flt_plan.derives[0].body),
+        &scope,
+        0,
+        &mut flt_uses,
+    )
+    .unwrap();
+    let flt_helper = flt_uses.consts.get("$$flt").unwrap();
+    // budget.js without its imports, whose names the script declares.
+    let budget = include_str!("../budget.js")
+        .lines()
+        .filter(|line| !line.starts_with("import "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("export ", "");
+    let script = format!(
+        r#"class Refusal extends Error {{}}
+class EvaluationTrap extends Error {{}}
+const text = () => {{}}, segmentOf = s => s, say = () => {{}}, consoleAlert = () => {{}};
+const DEVELOPMENT_STORE = false, Probing = false;
+{budget}
+const $$map = {map_helper};
+const $$flt = {flt_helper};
+const empty = [];
+let s = 0;
+const mappedEmpty = $$map(empty, x => x + 1, () => ++s, 7);
+const all = [1, 2, 3];
+const keptAll = $$flt(all, x => x > 0, () => ++s, 9);
+let trapped = null;
+try {{ ({nested_fn})(); }} catch (e) {{ if (e instanceof Trap) trapped = [e.kind, e.pc]; else throw e; }}
+console.log(JSON.stringify({{ emptySame: mappedEmpty === empty, emptySteps: s, allSame: keptAll === all, trapped }}));
+"#
+    );
+    let out = std::process::Command::new(std::env::var("BUN").unwrap_or_else(|_| "bun".into()))
+        .args(["-e", &script])
+        .output()
+        .expect("bun");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let got: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(got["emptySame"], true, "{got}");
+    assert_eq!(got["emptySteps"], 3, "{got}");
+    assert_eq!(got["allSame"], true, "{got}");
+    assert_eq!(got["trapped"][0], "IterationLimit", "{got}");
+    assert!(got["trapped"][1].as_u64().unwrap() > 0, "{got}");
+}
+
+#[test]
+fn jump_labels_are_numbered_by_block_order_independent_of_varint_width() {
+    let mut filler = String::new();
+    for i in 0..140 {
+        filler.push_str(&format!("  state pad{i} = \"p{i}\"\n"));
+    }
+    // Actions' nested `if`s, whose arms are statements: upstream's 1f333add5 writes a pure two-way choice in a
+    // derive as a conditional expression, with no label.
+    let pick = |name: &str, slot: &str, value: &str| {
+        format!("  action {name}\n    if flag\n      if {slot} == \"{value}\"\n        {slot} = \"hit\"\n      else\n        {slot} = \"miss\"\n    else\n      {slot} = \"off\"\n")
+    };
+    let source = format!(
+        "component App\n  state flag = true\n  state early = \"alpha\"\n{filler}  state late = \"omega\"\n{}{}  view\n    column\n      button press=a\n        text `${{early}}${{late}}`\n      button press=b\n        text \"b\"\n",
+        pick("a", "early", "alpha"),
+        pick("b", "late", "omega"),
+    );
+    let plan = contract::compile(&source).unwrap();
+    let find_fn = |name: &str| {
+        let d = plan
+            .actions
+            .iter()
+            .find(|d| plan.str(d.name) == name)
+            .unwrap();
+        let mut uses = super::Uses::default();
+        let scope = super::Scope {
+            action: true,
+            ..super::Scope::default()
+        };
+        super::function(&plan, plan.code(d.body), &scope, 0, &mut uses).unwrap()
+    };
+    let fa = find_fn("a");
+    let fb = find_fn("b");
+    assert!(fa.contains("L0:{") && fa.contains("L1:{"), "{fa}");
+    let early_slot = plan
+        .slots
+        .iter()
+        .position(|s| plan.str(s.name) == "early")
+        .unwrap();
+    let late_slot = plan
+        .slots
+        .iter()
+        .position(|s| plan.str(s.name) == "late")
+        .unwrap();
+    let normalized = fb
+        .replace(&format!("s_{late_slot}"), &format!("s_{early_slot}"))
+        .replace("\"omega\"", "\"alpha\"");
+    assert_eq!(
+        fa, normalized,
+        "varint width changed jump label names:\n{fa}\nvs\n{fb}"
     );
 }
