@@ -30,7 +30,7 @@ import { deferredViewsPlugin, writeDeferredViews } from './defer-split.mjs';
 import { absent, analyze, planRules, rootOf, tokens as pageTokens, written } from './page-style.mjs';
 import { writers } from './writers.mjs';
 import { namesFetchOptions } from './stream-names.mjs';
-import { applySiteBase, bindRuntimeConstants, bundleHostModule, copyBytes, developmentSecretPrefix, developmentStatePrefix, leftOut, localImports, mainBootWaits, NOOP_THEME_COLOR, releaseAuthReturnKey, releaseSecretPrefix, releaseStatePrefix, stageHostGlue, startPreloads, themeColorInert, writeFalse } from './glue.mjs';
+import { applySiteBase, bindRuntimeConstants, bundleHostModule, chunkPreparation, copyBytes, developmentSecretPrefix, developmentStatePrefix, leftOut, localImports, mainBootWaits, NOOP_THEME_COLOR, releaseAuthReturnKey, releaseSecretPrefix, releaseStatePrefix, stageHostGlue, startPreloads, themeColorInert, warmChunks, writeFalse } from './glue.mjs';
 import { gateAgent } from './agent-gate.mjs';
 import { collectMediaAssetHashes, contentName, contentNames, createAssetHasher, deferredChunks, emitBakedMarkdown, inlineScript, languageHead, noopAssetHasher, reachableChunks, rewriteCssAssets, rewriteHtmlHrefAssets, rewriteManifestAssets, rewriteSoundTable, runtimeManualChunks, splitLanguages } from './content-names.mjs';
 import { targetsWeb } from '../../scripts/app-cli.mjs';
@@ -75,6 +75,7 @@ requireWebOutput(output, inputFlags);
 // Before anything reads a package: the dev loop runs this build directly, not through resolveApp (#115).
 try { installedFileDependencies(appDir); } catch (error) { await fail(`error: ${error.message}`, 1); }
 const manifest = readManifest(appDir, app);
+const prepare = chunkPreparation(manifest.host?.web);
 const servedFrame = frame && args.includes('--serve-frame');
 const siteBase = servedFrame ? frameURL(basename(frame, '.contract')) + '/' : manifest.host?.web?.base ?? "/";
 if (siteBase !== "/" && planPath) throw new Error("host.web.base: native update bakes require /; build the standalone JS site without --plan");
@@ -619,6 +620,8 @@ if (documents && Object.hasOwn(sources, 'exactViewport') && !once.includes('envi
 const seamLazy = production && ts && !existsSync(resolve(gen, 'sends.flag')) && !rust && !pageModules && !auth
   && !['tools', 'overlay', 'draw'].some(name => exportedNames.includes(name)) && !args.includes('--inline') && opt('--render') !== 'none'
   && JSON.parse(readFileSync(resolve(gen, 'pages.json'), 'utf8')).length > 0;
+// The chunks main.js fetches together once idle, for a page whose sources stream (glue.mjs `warmChunks`).
+const warm = warmChunks(prepare, !!captured?.facts.streams);
 vgen.write('main.js', [
   ...(documents ? ["import './page-checkpoint.js';"] : []), ...(ts && !seamLazy ? ["import './held-hooks.js';"] : []),
   ...(ts || rustLinked ? ["import './store.js';"] : []), // the store's persistence, for the only code that uses it
@@ -672,6 +675,8 @@ vgen.write('main.js', [
   // The served plan's digest, which a development page's `perf` names (LLP 1079 D2).
   ...(production ? [] : [`  exact.plan = ${JSON.stringify(createHash('sha256').update(readFileSync(planFile)).digest('hex'))};`, "  exact.goTo = goTo;", "  develop(exact).catch(console.error);", "  if (clock.agent) exact.ready = import('./agent.js').then(m => m.install(exact));", "  else exact.attachReads = () => import('./agent.js').then(m => m.install(exact, { passive: true }));"]),
   ...(containerHatches ? ["  requestAnimationFrame(() => requestAnimationFrame(() => import('./hatches.js').then(m => m.containers())));"] : []),
+  // With languages, `go` starts the app in its language, once (language-assets.js): the stream's chunks warm from the start.
+  ...(warm.length && languages ? [`  requestAnimationFrame(() => (globalThis.requestIdleCallback ?? setTimeout)(() => { ${warm.map(f => `import('${f}').catch(() => {});`).join(' ')} }));`] : []),
   symbolsFirst ? "  const owed = first(); if (owed) { const was = exact.ready; exact.ready = owed.then(() => was === true ? (exact.ready = true) : was); } booted?.(exact.ready);" : "  booted?.(exact.ready);",
   "};",
   "const start = defer => { const state = app(defer); if (state !== null) finish(state); };",
@@ -730,7 +735,10 @@ vgen.write('main.js', [
   // waits for (asked for above), leaving authored `import()` chunks to load on demand (LLP 1047.003 D3, expo/exact#2314).
   // A document that waited for the reader (no preload in its head) prepares them the same way.
   // `prepareChunks`, below, writes their names here as Rolldown renders the entry.
-  `for (const name of __EXACT_DEFERRED_CHUNKS__) document.head.append(Object.assign(document.createElement('link'), { rel: 'modulepreload', fetchPriority: 'low', href: new URL(name, import.meta.url).href }));`,
+  ...(prepare === 'all' ? [`for (const name of __EXACT_DEFERRED_CHUNKS__) document.head.append(Object.assign(document.createElement('link'), { rel: 'modulepreload', fetchPriority: 'low', href: new URL(name, import.meta.url).href }));`] : []),
+  // `"used"`: none is prepared. A page whose sources stream fetches the stream's chunks together once idle after its first
+  // render (glue.mjs `warmChunks`), so its first stream waits on no code; a failed fetch is the stream's to report.
+  ...(warm.length && !languages ? [`go(() => requestAnimationFrame(() => (globalThis.requestIdleCallback ?? setTimeout)(() => { ${warm.map(f => `import('${f}').catch(() => {});`).join(' ')} })));`] : []),
 ].join('\n'));
 for (const f of ['agent.js', 'boot-fonts.js', 'check.js', 'perf.js', 'seam.js', 'ts-seed.js', 'rust-data.js', 'rust-host.js', 'rust-link.js', 'canvas-capture.js', 'list.js', 'list-reveal.js', 'list-slack.js', 'list-visible.js', 'list-text.js', 'served-keys.js', 'facts.js', 'output.js', 'store.js', 'fetches.js', 'modules.js', 'declared-values.js', 'permissions.js', 'sheets.js', 'samples.js', 'wakes.js', 'reach.js', 'devices.js', 'members.js', 'arrival.js', 'calls.js', 'update.js', 'spans.js', 'package-session.js', 'views.js', 'pictures.js', 'markdown.js', 'image-link.js', 'symbols-link.js', 'symbols.js', 'image-source.js', 'image-pass.js', 'motion.js', 'drag-target.js', 'transform.js', 'svg-transform.js', 'dataset.js', 'format.js', 'format-locale.js', 'hatches.js', 'arrange.js', 'reorder.js', 'flow.js', 'native.js', 'shared.js', 'store-reader.js', 'iframes.js', 'list-items.js', 'button-fill.js']) stageJs(f);
 vgen.bindConstants([['modules.js', 'APP_ASSETS', appAssets]]);
@@ -1211,10 +1219,10 @@ let seamChunk = null, storeKeyChunk = null, symbolsChunk = null, preparedChunks 
 const pageEntry = chunk => chunk.isEntry && chunk.facadeModuleId === resolve(gen, 'main.js');
 const prepareChunks = { name: 'exact-prepare-chunks', renderChunk(code, chunk, _options, meta) {
   if (!pageEntry(chunk)) return null;
-  const deferred = deferredChunks(chunk.fileName, meta.chunks, ownGeneratedModule, id => this.getModuleInfo(id));
-  deferredCount = deferred.length;
+  const deferred = prepare === 'all' ? deferredChunks(chunk.fileName, meta.chunks, ownGeneratedModule, id => this.getModuleInfo(id)) : null;
+  deferredCount = deferred?.length ?? 0;
   const edits = new RolldownMagicString(code), sheetName = cutSheet(Object.values(meta.chunks)); // cut either way; named only by a rendered page's entry
-  for (const [place, value] of [['__EXACT_DEFERRED_CHUNKS__', JSON.stringify(deferred)], ...(documents ? [['__EXACT_SHEET__', sheetName]] : [])]) {
+  for (const [place, value] of [...(deferred ? [['__EXACT_DEFERRED_CHUNKS__', JSON.stringify(deferred)]] : []), ...(documents ? [['__EXACT_SHEET__', sheetName]] : [])]) {
     const at = code.indexOf(place);
     if (at < 0 || code.indexOf(place, at + place.length) >= 0) throw new Error(`host/web-js/build.mjs: the entry has no one place for ${place}`);
     edits.overwrite(at, at + place.length, value);
@@ -1224,7 +1232,7 @@ const prepareChunks = { name: 'exact-prepare-chunks', renderChunk(code, chunk, _
   if (!production) return;
   const emitted = Object.fromEntries(Object.entries(bundle).filter(([, file]) => file.type === 'chunk'));
   const entry = Object.values(emitted).find(pageEntry);
-  preparedChunks = entry ? deferredChunks(entry.fileName, emitted, ownGeneratedModule, id => this.getModuleInfo(id)) : [];
+  preparedChunks = entry && prepare === 'all' ? deferredChunks(entry.fileName, emitted, ownGeneratedModule, id => this.getModuleInfo(id)) : [];
 } };
 let nativeChunk = null;
 {
