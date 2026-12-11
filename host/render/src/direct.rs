@@ -70,6 +70,7 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
     let paints_boot = route_at(plan, location).is_some_and(|r| r.paint == PaintPolicy::Boot);
     let defer_media = tables.is_some_and(|t| !t.media.is_empty());
     let mut boot: Option<Boot> = None;
+    let settle_start = std::time::Instant::now();
     let mut page = {
         let mut on_boot = |runner: &mut exact_runner::Runner<crate::Anonymous<D>>| {
             if runner.pending().is_empty() {
@@ -136,6 +137,8 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
             Ids::Any,
         )?
     };
+    let settle_ms = settle_start.elapsed().as_secs_f64() * 1000.0;
+    let project_start = std::time::Instant::now();
     let tree = match page.runner.document_tree() {
         Ok(tree) => tree,
         Err(why) => {
@@ -312,6 +315,8 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
             persisted_state: crate::persisted_state(plan),
             drew,
             failed,
+            settle_ms,
+            project_ms: project_start.elapsed().as_secs_f64() * 1000.0,
         },
         body,
         boot,

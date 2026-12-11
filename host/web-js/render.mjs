@@ -827,11 +827,12 @@ export function viewportCacheKey(viewport, fields, readsInput = false) {
 const PAGE_HEADERS = ['x-exact-faults', 'cache-control', 'user-agent', 'sec-fetch-dest', 'viewport-width', 'sec-ch-ua-mobile',
   'sec-ch-viewport-width', 'sec-ch-viewport-height', 'sec-ch-prefers-color-scheme', 'sec-ch-prefers-reduced-motion', 'sec-ch-prefers-reduced-transparency'];
 
-export function pageServer(dist, render = renderer(dist), log = console.log) {
+export function pageServer(dist, render = renderer(dist), log = console.log, { serverTiming = process.env.EXACT_TRACE === '1' } = {}) {
   const cache = new Map();
   // Exact viewport fields the plan reads, from its first render: only those fields enter Accept-CH, Vary, and cache keys.
   let viewportFields = [], input = false;
   const brotli = header => /\bbr\b/.test(header('accept-encoding') ?? '');
+  const timingHeader = value => (serverTiming && value ? { 'server-timing': value } : {});
   const varies = extra => {
     const vh = viewportHeaders(viewportFields, input);
     return {
@@ -840,8 +841,8 @@ export function pageServer(dist, render = renderer(dist), log = console.log) {
       ...extra,
     };
   };
-  const send = (header, html, status, cacheControl, contentType = 'text/html; charset=utf-8') => {
-    const headers = varies({ 'content-type': contentType, 'cache-control': cacheControl, ...(status === 503 ? { 'retry-after': '1' } : {}) });
+  const send = (header, html, status, cacheControl, contentType = 'text/html; charset=utf-8', timing = null) => {
+    const headers = varies({ 'content-type': contentType, 'cache-control': cacheControl, ...(status === 503 ? { 'retry-after': '1' } : {}), ...timingHeader(timing) });
     if (!brotli(header)) return { status, headers, body: html };
     headers['content-encoding'] = 'br';
     return { status, headers, body: brotliCompressSync(html, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } }) };
@@ -870,7 +871,9 @@ export function pageServer(dist, render = renderer(dist), log = console.log) {
     }
     const t = performance.now(), hit = !driven && cache.get(key());
     const asked = directives(header('cache-control')), revalidate = asked.has('no-cache') || asked.has('no-store') || Number(asked.get('max-age')) === 0;
-    if (hit && hit.until > Date.now() && !revalidate) return send(header, hit.html, hit.status, hit.cacheControl);
+    if (hit && hit.until > Date.now() && !revalidate) {
+      return send(header, hit.html, hit.status, hit.cacheControl, 'text/html; charset=utf-8', `cache;desc="hit", exact-total;dur=${(performance.now() - t).toFixed(2)}`);
+    }
     const begun = await render.begin(location, viewport, faults);
     viewportFields = Array.isArray(begun.viewportFields)
       ? begun.viewportFields
@@ -905,7 +908,12 @@ export function pageServer(dist, render = renderer(dist), log = console.log) {
         try { out.close(); } catch {}
         if (page.error) log(`render ${location} 500 ${page.error.message}`); else keep({ ...page, flushed: true });
       }, cancel() { z?.destroy?.(); } });
-      const headers = varies({ 'content-type': 'text/html; charset=utf-8', 'cache-control': driven || begun.policy === 'request' ? 'no-store' : 'private, no-cache' });
+      const headMs = performance.now() - t;
+      const headers = varies({
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': driven || begun.policy === 'request' ? 'no-store' : 'private, no-cache',
+        ...timingHeader(`exact-head;dur=${headMs.toFixed(2)}, exact-stream;desc="early"`),
+      });
       if (br) headers['content-encoding'] = 'br';
       return { status: 200, headers, body };
     }
@@ -915,7 +923,17 @@ export function pageServer(dist, render = renderer(dist), log = console.log) {
       return send(header, `<!doctype html>\n${UNAVAILABLE}`, 500, 'no-store');
     }
     keep(page);
-    return send(header, page.html, page.status, !driven && shared(page) && page.status === 200 ? 'public, max-age=0, s-maxage=60' : 'no-store');
+    const cacheDesc = begun.policy === 'cached' ? 'miss' : 'bypass';
+    const renderMs = typeof page.render === 'number' ? page.render : 0;
+    const totalMs = performance.now() - t;
+    return send(
+      header,
+      page.html,
+      page.status,
+      !driven && shared(page) && page.status === 200 ? 'public, max-age=0, s-maxage=60' : 'no-store',
+      'text/html; charset=utf-8',
+      `cache;desc="${cacheDesc}", exact-render;dur=${renderMs.toFixed(2)}, exact-total;dur=${totalMs.toFixed(2)}`,
+    );
   };
 }
 
@@ -928,7 +946,11 @@ const UNKEPT = { status: 404, body: "These answers are no longer kept; the page 
  * two renames the generation is in neither place: a read waits while the swap holds `dist.lock`, up to a second, and
  * the page is then a 503. Null for a build with no server bundle (`--render none`), or a generation no longer kept,
  * whose `render=request` and `cached` routes are then served their shell. */
-export function sitePages(dist, { pageServer: makeServer = (read, id) => pageServer(dist, renderer(dist, { read, generation: id })) } = {}) {
+export function sitePages(dist, { serverTiming, pageServer: makeServer = (read, id) => {
+  const r = renderer(dist, { read, generation: id });
+  const emitTiming = serverTiming ?? (process.env.EXACT_TRACE === '1' || r.production === false);
+  return pageServer(dist, r, console.log, { serverTiming: emitTiming });
+} } = {}) {
   const swapping = () => lockHeld(dist + '.lock');
   const treeOf = id => generationOf(dist) === id ? dist : resolve(dist + '.gen', id);
   // `op(tree)` on generation `id`'s tree: its answer when that tree was the generation's from before it to after it.
@@ -966,7 +988,7 @@ export function sitePages(dist, { pageServer: makeServer = (read, id) => pageSer
       const render = serverOf(id ?? null), page = render && await render(location, asked);
       if (!page) return null;
       const { status, headers, body } = page;
-      const sent = { status, contentType: headers['content-type'], cacheControl: headers['cache-control'], vary: headers.vary, acceptCH: headers['accept-ch'], retryAfter: headers['retry-after'] };
+      const sent = { status, contentType: headers['content-type'], cacheControl: headers['cache-control'], vary: headers.vary, acceptCH: headers['accept-ch'], retryAfter: headers['retry-after'], serverTiming: headers['server-timing'] };
       return body instanceof ReadableStream ? { ...sent, stream: body } : { ...sent, html: Buffer.from(body).toString('utf8') };
     } catch (error) {
       if (error.gone) return null;

@@ -347,6 +347,8 @@ mod tests {
             persisted_state: Default::default(),
             drew: false,
             failed: Vec::new(),
+            settle_ms: 0.0,
+            project_ms: 0.0,
         };
         let buffered = body_js(shell, &js_page, &rendered, false, false, None);
         let dyn_at = buffered

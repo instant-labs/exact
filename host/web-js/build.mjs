@@ -61,7 +61,7 @@ if (given) process.env.EXACT_APP_DIR = given;
 const app = given ? basename(given) : args[0];
 const buildEpoch = sourceDateEpoch(process.env);
 const opt = (name) => { const i = args.indexOf(name); return i < 0 ? null : args[i + 1]; };
-if (!app) await fail('usage: bun host/web-js/build.mjs <app> [--plan <app.plan> | --contract <file> | --frame <file>] [--out <dir>] [--inline] [--render rust|js|none] [--page-sources skip] [--check [--native]]', 2);
+if (!app) await fail('usage: bun host/web-js/build.mjs <app> [--plan <app.plan> | --contract <file> | --frame <file>] [--out <dir>] [--inline] [--profile] [--sizes [--json]] [--render rust|js|none] [--page-sources skip] [--check [--native]]', 2);
 const callerCwd = process.cwd();
 const appDir = process.env.EXACT_APP_DIR ? resolve(process.env.EXACT_APP_DIR) : resolve(root, 'apps', app);
 const pathOption = (flag, base = callerCwd) => webPathArgument(args, base, flag);
@@ -97,7 +97,9 @@ const production = args.includes('--production');
 // What this build is, for exactDelivery(): the version the build names, and whether it is a production one (`--production`).
 const version = { version: process.env.EXACT_VERSION ?? '', buildNumber: process.env.EXACT_BUILD_NUMBER ?? '', production };
 if (frame && (production || planPath || contractPath || dataPath)) await fail('--frame takes one app-owned Contract file for a development build', 2);
+const profile = args.includes('--profile') || process.env.EXACT_TRACE === '1';
 const sizes = args.includes('--sizes');
+const sizesJson = sizes && args.includes('--json');
 // `--dev` (host/web-js/dev.mjs) links the typed state checkpoint hooks.
 const devReload = args.includes('--dev') || !!servedFrame;
 if (production && devReload) await fail('--production and --dev are mutually exclusive', 2);
@@ -346,6 +348,7 @@ const vgen = createVirtualGen(root, here, gen, !buildCache.disabled);
 const hostSrc = p => readHostText(p, !buildCache.disabled);
 const runtime = ['rt.js', 'clock.js', 'resources.js', 'tree.js', 'events.js', 'pieces.js', 'mount.js', 'yield.js', 'read-mask.js', 'commit-phase.js', 'strings.js', 'request-send.js', 'presence-bindings.js', 'rows.js', 'resource-inspection.js', 'rt-link.js', 'generation-reload.js', 'elements.js', 'editor.js', 'live-time.js', 'font-family.js', 'control-font-size.js', 'observers.js', 'grid.js', 'overlay.js', 'roster.js', 'router.js', 'route-pattern.js', 'document-places.js', 'schedule.js', 'each.js', 'timer-waits.js', 'timer-observations.js', 'budget.js', 'shape.js', 'pointer.js', 'document.js', 'document-scroll.js', 'head-tags.js', 'theme-color.js', 'media.js', 'links.js', 'commands.js', 'focus.js', 'backdrop.js', 'persist.js', 'chosen.js', 'modes.js', 'follow.js', 'zoom.js', 'portal.js', 'beat.js', 'regions.js', 'declarations.js', 'said.js', 'held.js', 'uploads.js', 'lower.js'];
 if (languages) runtime.push('language-assets.js', 'chosen-language.js', 'fetch-table.js', 'sha256.js');
+if (profile) runtime.push('trace.js');
 const stageJs = (from, to = from) => vgen.stageJs(from, to);
 for (const f of runtime) stageJs((f === 'timer-observations.js' || f === 'sha256.js') ? '../web/' + f : f, f);
 if (production) vgen.write('resources.js', vgen.read('resources.js').replace("import { takeSourceFault, takeSourceAnswer } from './faults.js';", 'const takeSourceFault = () => null, takeSourceAnswer = () => null;'));
@@ -623,6 +626,7 @@ const seamLazy = production && ts && !existsSync(resolve(gen, 'sends.flag')) && 
 // The chunks main.js fetches together once idle, for a page whose sources stream (glue.mjs `warmChunks`).
 const warm = warmChunks(prepare, !!captured?.facts.streams);
 vgen.write('main.js', [
+  ...(profile ? ["import { installTrace } from './trace.js'; installTrace();"] : []),
   ...(documents ? ["import './page-checkpoint.js';"] : []), ...(ts && !seamLazy ? ["import './held-hooks.js';"] : []),
   ...(ts || rustLinked ? ["import './store.js';"] : []), // the store's persistence, for the only code that uses it
   ...(!ts && rustLinked ? ["import { canvasCommitted } from './rt.js'; import { rt as Link } from './rt-link.js'; Link.canvasCommitted = canvasCommitted;"] : []), // a Rust request's canvas capture (admission.js; ts-link.js for app.ts)
@@ -1075,7 +1079,7 @@ const onLog = (level, log) => {
 // The renderer uses vm.Script, which cannot parse import.meta. Inline dynamic imports into its single script.
 const markdownReaders = existsSync(resolve(gen, 'markdown.flag'));
 const { choosesScheme, persisted = [[], []], commitTraps = false, offersTools = false } = await import(pathToFileURL(resolve(gen, 'names.js')).href + `?n=${++importNonce}`);
-const versionDefines = { 'globalThis.__exactFetchSelf': String(fetchSelfGranted), 'globalThis.__exactVersion': JSON.stringify(version.version), 'globalThis.__exactBuildNumber': JSON.stringify(version.buildNumber), 'globalThis.__exactProduction': JSON.stringify(version.production), 'globalThis.__exactCommitTraps': String(commitTraps) };
+const versionDefines = { 'globalThis.__exactFetchSelf': String(fetchSelfGranted), 'globalThis.__exactVersion': JSON.stringify(version.version), 'globalThis.__exactBuildNumber': JSON.stringify(version.buildNumber), 'globalThis.__exactProduction': JSON.stringify(version.production), 'globalThis.__exactCommitTraps': String(commitTraps), 'globalThis.__exactProfile': String(profile) };
 const literalModuleURLs = code => [...code.matchAll(/new\s+URL\(\s*['"]([^'":/#][^'"]*)['"]\s*,\s*import\.meta\.url\s*\)/g)].map(match => match[1]);
 const moduleImports = code => new Bun.Transpiler({ loader: 'js' }).scanImports(code).map(entry => entry.path).filter(path => path.startsWith('.'));
 const publicDependency = (from, specifier) => posix.resolve('/', posix.dirname(from), specifier).slice(1);
@@ -1211,7 +1215,7 @@ if (languages) {
 // 25.8 → 23.6 KB, the feed bench's 30.9 → 27.9, the grid's 19.3 → 18.1),
 // bytes a page downloads before its runtime is up.
 const preloadModules = [];
-let seamChunk = null, storeKeyChunk = null, symbolsChunk = null, preparedChunks = [], deferredCount = 0;
+let seamChunk = null, storeKeyChunk = null, symbolsChunk = null, preparedChunks = [], deferredCount = 0, emittedChunkNames = [];
 // The chunks the entry prepares as it starts (main.js, above): non-eager build splits and the chunks they statically
 // import, never chunks reached only from authored `import()`s (LLP 1047.003 D3, expo/exact#2314). Their names, and
 // the sheet's, are written into the entry as Rolldown renders it, before it is minified and named, so the entry's
@@ -1263,6 +1267,7 @@ let nativeChunk = null;
   // page.rs `ASKS`), and symbols.js alike, fetched for a source that names a symbol and run when one does (`symbolsFirst`). The store's key is in a chunk of its own, which a file grant's head names.
   [seamChunk, storeKeyChunk, symbolsChunk] = ['ts-data.js', 'storage-environment.js', 'symbols.js'].map(f => built.output.find(file => file.type === 'chunk' && !preloadModules.includes(file.fileName) && file.moduleIds.includes(resolve(gen, f)))?.fileName ?? null);
   // The entry under the name it had, and each chunk, which had no other, under its own.
+  emittedChunkNames = [...chunks.keys()];
   for (const name of chunks.keys()) contentFiles[name === entry.fileName ? 'app.js' : name] = name;
   // What ts-data.js loads the page module's host with after first paint (`pageModule`).
   nativeChunk = built.output.find(file => file.type === 'chunk' && file.facadeModuleId === resolve(gen, 'native.js'))?.fileName ?? null;
@@ -1323,6 +1328,32 @@ const preloads = fonts + splash.preloads + preloadModules.filter(f => !args.incl
 writeFileSync(resolve(out, contentFiles['style.css']), sheet);
 writeFileSync(resolve(gen, 'page-style.json'), JSON.stringify(rules.map(rule => rule.slice(0, 3))));
 writeFileSync(resolve(gen, 'sheet-cut.json'), JSON.stringify([...unused].sort()));
+if (sizesJson) {
+  const brotli11 = buf => brotliCompressSync(buf, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: buf.length } }).length;
+  const entryFile = contentFiles['app.js'];
+  const entryBuf = readFileSync(resolve(out, entryFile));
+  const sheetFile = contentFiles['style.css'];
+  const sheetBuf = Buffer.from(sheet);
+  const deferred = emittedChunkNames
+    .filter(name => name !== entryFile)
+    .map(file => {
+      const buf = readFileSync(resolve(out, file));
+      return { file, bytes: buf.length, brotliBytes: brotli11(buf) };
+    });
+  const profileLeakRe = /__exactTrace(?:Hooks)?|Exact Runtime/;
+  const zeroProfileLeak = !profile && emittedChunkNames.every(file => !profileLeakRe.test(readFileSync(resolve(out, file), 'utf8')));
+  writeFileSync(resolve(out, '.exact-sizes.json'), JSON.stringify({
+    entry: entryFile,
+    entryBytes: entryBuf.length,
+    entryBrotliBytes: brotli11(entryBuf),
+    sheet: sheetFile,
+    sheetBytes: sheetBuf.length,
+    sheetBrotliBytes: brotli11(sheetBuf),
+    deferredChunks: deferred,
+    profile,
+    zeroProfileLeak,
+  }, null, 2) + '\n');
+}
 // The app's part of the render server's CSP (LLP 1048.000 D11), which it reads at start.
 const storeKey = headStatePrefix + '#locale';
 const languageScript = languages ? await languageHead(gen, languages.names, languages.choosesLocale ? storeKey : null, contentFiles['app.js'], [vgen.plugin()]) : '';

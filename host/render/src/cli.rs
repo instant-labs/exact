@@ -55,7 +55,8 @@ use super::*;
 /// JSON to stdout.
 ///
 /// `--serve <dist> [--port <n>] [--renders <n>] [--queue <n>] [--lifetime
-/// <s>] [--generations <dir>] [--inline-checkpoints] [--pages-only]` is the
+/// <s>] [--generations <dir>] [--inline-checkpoints] [--pages-only]
+/// [--server-timing]` is the
 /// server instead ([`Server`]): the built web app on loopback, its plan the
 /// dist's own `app.plan` unless `--plan` names one; `--generations` keeps builds at their
 /// versioned URLs and sends deltas between them ([`Serve::generations`]);
@@ -106,9 +107,10 @@ pub fn main_with<D: DataSource + 'static>(
     let mut own_server = None::<String>;
     let mut inline_checkpoints = false;
     let mut pages_only = false;
+    let mut server_timing = std::env::var("EXACT_TRACE").as_deref() == Ok("1");
     let (mut port, mut renders, mut queue, mut lifetime) = (0u16, 4usize, 32usize, 60u64);
     let usage = || {
-        eprintln!("usage: render [--plan <app.plan>] [--viewport <w>x<h>] [--name <name>] [--origin <url>] [--deadline <ms>] [--assets <dir>] [--own-server <origin>] ([--shell <index.html>] [--compare] [--strict-cache] (--build | <location>…) | --csp-json <dist> [--grants <path>] [--origin <url>] | --serve <dist> [--port <n>] [--renders <n>] [--queue <n>] [--lifetime <s>] [--generations <dir>] [--inline-checkpoints] [--pages-only])");
+        eprintln!("usage: render [--plan <app.plan>] [--viewport <w>x<h>] [--name <name>] [--origin <url>] [--deadline <ms>] [--assets <dir>] [--own-server <origin>] ([--shell <index.html>] [--compare] [--strict-cache] (--build | <location>…) | --csp-json <dist> [--grants <path>] [--origin <url>] | --serve <dist> [--port <n>] [--renders <n>] [--queue <n>] [--lifetime <s>] [--generations <dir>] [--inline-checkpoints] [--pages-only] [--server-timing])");
         ExitCode::from(2)
     };
     while let Some(arg) = args.next() {
@@ -170,6 +172,7 @@ pub fn main_with<D: DataSource + 'static>(
             "--strict-cache" => strict_cache = true,
             "--inline-checkpoints" => inline_checkpoints = true,
             "--pages-only" => pages_only = true,
+            "--server-timing" => server_timing = true,
             "--compare" => compare = true,
             "--serve" => match args.next() {
                 Some(dist) => serve = Some(dist.into()),
@@ -314,6 +317,7 @@ pub fn main_with<D: DataSource + 'static>(
             generations,
             inline_checkpoints,
             pages_only,
+            server_timing,
         };
         let server = match Server::bind_named(config, decoded, &grants, &rendered) {
             Ok(server) => server,

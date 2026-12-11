@@ -65,6 +65,7 @@ impl MultiServe {
             generations: None,
             inline_checkpoints: self.inline_checkpoints,
             pages_only: self.pages_only,
+            server_timing: std::env::var("EXACT_TRACE").as_deref() == Ok("1"),
         }
     }
 }
