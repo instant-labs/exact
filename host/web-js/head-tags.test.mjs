@@ -63,6 +63,43 @@ test('each tag names its attribute: a property for Open Graph, a name otherwise,
     'name twitter:image']);
 });
 
+test('headTags emits og:locale and gates og:image:* on non-empty crawlable image', () => {
+  const twin = new Function(`${glueDeclarations(readFileSync(new URL('../web/document-glue.js', import.meta.url), 'utf8'), ['headTags'])}\nreturn headTags;`)();
+  const withImage = {
+    locale: 'en_US',
+    image: '/og.png',
+    imageType: 'image/png',
+    imageWidth: '1200',
+    imageHeight: '630',
+  };
+  const expected = [
+    ['property', 'og:type', 'website'],
+    ['property', 'og:site_name', 'App'],
+    ['property', 'og:locale', 'en_US'],
+    ['property', 'og:title', 'Home'],
+    ['property', 'og:url', 'https://example.com/'],
+    ['property', 'og:image', 'https://example.com/og.png'],
+    ['property', 'og:image:type', 'image/png'],
+    ['property', 'og:image:width', '1200'],
+    ['property', 'og:image:height', '630'],
+    ['name', 'twitter:card', 'summary_large_image'],
+    ['name', 'twitter:title', 'Home'],
+    ['name', 'twitter:image', 'https://example.com/og.png'],
+  ];
+  expect(headTags(withImage, 'Home', 'App', '/', 'https://example.com', null)).toEqual(expected);
+  expect(twin(withImage, 'Home', 'App', '/', 'https://example.com')).toEqual(expected);
+
+  // Without an image (or with a non-crawlable image), og:image:* are omitted while og:locale stays.
+  for (const image of [undefined, '', 'javascript:alert(1)']) {
+    const head = { ...withImage, image };
+    const jsTags = headTags(head, 'Home', 'App', '/', 'https://example.com', null);
+    const glueTags = twin(head, 'Home', 'App', '/', 'https://example.com');
+    expect(jsTags).toEqual(glueTags);
+    expect(jsTags.some(([k, n, v]) => k === 'property' && n === 'og:locale' && v === 'en_US')).toBe(true);
+    expect(jsTags.every(([, n]) => !n.startsWith('og:image:'))).toBe(true);
+  }
+});
+
 // A page moved to another view, against a render of that view.
 const MOVES = `routes nav
   home "/" render=build activate=idle

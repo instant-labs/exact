@@ -557,9 +557,14 @@ function headTags(head, title, name, location, origin) {
   const description = head.description || null, canonical = url(head.canonical), image = url(head.image);
   return [
     ["name", "description", description], ["name", "robots", head.robots || null], ["rel", "canonical", canonical],
-    ["property", "og:type", "website"], ["property", "og:site_name", name], ["property", "og:title", title],
-    ["property", "og:description", description], ["property", "og:url", url(head.url) ?? canonical ?? (origin ? url(location) : null)],
-    ["property", "og:image", image], ["name", "twitter:card", image ? "summary_large_image" : "summary"],
+    ["property", "og:type", "website"], ["property", "og:site_name", name], ["property", "og:locale", head.locale || null],
+    ["property", "og:title", title], ["property", "og:description", description],
+    ["property", "og:url", url(head.url) ?? canonical ?? (origin ? url(location) : null)],
+    ["property", "og:image", image],
+    ["property", "og:image:type", image ? (head.imageType || null) : null],
+    ["property", "og:image:width", image ? (head.imageWidth || null) : null],
+    ["property", "og:image:height", image ? (head.imageHeight || null) : null],
+    ["name", "twitter:card", image ? "summary_large_image" : "summary"],
     ["name", "twitter:title", title], ["name", "twitter:description", description], ["name", "twitter:image", image],
     ...languages,
   ].filter(tag => tag[2] != null);

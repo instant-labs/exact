@@ -28,18 +28,24 @@ export function languagePairs(text) {
 /** The tags in a render's order, each `[key, name, value]`: `<meta key="name" content="value">`, the canonical
  * `<link rel="canonical" href="value">`, and after the rest each of the page's other languages, `<link rel="alternate"
  * hreflang="name" href="value">` (`key` `hreflang`). `head` holds the active head's `description`, `robots`,
- * `canonical`, `url`, `image` and `languages`, an empty one being none; `title` is the page's and `name` the app's.
- * `og:url` is the head's `url`, else the canonical, else `location`, the page's address under its mount, where the
- * manifest gives an origin. A language's URL is made absolute as the canonical is, and one that does not navigate is
- * none. */
+ * `canonical`, `url`, `image`, `imageType`, `imageWidth`, `imageHeight`, `locale` and `languages`, an empty one being
+ * none; `title` is the page's and `name` the app's. `og:url` is the head's `url`, else the canonical, else `location`,
+ * the page's address under its mount, where the manifest gives an origin. `og:image:type`, `og:image:width`, and
+ * `og:image:height` are emitted only when `image` is non-empty and crawlable. A language's URL is made absolute as the
+ * canonical is, and one that does not navigate is none. */
 export function headTags(head, title, name, location, origin, mounted) {
   const url = v => v ? crawlable(v, origin, mounted) : null;
   const description = head.description || null, canonical = url(head.canonical), image = url(head.image);
   return [
     ['name', 'description', description], ['name', 'robots', head.robots || null], ['rel', 'canonical', canonical],
-    ['property', 'og:type', 'website'], ['property', 'og:site_name', name], ['property', 'og:title', title],
-    ['property', 'og:description', description], ['property', 'og:url', url(head.url) ?? canonical ?? (origin ? crawlable(location, origin) : null)],
-    ['property', 'og:image', image], ['name', 'twitter:card', image ? 'summary_large_image' : 'summary'],
+    ['property', 'og:type', 'website'], ['property', 'og:site_name', name], ['property', 'og:locale', head.locale || null],
+    ['property', 'og:title', title], ['property', 'og:description', description],
+    ['property', 'og:url', url(head.url) ?? canonical ?? (origin ? crawlable(location, origin) : null)],
+    ['property', 'og:image', image],
+    ['property', 'og:image:type', image ? (head.imageType || null) : null],
+    ['property', 'og:image:width', image ? (head.imageWidth || null) : null],
+    ['property', 'og:image:height', image ? (head.imageHeight || null) : null],
+    ['name', 'twitter:card', image ? 'summary_large_image' : 'summary'],
     ['name', 'twitter:title', title], ['name', 'twitter:description', description], ['name', 'twitter:image', image],
     ...languagePairs(head.languages).map(([language, href]) => ['hreflang', language, url(href)]),
   ].filter(tag => tag[2] != null);

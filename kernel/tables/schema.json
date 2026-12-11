@@ -2530,6 +2530,30 @@
       "name": "headLanguages",
       "kind": "str",
       "_comment": "`head languages=`: the page in other languages, a language tag and its URL each, separated by white space; each pair a `<link rel=\"alternate\" hreflang>`."
+    },
+    {
+      "id": 399,
+      "name": "headLocale",
+      "kind": "str",
+      "_comment": "`head locale=`: the page's OpenGraph locale (og:locale), e.g. `en_US`."
+    },
+    {
+      "id": 400,
+      "name": "headImageType",
+      "kind": "str",
+      "_comment": "`head imageType=`: the share image's MIME type (og:image:type), emitted only when `image` is non-empty."
+    },
+    {
+      "id": 401,
+      "name": "headImageWidth",
+      "kind": "str",
+      "_comment": "`head imageWidth=`: the share image's pixel width (og:image:width), emitted only when `image` is non-empty."
+    },
+    {
+      "id": 402,
+      "name": "headImageHeight",
+      "kind": "str",
+      "_comment": "`head imageHeight=`: the share image's pixel height (og:image:height), emitted only when `image` is non-empty."
     }
   ],
   "_enums": "Wire discriminant is the 0-based index. An unknown discriminant is a typed decode rejection, never a fallback. refused: keywords the wire carries and the compiler refuses an author, because no presenter builds them (LLP 1043.000 §3 D1); `contract vocab` lists the others. No wire reads it, so it is outside the digest.",
