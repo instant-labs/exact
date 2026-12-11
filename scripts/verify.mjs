@@ -627,23 +627,26 @@ export function selectVerifyFiles(appDir, specs, all = null) {
 }
 
 /** `running`: the app server verify started, which each test restarts empty (agent-test.mjs `runTests`). `files` in
- * place of the authored ones (`selectVerifyFiles`); `url`, a web build a caller serves, which the tests open on in place
- * of the one the driver serves; `touch`, the iOS driver's touch runner (`hostOpen`). `before(s, t)` runs on each
- * test's end screen ahead of verify's own checks there, which see the screen it leaves; what it gives is the end's
- * `before`. */
+ * place of the authored ones (`selectVerifyFiles`), each a path or `{ file, testIndices }`, which runs only the file's
+ * tests at those zero-based ordinals (`runTests`), numbered in `results` by their place among them; `url`, a web build
+ * a caller serves, which the tests open on in place of the one the driver serves; `touch`, the iOS driver's touch
+ * runner (`hostOpen`). `before(s, t)` runs on each test's end screen ahead of verify's own checks there, which see the
+ * screen it leaves; what it gives is the end's `before`. */
 export async function tests(host, app, shots, { running, url, files, before, baseline = null, touch } = {}) {
   const { runTests } = await import('./agent-test.mjs');
   const persisted = persistedStates(app.dir);
   files ??= authoredTests(app.dir);
   if (!files.length) return { none: true };
   const atEnd = testEnd(host, shots, persisted, true, { baseline }), out = { passed: 0, failed: 0, results: [] }, errors = [];
-  for (const [i, file] of files.entries()) {
-    const first = out.results.length, label = testLabel(app.dir, file);
+  for (const [i, entry] of files.entries()) {
+    const { file, testIndices } = typeof entry === 'string' ? { file: entry } : entry;
+    const first = out.results.length, label = testLabel(app.dir, file), picked = testIndices && [...new Set(testIndices)].sort((a, b) => a - b);
+    const place = (index) => first + (picked ? picked.indexOf(index) : index);
     const started = new Map();
     let fileStart = Date.now();
     try {
       const r = await runTests({
-        host, file, app: app.selector, running, url, ax: readsAx(host),
+        host, file, testIndices, app: app.selector, running, url, ax: readsAx(host),
         atLine: ({ index }) => { if (!started.has(index)) started.set(index, Date.now()); },
         atResult: (res) => {
           const ms = Date.now() - (started.get(res.index) ?? fileStart);
@@ -654,8 +657,8 @@ export async function tests(host, app, shots, { running, url, files, before, bas
           process.stderr.write(`verify ${host}: ${status} ${quoted(res.name, 40)} (${secs(ms)}${count ? `, ${plural(count, 'finding')}` : ''})\n`);
         },
         atEnd: async (s, t) => {
-          const own = before ? await before(s, { ...t, index: first + t.index }).catch((e) => ({ error: e.message })) : undefined;
-          const end = await atEnd(s, { ...t, index: first + t.index });
+          const own = before ? await before(s, { ...t, index: place(t.index) }).catch((e) => ({ error: e.message })) : undefined;
+          const end = await atEnd(s, { ...t, index: place(t.index) });
           return own === undefined ? end : { ...end, before: own };
         },
         ...(i ? { storage: `test${i}` } : {}), ...hostOpen(host, app, touch),
@@ -1291,7 +1294,7 @@ async function deviceMain(argv, emitJSON, declined, ended) {
         if (running) {
           const { runTests } = await import('./agent-test.mjs');
           const atEnd = testEnd(host, shots, persistedStates(app.dir), false);
-          const replay = await runTests({ host, app: app.selector, file: resolve(app.dir, chosen.file), testIndex: chosen.index, running,
+          const replay = await runTests({ host, app: app.selector, file: resolve(app.dir, chosen.file), testIndices: [chosen.index], running,
             atEnd, ...hostOpen(host, app, touch), replayLaunch: launchOf(chosen.end.launch), replayShots: resolve(shots, 'replay') });
           replayStore = replay.results.find(r => r.store)?.store ?? null;
           if (replay.results.length !== 1 || replay.results[0].skipped || replay.passed + replay.failed !== 1)
