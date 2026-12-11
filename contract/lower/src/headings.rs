@@ -121,3 +121,82 @@ impl crate::Lowerer<'_> {
         Ok(())
     }
 }
+
+/// Whether `attrs` make a heading: a literal `role="heading"`, which `h1`–`h6`
+/// write (LLP 1116.017 D1).
+fn is_heading(attrs: &[contract_syntax::Attr]) -> bool {
+    use contract_syntax::Expr;
+    attrs
+        .iter()
+        .any(|a| a.name == "role" && matches!(&a.value, Expr::Str(v, _) if v == "heading"))
+}
+
+/// Whether a `text` heading is a heading box: HTML's heading holds phrasing
+/// content, a `button` or a `link` among it (an accordion's `<h3><button>`, a
+/// lead's `<h1><a>`), which a text paragraph cannot hold as a run. Such a
+/// heading lowers as a box with its role, level and text style, its children
+/// boxes of their own, and the web writes it as `h1`–`h6`.
+pub(crate) fn heading_box(
+    tag: &str,
+    attrs: &[contract_syntax::Attr],
+    children: &[contract_syntax::Node],
+) -> bool {
+    use contract_syntax::Node;
+    if tag != "text" || !is_heading(attrs) {
+        return false;
+    }
+    Node::walk_with(children, (), |n, ()| match n {
+        Node::Element { .. } | Node::Use { .. } | Node::Children { .. } => [None, None],
+        _ => [Some(()), Some(())],
+    })
+    .any(|(n, ())| matches!(n, Node::Element { tag, .. } if matches!(tag.as_str(), "button" | "link")))
+}
+
+/// A heading box's content: text runs (`text`, `time`, `strong`, `em`), an
+/// `image`, a `button` or a `link`, through `if`, `for` and `match`; never a
+/// box, a paragraph, a list or another heading, and its text is a `text`
+/// child.
+pub(crate) fn check_box(
+    positional: &[contract_syntax::Expr],
+    children: &[contract_syntax::Node],
+    span: contract_syntax::Span,
+) -> Result<(), crate::LowerError> {
+    use contract_syntax::Node;
+    if !positional.is_empty() {
+        return crate::err(
+            "lower-heading-content",
+            "a heading that holds a `button` or a `link` writes its text as a `text` child beside them",
+            span,
+        );
+    }
+    let refused = Node::walk_with(children, (), |n, ()| match n {
+        Node::Element { .. } | Node::Use { .. } | Node::Children { .. } => [None, None],
+        _ => [Some(()), Some(())],
+    })
+    .find_map(|(n, ())| match n {
+        Node::Element { tag, attrs, .. } if tag == "text" && is_heading(attrs) => Some(n),
+        Node::Element { tag, .. } => (!matches!(
+            tag.as_str(),
+            "text" | "time" | "strong" | "em" | "image" | "button" | "link"
+        ))
+        .then_some(n),
+        Node::Use { .. } | Node::Children { .. } => Some(n),
+        _ => None,
+    });
+    match refused {
+        Some(n) => crate::err(
+            "lower-heading-content",
+            match n {
+                Node::Element { tag, attrs, .. } if tag == "text" && is_heading(attrs) => {
+                    "a heading holds no heading: put the inner one beside it".to_string()
+                }
+                Node::Element { tag, .. } => format!(
+                    "a heading holds phrasing content: `text`, `time`, `strong` or `em` runs, an `image`, a `button` or a `link`, not `{tag}`; put it beside the heading"
+                ),
+                _ => "a heading that holds a `button` or a `link` names each child: a component or `children` here could be a box".to_string(),
+            },
+            n.span(),
+        ),
+        None => Ok(()),
+    }
+}

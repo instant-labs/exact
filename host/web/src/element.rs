@@ -378,14 +378,15 @@ fn is_progress_bar(node: &NodeFacts<'_>) -> bool {
 }
 
 /// The element for a node: its type, refined by `semanticTag`. A `<button>`
-/// holds only phrasing content, so there a container — a box, a paragraph,
-/// a heading, a landmark — is a `<span>` with the same style (LLP 1007 §1).
-pub(super) fn tag_for<'a>(node: &NodeRef<'a>, in_button: bool) -> &'a str {
-    tag_of(&node.facts(), in_button)
+/// and a heading hold only phrasing content, so inside one a container — a
+/// box, a paragraph, a heading, a landmark — is a `<span>` with the same
+/// style (LLP 1007 §1).
+pub(super) fn tag_for<'a>(node: &NodeRef<'a>, in_phrasing: bool) -> &'a str {
+    tag_of(&node.facts(), in_phrasing)
 }
 
 /// [`tag_for`], from a node's facts.
-pub fn tag_of<'a>(node: &NodeFacts<'a>, in_button: bool) -> &'a str {
+pub fn tag_of<'a>(node: &NodeFacts<'a>, in_phrasing: bool) -> &'a str {
     // @ref LLP 1024 D2 — a module node is its custom element, by the name
     // the plan carries, checked again: plan bytes are network bytes.
     if let Some(name) = node
@@ -398,7 +399,7 @@ pub fn tag_of<'a>(node: &NodeFacts<'a>, in_button: bool) -> &'a str {
     match element(node) {
         "div" | "main" | "header" | "nav" | "section" | "footer" | "article" | "aside" | "hr"
         | "p" | "blockquote" | "ul" | "ol" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-            if in_button =>
+            if in_phrasing =>
         {
             "span"
         }
@@ -428,10 +429,10 @@ pub(super) fn module_name(name: &str) -> bool {
 }
 
 /// Whether a `<button>` holds the node.
-pub(super) fn in_button(kernel: &Kernel, node: &NodeRef<'_>) -> bool {
+pub(super) fn in_phrasing(kernel: &Kernel, node: &NodeRef<'_>) -> bool {
     let mut parent = node.parent;
     while let Some(p) = parent.and_then(|id| kernel.node(id)) {
-        if element(&p.facts()) == "button" {
+        if phrasing_only(element(&p.facts())) {
             return true;
         }
         parent = p.parent;
@@ -455,7 +456,9 @@ fn element(node: &NodeFacts<'_>) -> &'static str {
         return t;
     }
     match node.node_type {
-        NodeType::View | NodeType::List | NodeType::NativeView => "div",
+        // A heading box (`h3` around its button) is HTML's heading too.
+        NodeType::View => heading_tag(node).unwrap_or("div"),
+        NodeType::List | NodeType::NativeView => "div",
         // @ref LLP 1055 D4 — real inline SVG, created in the SVG namespace.
         NodeType::Svg => "svg",
         NodeType::SvgGroup => "g",
@@ -498,15 +501,7 @@ fn element(node: &NodeFacts<'_>) -> &'static str {
                 // @ref LLP 1069.001 D2 — the select's own options.
                 "option"
             } else {
-                match heading_level(node) {
-                    Some(1) => "h1",
-                    Some(2) => "h2",
-                    Some(3) => "h3",
-                    Some(4) => "h4",
-                    Some(5) => "h5",
-                    Some(6) => "h6",
-                    _ => "div",
-                }
+                heading_tag(node).unwrap_or("div")
             }
         }
         NodeType::Image => "img",
@@ -530,7 +525,7 @@ fn element(node: &NodeFacts<'_>) -> &'static str {
     }
 }
 
-/// A text block's heading level, when it is a heading: `role="heading"`,
+/// A text block's or a box's heading level, when it is a heading: `role="heading"`,
 /// by the kernel's `Props::heading` (LLP 1115.000 D12.5). An `aria-level`
 /// alone makes none, here as on every host: the block stays a `div`, where
 /// Chrome's accessibility tree ignores the level. HTML's `h1`–`h6` carry
@@ -539,10 +534,29 @@ fn element(node: &NodeFacts<'_>) -> &'static str {
 /// stays a bare div's. The tag is fixed at creation; a level bound to data
 /// that changes later still reaches `aria-level`.
 fn heading_level(node: &NodeFacts<'_>) -> Option<i64> {
-    if node.node_type != NodeType::Text || node.is_inline_run() {
+    if !matches!(node.node_type, NodeType::Text | NodeType::View) || node.is_inline_run() {
         return None;
     }
     node.props.heading()
+}
+
+/// A text block's or a box's heading element, `h1`–`h6` by its level.
+fn heading_tag(node: &NodeFacts<'_>) -> Option<&'static str> {
+    Some(match heading_level(node)? {
+        1 => "h1",
+        2 => "h2",
+        3 => "h3",
+        4 => "h4",
+        5 => "h5",
+        6 => "h6",
+        _ => return None,
+    })
+}
+
+/// Whether `element` holds only phrasing content: a `<button>`, or HTML's
+/// heading, which a heading box (`h3` around its button) is.
+pub(super) fn phrasing_only(element: &str) -> bool {
+    matches!(element, "button" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
 }
 
 /// The filter primitives' tags (LLP 1055.000 D14), as `fe` holds them.
@@ -1410,7 +1424,7 @@ impl<D: exact_runner::DataSource> super::Host<D> {
             kernel,
             node,
             css,
-            tag_for(node, m.is_some_and(|m| m.in_button)),
+            tag_for(node, m.is_some_and(|m| m.in_phrasing)),
         );
         let css = folded_css(kernel, node, css, m.is_some_and(|m| m.handled));
         let handled = |c| self.mirror.get(&c).is_some_and(|m| m.handled);

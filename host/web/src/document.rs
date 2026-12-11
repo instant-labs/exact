@@ -536,7 +536,7 @@ fn write<S: Source>(
         out: String::new(),
         links: 0,
         buttons: 0,
-        in_button: 0,
+        phrasing: 0,
         hidden: 0,
         touch: 0,
         select: None,
@@ -708,9 +708,11 @@ struct Walk<'r, 'w, S: Source> {
     /// second starts inside it.
     links: u32,
     buttons: u32,
-    /// Open buttons around the element as declared, whose containers are
-    /// `<span>`s: one `portal` shows elsewhere keeps its declaration's.
-    in_button: u32,
+    /// Open elements that hold only phrasing content, a button or a heading,
+    /// around the element as declared, whose containers are `<span>`s
+    /// (`element::phrasing_only`): one `portal` shows elsewhere keeps its
+    /// declaration's.
+    phrasing: u32,
     /// Open boxes that restrict touch (`element::restricts_touch`): a folded
     /// text under one is an inline box.
     touch: u32,
@@ -770,7 +772,7 @@ impl<S: Source> Walk<'_, '_, S> {
             view: id,
             reason: reason.to_owned(),
         };
-        let tag = tag_of(&node, self.in_button > 0);
+        let tag = tag_of(&node, self.phrasing > 0);
         match tag {
             "a" if self.links > 0 => return Err(refuse("a link inside a link")),
             "button" if self.buttons > 0 => return Err(refuse("a button inside a button")),
@@ -1050,7 +1052,7 @@ impl<S: Source> Walk<'_, '_, S> {
                     &node,
                     owner,
                     in_menu,
-                    self.in_button > 0,
+                    self.phrasing > 0,
                     focus,
                     &implied,
                     self.protocol,
@@ -1233,7 +1235,8 @@ impl<S: Source> Walk<'_, '_, S> {
         let (link, button) = (element == "a", element == "button");
         self.links += u32::from(link);
         self.buttons += u32::from(button);
-        self.in_button += u32::from(button);
+        let phrasing = super::element::phrasing_only(element);
+        self.phrasing += u32::from(phrasing);
         let touch = restricts_touch(&node);
         self.touch += u32::from(touch);
         self.hidden += u32::from(route_hidden);
@@ -1257,7 +1260,7 @@ impl<S: Source> Walk<'_, '_, S> {
                     .map(|c| {
                         let role = list_item_role(&node, Some(&c));
                         // Top layers do not count as modal-card body rows (navigation.js).
-                        let layer = tag_of(&c, self.in_button > 0) == "dialog"
+                        let layer = tag_of(&c, self.phrasing > 0) == "dialog"
                             || c.props.str(PropId::Popover).is_some();
                         (role, if layer { "=\"layer\"" } else { "" })
                     })
@@ -1299,7 +1302,7 @@ impl<S: Source> Walk<'_, '_, S> {
         }
         self.links -= u32::from(link);
         self.buttons -= u32::from(button);
-        self.in_button -= u32::from(button);
+        self.phrasing -= u32::from(phrasing);
         self.touch -= u32::from(touch);
         self.hidden -= u32::from(route_hidden);
         self.out.push_str("</");

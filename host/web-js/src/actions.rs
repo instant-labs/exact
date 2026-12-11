@@ -318,4 +318,104 @@ mod dispatched_tests {
         .js;
         assert!(js.contains(".n=\"bump\";"), "{js}");
     }
+
+    fn document_tag<'r>(root: &'r str, testid: &str) -> Option<&'r str> {
+        let at = root.find(&format!("data-testid=\"{testid}\""))?;
+        Some(&root[root[..at].rfind('<')?..at + root[at..].find('>')?])
+    }
+
+    #[test]
+    fn a_heading_holds_its_button_and_its_link_as_html_s_heading() {
+        struct NoData;
+        impl exact_runner::DataSource for NoData {
+            fn query(
+                &mut self,
+                source: &str,
+                _: &[exact_plan::Value],
+            ) -> Result<exact_plan::Value, exact_runner::DataError> {
+                Err(exact_runner::DataError::UnknownSource(source.into()))
+            }
+        }
+        exact_web::link(exact_web_capabilities::ALL);
+        let plan = contract::compile(concat!(
+            "component App\n  state open: bool = false\n  view\n    column\n",
+            "      h3 testId=\"q\"\n        button testId=\"q-button\" press=flip\n          text testId=\"q-text\" \"Question\"\n",
+            "      h1 testId=\"lead\"\n        text testId=\"lead-pre\" \"Read \"\n        link testId=\"lead-link\" href=\"/x\"\n          text \"the lead\"\n",
+            "      view testId=\"by-role\" role=\"heading\" aria-level=4\n        text \"By role\"\n",
+            "  action flip()\n    open = !open\n",
+        ))
+        .unwrap();
+        let out = crate::emit::emit(&plan, false, false).unwrap();
+        for tag in ["\"h3\"", "\"h1\"", "\"h4\""] {
+            assert!(out.js.contains(tag), "the runtime makes {tag}: {}", out.js);
+        }
+        let mut runner = exact_runner::Runner::boot(
+            plan,
+            NoData,
+            exact_kernel::Kernel::with_monospace(),
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        let kernel = exact_web::document::project_for_js_with(&runner, "/", None)
+            .unwrap()
+            .root;
+        let tree = runner.document_tree().unwrap();
+        let direct =
+            exact_web::document::project_tree(&tree, &runner, exact_web::document::Writing::at("/"))
+                .unwrap()
+                .0
+                .root;
+        for root in [&kernel, &direct] {
+            for (testid, open) in [
+                ("q", "<h3"),
+                ("q-button", "<button"),
+                ("q-text", "<span"),
+                ("lead", "<h1"),
+                ("lead-pre", "<span"),
+                ("lead-link", "<a"),
+                ("by-role", "<h4"),
+            ] {
+                let tag =
+                    document_tag(root, testid).unwrap_or_else(|| panic!("{testid} in {root}"));
+                assert!(tag.starts_with(&format!("{open} ")), "{testid}: {tag}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_heading_box_refuses_what_html_s_heading_cannot_hold() {
+        for (children, why) in [
+            (
+                "        button \"Q\" press=go\n        column\n          text \"x\"\n",
+                "not `column`",
+            ),
+            (
+                "        link href=\"/x\"\n          text \"x\"\n        p \"para\"\n",
+                "not `p`",
+            ),
+            (
+                "        link href=\"/x\"\n          text \"x\"\n        h2 \"inner\"\n",
+                "holds no heading",
+            ),
+        ] {
+            let source = format!(
+                "component App\n  view\n    column\n      h1\n{children}  action go()\n    let x = 1\n"
+            );
+            let error = contract::compile(&source).unwrap_err().to_string();
+            assert!(
+                error.contains("lower-heading-content") && error.contains(why),
+                "{children}: {error}"
+            );
+        }
+        let positional = "component App\n  view\n    column\n      h2 \"Title\"\n        link href=\"/y\"\n          text \"y\"\n";
+        let error = contract::compile(positional).unwrap_err().to_string();
+        assert!(error.contains("writes its text as a `text` child"), "{error}");
+        let runs =
+            "component App\n  view\n    column\n      h2\n        text \"a\"\n        strong \"b\"\n";
+        assert!(
+            contract::compile(runs).is_ok(),
+            "a heading of runs is a paragraph still"
+        );
+    }
 }
