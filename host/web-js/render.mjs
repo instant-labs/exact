@@ -332,12 +332,16 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
     const fields = shell.slice(0, title).replace(/<html[^>]*>/, () => htmlTag(language));
     return preload ? fields : fields.replace('<meta name="exact-webmcp">\n', '');
   };
+  // The shell's sheet mark (glue.mjs `SHEET_MARK`) is a preload of the sheet's file where the page drops the sheet.
+  const preloadLine = /<link rel="modulepreload" href="[^"]*">\n|<meta name="exact-sheet" content="([^"]*)">\n/g;
+  const low = (line, sheetFile) => sheetFile === undefined ? line.replace('>', ' fetchpriority="low">')
+    : rules ? `<link rel="preload" as="style" href="${sheetFile}" fetchpriority="low">\n` : '';
   const headOf = (preload, language, fullscreen = false) => rebase(headFields(preload, language) + `<script>${fullscreen ? captureFullscreen : capture}</script>\n`
     // The TypeScript seam's line is the shell's alone: a page loads the seam at its first ask (LLP 1047.003 D6). So is
     // symbols.js's: a page that shows a symbol asks for it as its entry starts (image-source.js).
-    + shell.slice(stop, early).replace(/<link rel="modulepreload" href="[^"]*" data-exact-asks>\n/g, '').replace(/<link rel="preload" as="image" [^>]*data-exact-launch>\n/g, '').replace(/(<link rel="modulepreload" href="[^"]*")>\n/g, preload ? '$1 fetchpriority="low">\n' : '')
+    + shell.slice(stop, early).replace(/<link rel="modulepreload" href="[^"]*" data-exact-asks>\n/g, '').replace(/<link rel="preload" as="image" [^>]*data-exact-launch>\n/g, '').replace(preloadLine, preload ? low : '')
     + shell.slice(early, root).replace(sheet, ''));
-  const preloads = (shell.slice(stop, early).match(/<link rel="modulepreload" href="[^"]*">\n/g) ?? []).map(l => l.replace('>', ' fetchpriority="low">')).join('');
+  const preloads = [...shell.slice(stop, early).matchAll(preloadLine)].map(([line, sheetFile]) => low(line, sheetFile)).join('');
   // A realm for one render: a document, a context with the server bundle run in it, and its location, which `begin`
   // fills in. Nothing has run in it but the bundle's own loading, so making it ahead takes that off a request's path
   // and every render still has a realm of its own (LLP 1048.000 D10, as the render host's `make_realm`).

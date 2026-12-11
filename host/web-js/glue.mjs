@@ -62,6 +62,21 @@ export function bindRuntimeConstants(dir, bindings) {
   }
 }
 
+/** The shell's mark that a page whose head drops the shell's sheet names the whole sheet's file ahead, which its entry
+ * fetches as it boots (build.mjs, the entry's `sheet`). Inert in the shell itself, which keeps its sheet; each renderer
+ * writes it as a style preload (host/render/src/page.rs `push_low`, render.mjs `low`). */
+export const sheetMark = (href = './style.css') => `<meta name="exact-sheet" content="${href}">\n`;
+export const SHEET_MARK = sheetMark();
+
+/** The head lines (build.mjs) of a page whose sources hold a storage grant, which reads its store as it starts, besides
+ * the storage modules its first read loads (build.mjs `storagePreloads`): what it otherwise asks for only once its
+ * script runs, the whole sheet, the page module's host (`native`, a chunk ts-data.js loads after first paint) and its
+ * module (`pageModule`, which the capture script loads), each under the name the build gave it (`named`: a content
+ * name, routes.json `files`). Named, each comes with the document (a renderer lowers their priority), and a host that
+ * warms the page from its head takes them too. A page that reads no storage gets none, and its head does not change. */
+export const startPreloads = ({ storage, native, pageModule, named = f => f }) => !storage ? ''
+  : sheetMark(named('./style.css')) + [native, pageModule && './modules/index.js'].filter(Boolean).map(f => `<link rel="modulepreload" href="${f}">\n`).join('');
+
 /** `code`, the source of `file`, with each constant in `names` that it declares true written false, so the bundler
  * drops what the constant gates; one it no longer declares fails the build by name. */
 export function writeFalse(code, file, names) {
