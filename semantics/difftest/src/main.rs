@@ -39,7 +39,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage:
   difftest corpus [<dir|file>…] [--js|--js-only]
   difftest explore <dir|file>… [--js|--js-only]
-  difftest verify <file.contract> [--runner-only] [--js] [--walks N] [--steps M] [--walk-seed N] [--confirm N] [--types] [--prove <Module>]
+  difftest verify <file.contract> [--runner-only] [--js] [--walks N] [--steps M] [--walk-seed N] [--confirm N] [--types] [--prove <Module>] [--receipt-json <path>]
   difftest quick [--base <rev>]
   difftest random [--seed <u64>] [--count <n>] [--batch <n>] [--js|--js-only]
   difftest numbers [--seed <u64>] [--count <n>]
@@ -274,6 +274,11 @@ fn run_verify(args: &[String]) -> Result<bool, String> {
             }
             "--prove" => {
                 options.prove = Some(it.next().ok_or("--prove needs a module name")?.clone())
+            }
+            "--receipt-json" => {
+                options.receipt_json = Some(PathBuf::from(
+                    it.next().ok_or("--receipt-json needs a path")?,
+                ))
             }
             f if !f.starts_with('-') && file.is_none() => file = Some(PathBuf::from(f)),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),

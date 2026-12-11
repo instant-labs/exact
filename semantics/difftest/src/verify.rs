@@ -2,6 +2,7 @@
 //! shrinking run on the runner before Lean confirms authored scripts, findings
 //! and a walk sample. The last output is the reproducing receipt.
 
+use crate::receipt::{Failure, Js};
 use crate::script::{Case, Event, Scripted};
 use crate::{leanrun, oracle, work_dir, Verdict};
 use contract_syntax::Span;
@@ -26,6 +27,8 @@ pub struct Options {
     pub walk_seed: Option<u64>,
     /// Walks to confirm with Lean.
     pub confirm: usize,
+    /// Where to write the receipt as JSON too, for a tool to read.
+    pub receipt_json: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -39,6 +42,7 @@ impl Default for Options {
             steps: 40,
             walk_seed: None,
             confirm: 2,
+            receipt_json: None,
         }
     }
 }
@@ -146,6 +150,7 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
         return Ok(false);
     }
     let identity = crate::receipt::Identity::new(&file, &source, &files, &program_file)?;
+    let mut failures = BTreeSet::new();
     // Typed values come from the tests, then from the literals of the
     // Contract files the program compiles, then from the generator.
     let sources = program_sources(&file, &source);
@@ -350,11 +355,11 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
         let failed = poison.is_some() || matches!(expect_results.get(i), Some(Err(_)));
         if let (true, Some(e)) = (failed, web_err) {
             println!("REFUSED {}: {e}", show(&file));
-            ok = false;
+            failures.insert(Failure::Test);
         } else {
             if let Some(failure) = &poison {
                 println!("{}", format_authored_failure(case, &l.steps, failure, &map));
-                ok = false;
+                failures.insert(Failure::Test);
             }
             // A walk and a stored variant carry no expectation, so only the
             // scripts run with theirs above have a result.
@@ -362,7 +367,7 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
                 if poison.as_ref().is_none_or(|f| unmet.step < f.event) {
                     if own_data {
                         println!("FAIL {}: {unmet}", case.name);
-                        ok = false;
+                        failures.insert(Failure::Test);
                     } else {
                         println!(
                             "NOTE {}: {}, {}",
@@ -414,7 +419,12 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
             });
         }
     }
-    ok &= census.passed() && totals.passed();
+    if !census.passed() {
+        failures.insert(Failure::Refusal);
+    }
+    if !totals.passed() {
+        failures.insert(Failure::Property);
+    }
     let runner_seconds = started.elapsed().as_secs_f64();
     println!(
         "runner: {:.3}s; {} search scripts; {} findings; {candidates} shrink candidates",
@@ -468,7 +478,9 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
                 semantics.trace_disagreed |= lean.iter().any(|l| l == "trace disagrees");
                 if i >= finding_start {
                     let f = &found[confirmed[i - finding_start]];
-                    ok &= f.predicate.holds(&properties, lean);
+                    if !f.predicate.holds(&properties, lean) {
+                        failures.insert(Failure::Semantics);
+                    }
                     print_finding(f, &properties, &property_files, &plan, &map, Some(lean));
                 }
                 let matched = crate::property::evaluate(&properties, lean);
@@ -479,7 +491,7 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
                         .iter()
                         .any(|r| r.property == f.property && r.line == f.line && r.step == f.step)
                     {
-                        ok = false;
+                        failures.insert(Failure::Property);
                         totals.counts[f.property][f.line].false_ += 1;
                         print_property(
                             &plan,
@@ -502,14 +514,16 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
                     println!("OUTSIDE {}: {why}", o.case.name);
                 }
                 Verdict::Refused(e) | Verdict::Emit(e) => {
-                    ok = false;
+                    failures.insert(Failure::Semantics);
+                    semantics.diverged += 1;
                     println!("REFUSED {}: {e}", o.case.name);
                 }
                 Verdict::Expectation(e) => {
                     println!("NOTE {}: {e}", o.case.name);
                 }
                 Verdict::Diverge { at, rust, lean, .. } => {
-                    ok = false;
+                    failures.insert(Failure::Semantics);
+                    semantics.diverged += 1;
                     println!(
                         "DIVERGE {}\n{}",
                         o.case.name,
@@ -536,11 +550,13 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
                 }
             }
         }
-        if options.types {
-            ok &= types(&file)?;
+        if options.types && !types(&file)? {
+            failures.insert(Failure::Types);
         }
         if let Some(module) = &options.prove {
-            ok &= prove(&file, module)?;
+            if !prove(&file, module)? {
+                failures.insert(Failure::Prove);
+            }
         }
         semantics.seconds = then.elapsed().as_secs_f64();
     }
@@ -549,13 +565,22 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
             .chain(found.iter().map(|f| (&f.observation, &f.recorded)))
             .map(|(lines, run)| (&lines[..], run.as_ref().expect("recorded under --js")))
             .collect::<Vec<_>>();
-        let (passed, summary) =
-            verify_js(&located, &found, &runs, &properties, &property_files, &map);
-        ok &= passed;
-        summary
+        verify_js(&located, &found, &runs, &properties, &property_files, &map)
     } else {
-        "not run".into()
+        Js {
+            summary: "not run".into(),
+            ..Default::default()
+        }
     };
+    if options.js && !js.ran {
+        failures.insert(Failure::JsIncomplete);
+    }
+    if js.diverged + js.errors > 0 {
+        failures.insert(Failure::Js);
+    }
+    if js.always_false > 0 {
+        failures.insert(Failure::Property);
+    }
     print_properties(&properties, &property_files, &totals);
     println!(
         "commit kinds the trace leaves out: {}",
@@ -567,7 +592,7 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
         .difference(&walk_census.attempted)
         .cloned()
         .collect();
-    crate::receipt::Receipt {
+    let receipt = crate::receipt::Receipt {
         file: &show(&file),
         options,
         seed,
@@ -581,12 +606,17 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
         report: &totals,
         semantics: &semantics,
         js: &js,
+        failures: &failures,
         runner_seconds,
         candidates,
         precision: &precision,
+    };
+    receipt.print();
+    if let Some(path) = &options.receipt_json {
+        std::fs::write(path, receipt.json().to_string())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    .print();
-    Ok(ok)
+    Ok(failures.is_empty())
 }
 
 /// A stored variant's run: its observation, the actions its controls named
@@ -629,7 +659,7 @@ fn verify_js(
     properties: &[contract_syntax::PropertyDecl],
     files: &[PathBuf],
     map: &contract::SourceMap,
-) -> (bool, String) {
+) -> Js {
     use crate::js::{self, JsVerdict};
     use contract_syntax::PropertyKind;
     let unchecked: usize = properties
@@ -639,7 +669,7 @@ fn verify_js(
         .sum();
     let scope = format!("{unchecked} lines not checked (after, its frames and commands, and never refuses); no JS commit trace");
     let started = std::time::Instant::now();
-    let run = || -> Result<(bool, String), String> {
+    let run = || -> Result<Js, String> {
         let compiler = js::build()?;
         let selected: Vec<_> = located
             .iter()
@@ -647,7 +677,8 @@ fn verify_js(
             .collect();
         let cases: Vec<_> = selected.iter().map(|l| l.scripted.case.clone()).collect();
         let verdicts = js::check_recorded(&compiler, &cases, runs, 16, "verify")?;
-        let mut passed = js::report(&compiler, &cases, &verdicts, None, false, true, true)?;
+        // Its verdict is the counts below.
+        js::report(&compiler, &cases, &verdicts, None, false, true, true)?;
         let always: Vec<_> = properties
             .iter()
             .filter(|p| p.kind == PropertyKind::Always)
@@ -677,7 +708,6 @@ fn verify_js(
                 }
                 JsVerdict::Refused(_) | JsVerdict::Error(_) => {
                     errors += 1;
-                    passed = false;
                     None
                 }
             };
@@ -685,7 +715,6 @@ fn verify_js(
                 continue;
             };
             let report = crate::property::evaluate(&always, observation);
-            passed &= report.passed();
             totals.merge(&report);
             for failure in &report.failures {
                 let p = &always[failure.property];
@@ -746,25 +775,30 @@ fn verify_js(
         let checked: usize = totals.counts.iter().flatten().map(|c| c.checked).sum();
         let false_: usize = totals.counts.iter().flatten().map(|c| c.false_).sum();
         let counted: usize = totals.counts.iter().flatten().map(|c| c.counted).sum();
-        Ok((passed, format!("{agree} of {} scripts agreed; {diverge} diverged; {outside} outside; {errors} errors; always: {checked} line checks, {false_} false, {counted} counted only", cases.len())))
+        Ok(Js {
+            ran: true,
+            scripts: cases.len(),
+            agreed: agree,
+            diverged: diverge,
+            outside,
+            errors,
+            always_false: false_,
+            summary: format!("{agree} of {} scripts agreed; {diverge} diverged; {outside} outside; {errors} errors; always: {checked} line checks, {false_} false, {counted} counted only", cases.len()),
+        })
     };
-    let (passed, summary) = match run() {
-        Ok(result) => result,
-        Err(e) => {
-            println!("ERROR-JS {e}");
-            (
-                false,
-                format!("did not complete: {}", e.lines().next().unwrap_or(&e)),
-            )
+    let mut js = run().unwrap_or_else(|e| {
+        println!("ERROR-JS {e}");
+        Js {
+            summary: format!("did not complete: {}", e.lines().next().unwrap_or(&e)),
+            ..Default::default()
         }
-    };
-    (
-        passed,
-        format!(
-            "{summary}; {scope}; {:.3}s",
-            started.elapsed().as_secs_f64()
-        ),
-    )
+    });
+    js.summary = format!(
+        "{}; {scope}; {:.3}s",
+        js.summary,
+        started.elapsed().as_secs_f64()
+    );
+    js
 }
 
 fn print_finding(
@@ -1193,21 +1227,13 @@ fn print_properties(
 ) {
     let (mut held, mut false_, mut counted, mut unexercised) = (0, 0, 0, 0);
     for ((p, file), counts) in properties.iter().zip(files).zip(&report.counts) {
-        let bad = counts.iter().any(|c| c.false_ > 0);
-        let checked = counts.iter().all(|c| c.checked > 0);
-        let verdict = if bad {
-            false_ += 1;
-            "false"
-        } else if checked {
-            held += 1;
-            "held"
-        } else if counts.iter().any(|c| c.counted > 0) {
-            counted += 1;
-            "counted only"
-        } else {
-            unexercised += 1;
-            "not exercised"
-        };
+        let verdict = crate::receipt::verdict(counts);
+        match verdict {
+            "false" => false_ += 1,
+            "held" => held += 1,
+            "counted only" => counted += 1,
+            _ => unexercised += 1,
+        }
         println!("property {:?}: {verdict}", p.name);
         for (i, c) in counts.iter().enumerate() {
             let span = p.lines.get(i).map_or(p.span, |l| l.span);
