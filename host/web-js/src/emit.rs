@@ -644,18 +644,15 @@ pub fn emit_with_answers(
     if !root_canvas.is_empty() {
         let _ = write!(after, "{}();", em.uses.rt("syncThemeColor"));
     }
-    let defer_boot = resources::baked_has_else(plan, em.baked);
-    if defer_boot {
-        let _ = write!(
-            body,
-            "return {mount}($R=>{{{view}}},()=>{{{after}return $state}},$defer);"
-        );
-    } else {
-        let _ = write!(body, "{mount}($R=>{{{view}}});{after}return $state");
-    }
     if motion::has_clip_keyframes(plan) {
         let _ = write!(body, "{}();", em.uses.rt("clipPrecedence"));
     }
+    let defer_boot = resources::baked_has_else(plan, em.baked);
+    let _ = write!(
+        body,
+        "return {mount}($R=>{{{view}}},()=>{{{after}return $state}},{},$boot);",
+        if defer_boot { "$defer" } else { "0" }
+    );
     let root = em.parts[sites.root as usize].as_ref();
     let viewport = root.and_then(viewport::meta);
     viewport::bound(plan, sites.root)?;
@@ -864,7 +861,7 @@ pub fn emit_with_answers(
         // A resource with no compiled value (or a web-baked `else` row whose
         // arguments vary outside baked static routes and locales): wait for Wasm.
         resources::else_wait_js(plan, em.baked),
-        if defer_boot { "$defer" } else { "" }
+        if defer_boot { "$defer,$boot" } else { "_d,$boot" }
     );
     // Canvas text names a declared family by its declared name (LLP 1056 D8).
     let js = if !em.canvas2d.is_empty() && !fonts.aliases.is_empty() {

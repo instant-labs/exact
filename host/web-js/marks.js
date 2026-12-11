@@ -46,6 +46,12 @@ function finish(o) {
   if (marks.interactive !== undefined && ['settled', 'declared'].includes(o)) metrics.timeToInteractive = (marks.interactive - from) / 1000;
   // `reported`: when this report was made, so a reader can place each mark in wall time.
   record('startup', { metrics, marks: { ...marks, reported: performance.now() }, tti: o, trace, presentMethod: marks.presentMethod, bootPath: 'web' });
+  if (globalThis.__exactProfile) {
+    globalThis.__exactTraceHooks?.mark(`startup:${o}`, {
+      ttrMs: marks.present !== undefined ? Math.round(marks.present - from) : '',
+      ttiMs: marks.interactive !== undefined ? Math.round(marks.interactive - from) : '',
+    }, 'primary');
+  }
   loadServices();
 }
 
@@ -108,7 +114,17 @@ function presentFrom(c0, served) {
   // before this script ran, so its first-contentful-paint counts even though
   // it precedes the commit.
   let done = false;
-  const take = (t, method) => { if (done || hidden) return; done = true; marks.present = method === 'served_fcp' ? t : Math.max(t, c0); marks.presentMethod = method; record('mark', { mark: 'present', method }); evaluate(); };
+  const take = (t, method) => {
+    if (done || hidden) return;
+    done = true;
+    marks.present = method === 'served_fcp' ? t : Math.max(t, c0);
+    marks.presentMethod = method;
+    record('mark', { mark: 'present', method });
+    if (globalThis.__exactProfile) {
+      globalThis.__exactTraceHooks?.mark(`present:${method}`, { method }, 'secondary', { time: marks.present });
+    }
+    evaluate();
+  };
   try {
     new PerformanceObserver(list => { for (const e of list.getEntries()) if (e.identifier?.startsWith('exact-boot')) take(e.renderTime || e.loadTime, 'element'); }).observe({ type: 'element', buffered: true });
   } catch {}
@@ -131,6 +147,13 @@ export function install(modules) {
   onInputToEffect((duration, inputAt) => {
     marks.lastInputToEffect = duration;
     record('input_to_effect', { duration, inputAt });
+    if (globalThis.__exactProfile) {
+      globalThis.__exactTraceHooks?.span('input_to_effect', inputAt, inputAt + duration, {
+        track: 'Input',
+        color: 'tertiary',
+        properties: { durationMs: Math.round(duration * 100) / 100 },
+      });
+    }
   });
   setTimeout(() => finish('timeout'), TTI_TIMEOUT_MS);
   // Errors and Contract's observe commands. The commands' arguments end in a
@@ -150,6 +173,9 @@ export function install(modules) {
       const c0 = performance.now();
       marks.boot = marks.commit = c0;
       record('mark', { mark: 'commit' });
+      if (globalThis.__exactProfile) {
+        globalThis.__exactTraceHooks?.mark('boot:commit', { adopted: Adopted }, 'primary', { time: c0 });
+      }
       // Mark the first few text leaves for Element Timing (before this task ends, so before their paint).
       const root = document.getElementById('exact-root');
       let n = 0;
