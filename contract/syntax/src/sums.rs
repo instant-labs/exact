@@ -1053,21 +1053,30 @@ impl Chain for Vec<Stmt> {
         Vec::new()
     }
     fn split(mut self, span: Span) -> Result<(Expr, String, Self, Self), Self> {
-        match self.pop() {
-            Some(Stmt::Match {
-                subject,
-                some,
-                none,
-                span: at,
-            }) if self.is_empty() && marked(&subject, span) == Some(at) => {
-                Ok((subject, some.0, some.1, none))
-            }
-            Some(other) => {
-                self.push(other);
-                Err(self)
-            }
-            None => Err(self),
+        let matched = matches!(
+            self.as_slice(),
+            [Stmt::Match { subject, span: at, .. }] if marked(subject, span) == Some(*at)
+        );
+        if !matched {
+            return Err(self);
         }
+        let Some(mut stmt) = self.pop() else {
+            return Err(self);
+        };
+        let Stmt::Match {
+            subject,
+            some,
+            none,
+            ..
+        } = &mut stmt
+        else {
+            unreachable!()
+        };
+        let subject = std::mem::replace(subject, Expr::Bool(false, span));
+        let binding = std::mem::take(&mut some.0);
+        let body = std::mem::take(&mut some.1);
+        let rest = std::mem::take(none);
+        Ok((subject, binding, body, rest))
     }
     fn head(&self) -> Option<Span> {
         match self.as_slice() {
