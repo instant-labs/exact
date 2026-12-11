@@ -20,7 +20,7 @@ import { unselected, unselectedForHead, pageTitle, pageSaid, panelsOf, viewChild
 import { Hooks } from "./tree.js";
 import { rt as Link, probe } from "./rt-link.js";
 import { syncThemeColor } from "./theme-color.js";
-const THEME_COLOR = true;
+const THEME_COLOR = true, DOCUMENTS = true;
 import { headTags } from "./head-tags.js";
 import { canonical } from "./route-pattern.js";
 import { scope, mounted, owner, onEnd, adopting, unadopted, end, stood, PrepareTasks, TASK_REGIONS, routeAt, launchLocation, say, After, Paint, useTraversal, pressFeedback, withTraversal, commit, inflight, Before } from "./rt.js";
@@ -140,18 +140,18 @@ let Title, Address;
 // serve a head the app's first view would not name (a crawler kept on a page's landing while the view starts on its
 // results), or write its own tags in place of a render's: its title, as the runtime boots, and `Served`, what the
 // runtime finds as it first keeps the tags: that address, what its view then names, and a server's tags (`servedHead`).
-const ServedTitle = globalThis.document?.title ?? null;
-const ServedAt = globalThis.location ? (location.pathname + location.search).split("#")[0] : null;
+const ServedTitle = DOCUMENTS ? (globalThis.document?.title ?? null) : null;
+const ServedAt = DOCUMENTS && globalThis.location ? (location.pathname + location.search).split("#")[0] : null;
 let Served, ServedPage;
 // True only on a rendered page (checkpoint present) or a document whose server wrote its own unmarked head tags;
 // an un-rendered shell keeps its fallback <title> only until the view names one.
-const isServed = () => (ServedPage ??= !globalThis.__exactRender && (
+const isServed = () => DOCUMENTS && (ServedPage ??= !globalThis.__exactRender && (
   !!globalThis.document?.querySelector?.('script[type="application/vnd.exact.checkpoint"]') ||
   (!!globalThis.document?.head && servedHead().nodes.length > 0)
 ));
 // The router's first projection (router.js) titles the page before a commit has kept its tags: it keeps the served
 // title too, as the title said last (navigation.js `pageTitle`).
-if (ServedTitle && isServed()) pageTitle(ServedTitle);
+if (DOCUMENTS && ServedTitle && isServed()) pageTitle(ServedTitle);
 /** The document's head tags are the view's (head-tags.js), found again as the head, the page's title or its
  * address changes: after each commit, once `publish` and the projection have set those. At the served address, the
  * served title stands while the view names the title it named as the runtime started (none included), and a server's
@@ -159,23 +159,23 @@ if (ServedTitle && isServed()) pageTitle(ServedTitle);
 function keepTags() {
   if (globalThis.__exactRender) return;
   const fields = { description: Head.headDescription, robots: Head.headRobots, canonical: Head.headCanonical, url: Head.headUrl, image: Head.headImage, languages: Head.headLanguages, locale: Head.headLocale, imageType: Head.headImageType, imageWidth: Head.headImageWidth, imageHeight: Head.headImageHeight };
-  const address = pageSaid()[2], named = JSON.stringify([Head.headTitle ?? null, fields]);
-  const served = isServed();
-  if (served) {
+  const address = pageSaid()[2], named = DOCUMENTS ? JSON.stringify([Head.headTitle ?? null, fields]) : null;
+  const served = DOCUMENTS && isServed();
+  if (DOCUMENTS && served) {
     // Kept across the start's own commits (the boot's, and the reader-device commit right after it, before any replay:
     // mount.js `startHead`) where the view starts with a head or a navigation root; kept first after the start, the view
     // named nothing at its start.
     if (startHead()) Served = { ...(Served ?? servedHead()), address, title: Head.headTitle ?? null, named };
     else Served ??= { address: ServedAt, title: null, named: JSON.stringify([null, {}]), ...servedHead() };
-  } else {
+  } else if (DOCUMENTS) {
     Served ??= { address: null, title: null, named: null, nodes: [] };
   }
-  const here = served && address === Served.address;
+  const here = DOCUMENTS && served && address === Served.address;
   pageTitle(here && (Head.headTitle ?? null) === Served.title ? ServedTitle : Head.headTitle ?? null);
   const [title, name] = pageSaid();
   if (title === Title && address === Address) return;
   Title = title; Address = address;
-  if (Served.nodes.length) {
+  if (DOCUMENTS && Served.nodes.length) {
     if (here && named === Served.named) return putBack(Served);
     for (const e of Served.nodes) if (!e.hasAttribute("data-exact-head")) e.remove();
   }
@@ -435,7 +435,7 @@ export function waitingDeferred(overrides, leaving) {
  * `shown` writes the body on the server, preloads its module (`shownViews`, `preload_views`), and adopts it once both
  * arrive, retrying failed module loads on online, backoff, and retry button clicks.
  */
-const Deferred = new Map(), Due = [];
+const Deferred = /*#__PURE__*/ new Map(), Due = [];
 let Intent = false, Idle = false, Holding = false;
 /** Once the page is idle, prefetch waiting bodies unless the reader requested reduced data or is offline. */
 function fetchAtIdle() {
@@ -448,7 +448,7 @@ function fetchAtIdle() {
   });
 }
 /** The plan node of each body a render draws at once (`shown`), by its element, while it is on the page. */
-const Shown = new Map();
+const Shown = /*#__PURE__*/ new Map();
 /** The plan nodes of the bodies a render drew at once, once each, in the order drawn: its page fetches their modules
  * with it (render.mjs, as host/render/src/page.rs `preload_views` does). */
 export const shownViews = () => [...new Set(Shown.values())];

@@ -13,9 +13,10 @@ export { syncThemeColor } from './theme-color.js';
 import { rt as Link, createAlerts, Reporting, markOwnScroll } from './rt-link.js';
 export { Reporting };
 import { addBit, bitMask, commitWriteMask } from './read-mask.js';
-import { PHASE_POST_LAYOUT_WRITE, PHASE_POST_MEASURE, commitPhase, runCommitPhases, runPhase } from './commit-phase.js';
+import { PHASE_POST_LAYOUT_WRITE, PHASE_POST_MEASURE, installCommitPhase, registerPhase, runCommitPhases, runPhase } from './commit-phase.js';
 export { addBit, bitMask };
 import { revealRow } from './served-keys.js';
+const DOCUMENTS = true, COMMIT_PHASES = true, SCROLL_DOCUMENT = true, STORE_WRITES = true, LISTS = true, SCROLL_COMMANDS = true, FULLSCREEN_COMMAND = true, REPORTING = true;
 import { resolveShortcuts, formatShortcut as x_formatShortcut } from './navigation.js';
 export { resolveShortcuts, x_formatShortcut };
 /** Resolve `aria-keyshortcuts` for the DOM; during server render, stash portable `Mod` chords on
@@ -824,14 +825,14 @@ export function commit(f, what = 'commit', finished, presenceSnap = false, recor
         setEvents(null, null);
       }
       if (Writes.error) throw Writes.error;
-      if (Hooks.beforeCommitWrite) beforeCommitWrite(commitWriteMask(Now, clock, Writes, Sends, Refresh, 0, 0, 0, true));
+      if (DOCUMENTS && Hooks.beforeCommitWrite) beforeCommitWrite(commitWriteMask(Now, clock, Writes, Sends, Refresh, 0, 0, 0, true));
       tick();
       // A synchronous event dispatched while preparing a branch (PrepareTasks, Tabs.prepare) joins this commit; land
       // what it appends before arming tasks and sequences, bounded so a cycle refuses cleanly.
       let wi = 0, si = 0, ri = 0;
       for (let pass = 0; ; pass++) {
         step = 'landing its writes and sends';
-        if (pass > 0 && Hooks.beforeCommitWrite && (wi < Writes.length || si < Sends.length || ri < Refresh.length))
+        if (DOCUMENTS && pass > 0 && Hooks.beforeCommitWrite && (wi < Writes.length || si < Sends.length || ri < Refresh.length))
           beforeCommitWrite(commitWriteMask(Now, clock, Writes, Sends, Refresh, wi, si, ri, false));
         const wStart = wi, sStart = si;
         for (; wi < Writes.length; wi++) {
@@ -872,7 +873,7 @@ export function commit(f, what = 'commit', finished, presenceSnap = false, recor
             const changed = Store.changed;
             Store.changed = new Set();
             Store.dirty = false;
-            if (Hooks.beforeCommitWrite) {
+            if (DOCUMENTS && Hooks.beforeCommitWrite) {
               let storeMask = 0;
               for (const r of Resources) if (Store.isStale?.(r, changed)) storeMask = addBit(storeMask, r.bit);
               if (storeMask !== 0) beforeCommitWrite(storeMask);
@@ -1006,7 +1007,7 @@ export function commit(f, what = 'commit', finished, presenceSnap = false, recor
     let publishing = false;
     const stopPublishing = () => { if (publishing) { publishing = false; Publishing--; } };
     try {
-      return runCommitPhases({
+      const spec = {
         domDirty: false,
         inputAt: commitInputAt,
         preRead() {
@@ -1092,7 +1093,8 @@ export function commit(f, what = 'commit', finished, presenceSnap = false, recor
           commandsSuspended = result === null;
           return commandsSuspended || result;
         },
-      });
+      };
+      return COMMIT_PHASES ? runCommitPhases(spec) : runDirect(spec);
     } finally {
       stopPublishing();
       if (globalThis.__exactProfile) {
@@ -1178,11 +1180,13 @@ export const Scrolls = new Map(),
   Selects = new Set();
 /** What a commit does once its tree is in place: authored scrolls, then the
  * loaded pieces' publications (also after a list's report, list.js). */
+const runDirect = ({ preRead, write, postLayoutWrite, postMeasure, afterSettle, focusAndCommands }) => { preRead(); const frame = { domDirty: false, ranLayout: false }; if (write(frame) === false) return false; if (frame.domDirty) { frame.ranLayout = true; postLayoutWrite(); postMeasure(); } return afterSettle(frame) === false ? false : focusAndCommands(); };
 export function settled(inCommit, domDirty = true) {
   const needsLayout = domDirty || Scrolls.size > 0 || Selects.size > 0;
   if (needsLayout) {
-    runPhase(PHASE_POST_LAYOUT_WRITE, () => { Hooks.treeInPlace?.(); Portals?.place(); Hooks.documentScroll?.mark(); drain(); Paint?.flush(); });
-    runPhase(PHASE_POST_MEASURE, () => { Present?.(); });
+    const postWrite = () => { Hooks.treeInPlace?.(); Portals?.place(); Hooks.documentScroll?.mark(); drain(); Paint?.flush(); };
+    if (COMMIT_PHASES) { runPhase(PHASE_POST_LAYOUT_WRITE, postWrite); runPhase(PHASE_POST_MEASURE, () => { Present?.(); }); }
+    else { postWrite(); Present?.(); }
   } else Present?.();
   for (const f of After) f();
   if (needsLayout) globalThis.exact?.documents?.refreshDrag?.();
@@ -1213,7 +1217,7 @@ export function drain() {
         if (clock.agent && e.style.scrollBehavior === 'smooth')
           e.scrollTo({ [name === 'scrollTop' ? 'top' : 'left']: at, behavior: 'instant' });
         else e[name] = at;
-        markOwnScroll(e);
+        if (REPORTING) markOwnScroll(e);
       }
     }
   // Options compare as nodes and values: a branch that replaces them with equal values still resets the pick.
@@ -1260,10 +1264,11 @@ export function act(fn, types, skip = 0, names, name) {
   const run = (again, body) => {
     const t = Given; Given = null;
     if (deferForReplacement(() => withTraversal(t, again))) { if (t) t.held = true; return true; }
-    if (Dispatch.name === null) Dispatch.name = a.n ?? null;
+    if (Dispatch.name === null) Dispatch.name = name ?? a.n ?? null;
     try { return body(t); } finally { if (t?.held) t.ran(); }
   };
   const a = (...x) => run(() => a(...x), t => call(() => x, t));
+  if (name) a.n = name;
   a.t = f => function action(...v) {
     return run(() => action(...v), t => {
       if (Poisoned)
@@ -1288,8 +1293,6 @@ export function namedActions(table) {
   let i = 0;
   return (fn, types, skip, labels) => act(fn, types, skip, labels, names[i++]);
 }
-const STORE_WRITES = true;
-const LISTS = true, SCROLL_COMMANDS = true, FULLSCREEN_COMMAND = true;
 /** The host commands, by name; a loaded piece adds its own (list.js `scrollIntoView`). */
 export const Hosts = {
   ...(FULLSCREEN_COMMAND && {
@@ -1372,9 +1375,12 @@ export function tick() {
   }
 }
 // The runtime's objects for lazy chunks (rt-link.js).
+if (COMMIT_PHASES && SCROLL_DOCUMENT) installCommitPhase();
 Object.assign(Link, {
   ...(globalThis.__exactRender && { renderHttp }),
-  clock, commit, recommit, R, commitPhase, journal, drive, poisoned: () => Poisoned, untracked, LetGo, dynRuleFor, ownStyle, releaseDynClass, pruneStyle,
+  ...(COMMIT_PHASES && { registerPostMeasure: fn => registerPhase(PHASE_POST_MEASURE, fn) }),
+  ...(DOCUMENTS && { dynRuleFor, ownStyle, releaseDynClass }),
+  clock, commit, recommit, R, journal, drive, poisoned: () => Poisoned, untracked, LetGo, pruneStyle,
 });
 const wireTimers = () => {
   Link.advance ??= advance;

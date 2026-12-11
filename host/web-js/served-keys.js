@@ -83,7 +83,7 @@ export function scanListEnd(a, passed, Mismatch) {
   throw new Mismatch('adoption: expected <!--/e-->, found nothing');
 }
 
-export const COMMAND_ID_FIRST = new Set([
+export const COMMAND_ID_FIRST = /*#__PURE__*/ new Set([
   'blur',
   'cancelReorder',
   'captureScreenshot',
@@ -115,4 +115,4 @@ export const COMMAND_ID_FIRST = new Set([
   'togglePopover',
   'traverseHistory',
 ]);
-export const COMMAND_ID_SECOND = new Set(['openURL', 'postMessage', 'showPopover', 'togglePopover']);
+export const COMMAND_ID_SECOND = /*#__PURE__*/ new Set(['openURL', 'postMessage', 'showPopover', 'togglePopover']);

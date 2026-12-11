@@ -99,26 +99,14 @@ export function createAlerts(say, journal) {
   };
 }
 
-const reportWatches = new WeakMap();
-export const Reporting = {
-  now: null,
-  watched: new Set(),
-  own: new Set(),
-  ownScroll: new Set(),
-  trackingScroll: false,
-  watch(e) {
-    if (!e) return;
-    const n = (reportWatches.get(e) ?? 0) + 1;
-    reportWatches.set(e, n);
-    if (n === 1) this.watched.add(e);
-  },
-  unwatch(e) {
-    if (!e) return;
-    const n = (reportWatches.get(e) ?? 0) - 1;
-    if (n <= 0) { reportWatches.delete(e); this.watched.delete(e); }
-    else reportWatches.set(e, n);
-  },
-};
+export const Reporting = /*#__PURE__*/ (() => {
+  let watches;
+  return {
+    now: null, watched: new Set(), own: new Set(), ownScroll: new Set(), trackingScroll: false,
+    watch(e) { if (!e) return; const w = (watches ??= new WeakMap()), n = (w.get(e) ?? 0) + 1; w.set(e, n); if (n === 1) this.watched.add(e); },
+    unwatch(e) { if (!e || !watches) return; const n = (watches.get(e) ?? 0) - 1; if (n <= 0) { watches.delete(e); this.watched.delete(e); } else watches.set(e, n); },
+  };
+})();
 export function markOwnScroll(e) {
   if (!Reporting.trackingScroll || !e) return;
   Reporting.ownScroll.add(e);

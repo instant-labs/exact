@@ -16,7 +16,7 @@ import {
 import { clock, armedAt, drive, timerExecution, useMutations, Origin, Invocation } from './clock.js';
 import { booting, bootAdopting, checkpoint, READER, ReadAgain, keptAnswer } from './mount.js';
 import { Sh } from './pieces.js';
-const STORE_WRITES = true;
+const DOCUMENTS = true, STORE_WRITES = true, RESUME_POLICY = true;
 /**
  * A failed ask the page now shows, to the page module's `failed` hatch (native-glue.js): whether a resource or a
  * mutation, its name, its source's name, the failure's code (`offline`, `timeout`, `refused`, `shape`, `storage` or
@@ -458,7 +458,7 @@ export function res(
       flag(pend, false);
     },
     fails = (args, error, code, reason, sourceFault = false) => {
-      beforeCommitWrite(bitMask(r.bit));
+      if (DOCUMENTS) beforeCommitWrite(bitMask(r.bit));
       r.failed = args;
       r.error = error;
       r.code = code;
@@ -492,7 +492,7 @@ export function res(
   // build-time one never shown, D4) and no answer, a request let go but an upload's (LLP 1161.002 D2)
   const id = a => a?.slice(0, Math.max(0, a.length - r.context)),
     asleep = () => {
-      beforeCommitWrite(bitMask(r.bit));
+      if (DOCUMENTS) beforeCommitWrite(bitMask(r.bit));
       // Idle at its first settlement, it adopts nothing compiled and shows its placeholder (LLP 1161.002 D4); a page's
       // answer stays (§7). A build-time answer is `stale` from the first settlement that finds the gate open, so one
       // that is not has never shown. `passed` keeps it for a wake that adopts it (`adopt`).
@@ -532,7 +532,7 @@ export function res(
           : `${name}: the answer does not conform to its shape`,
         'shape',
       );
-    beforeCommitWrite(bitMask(r.bit));
+    if (DOCUMENTS) beforeCommitWrite(bitMask(r.bit));
     r.checked = v;
     r.value = v;
     r.settled = a;
@@ -622,7 +622,7 @@ export function res(
         },
         'it keeps its last value',
         (error, code, reason, a = t.args) => {
-          beforeCommitWrite(bitMask(r.bit));
+          if (DOCUMENTS) beforeCommitWrite(bitMask(r.bit));
           const threwRead = !!data.threwRead?.(), threwNames = data.threwReads?.(), c = callOf(t);
           noteReads(r, !!(c?.seen?.read || t.read || threwRead), c?.reads ?? (t.read ? null : threwNames));
           if (c?.clockRead || data.threwClock?.()) r.clock = true;
@@ -1188,7 +1188,7 @@ export function mut(name, slot, refreshes, type, mode, thenReply) {
       },
       'it ends unsent',
       (error, code, reason) => {
-        beforeCommitWrite(bitMask(m.bit));
+        if (DOCUMENTS) beforeCommitWrite(bitMask(m.bit));
         if (concludes(t)) {
           write(fail.n, [reason || code || 'error', error, reason || '']);
           failedAsk('mutation', name, t.source, code, false);
@@ -1225,7 +1225,7 @@ export function mut(name, slot, refreshes, type, mode, thenReply) {
       );
       if (entry.stillWaiting) break;
       if (ok === false) {
-        beforeCommitWrite(bitMask(m.bit));
+        if (DOCUMENTS) beforeCommitWrite(bitMask(m.bit));
         const e = outcome.error;
         m.unsent = m.unsent.filter(x => x !== entry);
         if (concludes(entry))
@@ -1485,9 +1485,10 @@ const MutOps = {
   },
 };
 /** Whether resource `r` should refresh on resume edge `reason` given its declarative `r.resume` policy. */
-export const shouldRefreshOnResume = (r, reason, now = clock.agent ? clock.now : performance.now()) => shouldRefreshPolicy(r, reason, now);
+export const shouldRefreshOnResume = (r, reason, now = clock.agent ? clock.now : performance.now()) => RESUME_POLICY && shouldRefreshPolicy(r, reason, now);
 /** Refresh every live resource whose resume freshness policy triggers, in one coalesced commit. */
 export function refreshOnResume(reason) {
+  if (!RESUME_POLICY) return false;
   const now = clock.agent ? clock.now : performance.now();
   const stale = Resources.filter(r => shouldRefreshOnResume(r, reason, now));
   if (!stale.length) return false;

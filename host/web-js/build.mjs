@@ -402,13 +402,17 @@ const rustLinked = rust && (!production || asks || canvas2d);
 const hasStoreWrites = !production || ts || rustLinked || !!otherWriter;
 const hasToolProvenance = !production || !!otherWriter || plan.includes('./calls.js') || plan.includes('./modules.js');
 const hasProvenance = hasToolProvenance || ts || rustLinked || plan.includes('./fetches.js');
-flagFalse('rt.js', [['LISTS', hasLists], ['SCROLL_COMMANDS', hasScrollCommands], ['FULLSCREEN_COMMAND', hasFullscreen], ['STORE_WRITES', hasStoreWrites]]);
-flagFalse('resources.js', [['STORE_WRITES', hasStoreWrites]]);
+const hasCommitPhases = !!(otherWriter || documents || hasDocumentScroll || plan.includes('./paint.js') || plan.includes('./presence-bindings.js') || plan.includes('./image-pass.js') || plan.includes('./portal.js'));
+const hasReporting = !!(otherWriter || plan.includes('./observers.js') || plan.includes('./facts.js'));
+const hasResumePolicy = !!(otherWriter || /\.resume\s*=/.test(plan));
+flagFalse('rt.js', [['DOCUMENTS', documents], ['COMMIT_PHASES', hasCommitPhases], ['SCROLL_DOCUMENT', hasDocumentScroll], ['REPORTING', hasReporting], ['LISTS', hasLists], ['SCROLL_COMMANDS', hasScrollCommands], ['FULLSCREEN_COMMAND', hasFullscreen], ['STORE_WRITES', hasStoreWrites]]);
+flagFalse('resources.js', [['DOCUMENTS', documents], ['STORE_WRITES', hasStoreWrites], ['RESUME_POLICY', hasResumePolicy]]);
+flagFalse('document.js', [['DOCUMENTS', documents]]);
 flagFalse('clock.js', [['PROVENANCE', hasProvenance], ['TOOL_PROVENANCE', hasToolProvenance]]);
 if (themeColorInert({ otherWriter, plan, planCss: readFileSync(resolve(gen, 'app.css'), 'utf8'), planPath, production, stagedBake, manifest, webThemeColors, webHead })) { vgen.write('theme-color.js', NOOP_THEME_COLOR); flagFalse('said.js', [['THEME_COLOR', false]]); flagFalse('document.js', [['THEME_COLOR', false]]); if (!languages && plan.includes('syncThemeColor();')) writeFileSync(resolve(gen, 'app.js'), plan.replace('syncThemeColor();', '')); }
 // The arms sheet's host stamp (lower.js, LLP 1071.001 part B): a digest of the runtime array above as copied (the mode
 // and inspect transforms included), lower.js's own unstamped source among it; not the files copied after this.
-{ const lower = hostSrc(resolve(here, 'lower.js')); vgen.write('lower.js', withRuntimeStamp(lower, runtime.map(f => ({ path: f, text: f === 'lower.js' ? lower : vgen.read(f) })))); }
+{ const lower = hostSrc(resolve(here, 'lower.js')); vgen.write('lower.js', withRuntimeStamp(lower, runtime.map(f => ({ path: f, text: f === 'lower.js' ? lower : vgen.read(f) })))); flagFalse('lower.js', [['DOCUMENTS', documents]]); }
 vgen.stageCopy(resolve(here, 'canvas2d.js'), 'canvas2d.js');
 // An image's pictures in the browser's floating window, loaded on first use (commands.js, LLP 1042 §9).
 vgen.stageCopy(resolve(here, 'picture-in-picture.js'), 'picture-in-picture.js');
@@ -684,7 +688,9 @@ vgen.write('main.js', [
   ...(warm.length && languages ? [`  requestAnimationFrame(() => (globalThis.requestIdleCallback ?? setTimeout)(() => { ${warm.map(f => `import('${f}').catch(() => {});`).join(' ')} }));`] : []),
   symbolsFirst ? "  const owed = first(); if (owed) { const was = exact.ready; exact.ready = owed.then(() => was === true ? (exact.ready = true) : was); } booted?.(exact.ready);" : "  booted?.(exact.ready);",
   "};",
-  "const start = defer => { const out = app(defer, { asyncBoot: true }); if (out && typeof out.then === 'function') { if (!booted) exact.ready = new Promise((r, j) => { booted = r; bootFailed = j; }); return out.then(state => { if (state !== null) finish(state); }); } if (out !== null) finish(out); };",
+  documents
+    ? "const start = defer => { const out = app(defer, { asyncBoot: true }); if (out && typeof out.then === 'function') { if (!booted) exact.ready = new Promise((r, j) => { booted = r; bootFailed = j; }); return out.then(state => { if (state !== null) finish(state); }); } if (out !== null) finish(out); };"
+    : "const start = defer => { const state = app(defer); if (state !== null) finish(state); };",
   // Plan faces (`ExactPlanStack<n>`, src/faces.rs, boot-fonts.js) wait up to 100 ms before the first render,
   // matching the wasm host's barrier (glue.js prepareFonts); while boot waits, `exact.ready` is a promise.
   ...(faces ? [`import { waitForFaces${documents ? ', beforeSheetSwap' : ''} } from './boot-fonts.js';`, 'const fonts = waitForFaces();'] : []),
