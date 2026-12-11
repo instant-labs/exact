@@ -152,7 +152,7 @@ if (ServedTitle && !globalThis.__exactRender) pageTitle(ServedTitle);
  * tags while it names all it then named; elsewhere they are the view's, and back there, the served ones again. */
 function keepTags() {
   if (globalThis.__exactRender) return;
-  const fields = { description: Head.headDescription, robots: Head.headRobots, canonical: Head.headCanonical, image: Head.headImage };
+  const fields = { description: Head.headDescription, robots: Head.headRobots, canonical: Head.headCanonical, url: Head.headUrl, image: Head.headImage, languages: Head.headLanguages };
   const address = pageSaid()[2], named = JSON.stringify([Head.headTitle ?? null, fields]);
   // Kept across the start's own commits (the boot's, and the reader-device commit right after it, before any replay:
   // mount.js `startHead`) where the view starts with a head or a navigation root; kept first after the start, the view
@@ -171,7 +171,7 @@ function keepTags() {
   writeTags(headTags(fields, title, name, address, ORIGIN, MOUNTED), Object.keys(Head).length || Served.nodes.length);
 }
 // The names a render writes (head-tags.js), with the image's details a server writes beside it.
-const SERVED = 'meta[name="description"],meta[name="robots"],link[rel="canonical"],meta[property="og:type"],meta[property="og:site_name"],meta[property="og:title"],meta[property="og:description"],meta[property="og:url"],meta[property^="og:image"],meta[name="twitter:card"],meta[name="twitter:title"],meta[name="twitter:description"],meta[name^="twitter:image"]';
+const SERVED = 'meta[name="description"],meta[name="robots"],link[rel="canonical"],meta[property="og:type"],meta[property="og:site_name"],meta[property="og:title"],meta[property="og:description"],meta[property="og:url"],meta[property^="og:image"],meta[name="twitter:card"],meta[name="twitter:title"],meta[name="twitter:description"],meta[name^="twitter:image"],link[rel="alternate"][hreflang]';
 /** A head a server wrote in place of a render's: on a page whose head holds an `og:title` and no `meta` a render
  * marked (a render marks each tag it writes, an `og:title` always), its tags of the names a render writes, which no
  * render marked, and those a render marked that the server kept, in the head's order; else none. */
@@ -201,14 +201,15 @@ function before(after, ...fs) {
  * The document's are those a renderer or this wrote, each `data-exact-head`: any other tag is a server's or the
  * app's (`host.web.head`), and stays. Each is found by its name, wherever a server that rewrote the head left it, and
  * a tag whose value alone differs is rewritten in place, so a head that still says what the page was served with is
- * not written at all. */
+ * not written at all. A link is the canonical (`rel`) or one of the page's other languages (`hreflang`, an
+ * alternate). */
 function writeTags(tags, said) {
-  const head = document.head, own = [...head.querySelectorAll("[data-exact-head]")];
+  const head = document.head, own = [...head.querySelectorAll("[data-exact-head]")], link = key => key === "rel" || key === "hreflang", value = key => link(key) ? "href" : "content";
   if (!own.length && !said) return;
   const at = tags.map(([key, name]) => own.find(e => e.getAttribute(key) === name));
   if (own.length === tags.length && own.every(e => at.includes(e))) {
     tags.forEach(([key, , v], i) => {
-      const attr = key === "rel" ? "href" : "content";
+      const attr = value(key);
       if (at[i].getAttribute(attr) !== v) at[i].setAttribute(attr, v);
     });
     return;
@@ -216,10 +217,9 @@ function writeTags(tags, said) {
   const next = own.length ? own.at(-1).nextSibling : head.querySelector('meta[name="viewport"]')?.nextSibling ?? null;
   for (const e of own) e.remove();
   for (const [key, name, v] of tags) {
-    const e = document.createElement(key === "rel" ? "link" : "meta");
-    e.setAttribute(key === "rel" ? "rel" : key === "property" ? "property" : "name", name);
-    e.setAttribute(key === "rel" ? "href" : "content", v);
-    e.setAttribute("data-exact-head", "");
+    const e = document.createElement(link(key) ? "link" : "meta");
+    if (key === "hreflang") e.setAttribute("rel", "alternate");
+    e.setAttribute(key, name); e.setAttribute(value(key), v); e.setAttribute("data-exact-head", "");
     head.insertBefore(e, next);
   }
 }

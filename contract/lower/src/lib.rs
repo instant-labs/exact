@@ -1284,6 +1284,27 @@ impl<'a> Lowerer<'a> {
                 a.span,
             );
         }
+        // A page names each of its other languages once: a literal `languages` that names one twice (in any case) is
+        // refused, and a computed one keeps the first (runner/src/head.rs `Head::languages`).
+        if a.name == "languages" && tag == "head" {
+            if let Expr::Str(text, _) = &a.value {
+                let words: Vec<&str> = text
+                    .split(|c: char| c.is_ascii_whitespace())
+                    .filter(|word| !word.is_empty())
+                    .collect();
+                let mut seen: Vec<&str> = Vec::new();
+                for pair in words.chunks_exact(2) {
+                    if seen.iter().any(|language| language.eq_ignore_ascii_case(pair[0])) {
+                        return err(
+                            "lower-attr-value",
+                            format!("`languages` names `{}` twice: each language has one URL", pair[0]),
+                            a.span,
+                        );
+                    }
+                    seen.push(pair[0]);
+                }
+            }
+        }
         // @ref LLP 1064 D6 — a native field shows its value as typed.
         if a.name == "text-transform" && matches!(tag, "input" | "textarea") {
             return err(

@@ -9,7 +9,7 @@
 //! viewport meta is what the glue would write (`syncViewportFit`), and the
 //! plan's fonts are `@font-face` rules
 //! with their preloads — so a reader without JavaScript sees the page's own
-//! faces. URLs a crawler reads (canonical, image) are made absolute against
+//! faces. URLs a crawler reads (canonical, url, image, languages) are made absolute against
 //! the manifest's origin, never a request's. Nothing preloads the glue or the
 //! wasm (D3).
 
@@ -32,8 +32,8 @@ pub struct Site<'a> {
 impl Document {
     /// What `<head>` holds for this document, after the shell's charset and
     /// base: the title, the viewport meta, the head's description, canonical,
-    /// robots, OpenGraph and Twitter tags, the plan's fonts, and the
-    /// `@keyframes` the document's animations name.
+    /// robots, OpenGraph and Twitter tags, its other languages' links, the
+    /// plan's fonts, and the `@keyframes` the document's animations name.
     pub fn page_head(
         &self,
         plan: &Plan,
@@ -66,6 +66,14 @@ impl Document {
         attr(&mut out, "content", &viewport)?;
         out.push('>');
         for (key, name, value) in head_tags(head, title, site, location) {
+            if key == "hreflang" {
+                out.push_str("<link rel=\"alternate\" ");
+                attr(&mut out, "hreflang", &name)?;
+                out.push(' ');
+                attr(&mut out, "href", &value)?;
+                out.push_str(" data-exact-head>");
+                continue;
+            }
             let (tag, attribute) = if key == "rel" {
                 ("link", "href")
             } else {
@@ -93,18 +101,21 @@ impl Document {
 }
 
 /// A view's head as tags in a page's `<head>`, in order, each `(key, name,
-/// value)`: `<meta key="name" content="value">`, and the canonical `<link
-/// rel="canonical" href="value">`. An empty field is none, and a URL that does
-/// not navigate is dropped. `og:url` is the canonical, else `location` where
-/// the site has an origin. `page_head` writes each `data-exact-head`: the
-/// runtime keeps the marked tags as the page moves and leaves any other
-/// (host/web-js/head-tags.js, which `head_cases.tsv` holds to this rule).
+/// value)`: `<meta key="name" content="value">`, the canonical `<link
+/// rel="canonical" href="value">`, and after the rest each of the page's
+/// other languages, `<link rel="alternate" hreflang="name" href="value">`
+/// (`key` `hreflang`, [`exact_runner::Head::languages`]). An empty field is
+/// none, and a URL that does not navigate is dropped. `og:url` is the head's
+/// `url`, else the canonical, else `location` where the site has an origin.
+/// `page_head` writes each `data-exact-head`: the runtime keeps the marked
+/// tags as the page moves and leaves any other (host/web-js/head-tags.js,
+/// which `head_cases.tsv` holds to this rule).
 pub fn head_tags(
     head: &exact_runner::Head,
     title: &str,
     site: &Site<'_>,
     location: &str,
-) -> Vec<(&'static str, &'static str, String)> {
+) -> Vec<(&'static str, String, String)> {
     let said = |field: &Option<String>| field.clone().filter(|value| !value.is_empty());
     let url = |field: &Option<String>| {
         said(field)
@@ -116,8 +127,8 @@ pub fn head_tags(
         url(&head.canonical),
         url(&head.image),
     );
-    let page = canonical
-        .clone()
+    let page = url(&head.url)
+        .or_else(|| canonical.clone())
         .or_else(|| site.origin.map(|origin| absolute(location, Some(origin))));
     let card = if image.is_some() {
         "summary_large_image"
@@ -140,7 +151,10 @@ pub fn head_tags(
         ("name", "twitter:image", image),
     ]
     .into_iter()
-    .filter_map(|(key, name, value)| value.map(|value| (key, name, value)))
+    .filter_map(|(key, name, value)| value.map(|value| (key, name.to_owned(), value)))
+    .chain(head.languages().into_iter().filter_map(|(language, href)| {
+        url(&Some(href.to_owned())).map(|href| ("hreflang", language.to_owned(), href))
+    }))
     .collect()
 }
 
@@ -1163,5 +1177,60 @@ mod murmur_tests {
             h.update(&bytes[cut..]);
             assert_eq!(h.finish().to_le_bytes(), hash(&bytes, 0), "cut at {cut}");
         }
+    }
+}
+
+#[cfg(test)]
+mod head_tag_tests {
+    use super::{head_tags, Site};
+
+    /// A head's `url` is the URL a share names, absolute as its canonical is;
+    /// each of its `languages` is an alternate link after the rest, the first
+    /// of each language kept in any case, its URL absolute and one that does
+    /// not navigate dropped, and a last word with no URL naming none.
+    #[test]
+    fn a_head_s_share_url_and_other_languages_are_its_tags() {
+        let head = exact_runner::Head {
+            canonical: Some("/list".to_owned()),
+            url: Some("/list?q=a".to_owned()),
+            languages: Some(
+                "en /list\tde https://example.com/de/list\nDE /at fr javascript:alert(1) nl"
+                    .to_owned(),
+            ),
+            ..Default::default()
+        };
+        let site = Site {
+            name: "App",
+            origin: Some("https://example.com"),
+        };
+        let tags: Vec<String> = head_tags(&head, "List", &site, "/list?q=a")
+            .into_iter()
+            .map(|(key, name, value)| format!("{key} {name}={value}"))
+            .collect();
+        assert_eq!(
+            tags,
+            [
+                "rel canonical=https://example.com/list",
+                "property og:type=website",
+                "property og:site_name=App",
+                "property og:title=List",
+                "property og:url=https://example.com/list?q=a",
+                "name twitter:card=summary",
+                "name twitter:title=List",
+                "hreflang en=https://example.com/list",
+                "hreflang de=https://example.com/de/list",
+            ]
+        );
+        // Without a `url`, the share URL is the canonical's, and no language names no link.
+        let head = exact_runner::Head {
+            canonical: Some("/list".to_owned()),
+            languages: Some(" ".to_owned()),
+            ..Default::default()
+        };
+        let tags = head_tags(&head, "List", &site, "/list?q=a");
+        assert!(tags
+            .iter()
+            .any(|(_, name, value)| name == "og:url" && value == "https://example.com/list"));
+        assert!(tags.iter().all(|(key, _, _)| *key != "hreflang"));
     }
 }

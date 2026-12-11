@@ -549,13 +549,19 @@ function headTags(head, title, name, location, origin) {
     if (!origin || /^[a-z0-9+.-]+:/i.test(v) || v.startsWith("//")) return v;
     return origin.replace(/\/+$/, "") + (v.startsWith("/") ? "" : "/") + v;
   };
+  // The page's other languages, as head-tags.js `languagePairs` reads them.
+  const words = head.languages ? head.languages.split(/[\t\n\f\r ]+/).filter(Boolean) : [], seen = new Set(), languages = [];
+  for (let i = 0; i + 1 < words.length; i += 2) {
+    if (!seen.has(words[i].toLowerCase())) { seen.add(words[i].toLowerCase()); languages.push(["hreflang", words[i], url(words[i + 1])]); }
+  }
   const description = head.description || null, canonical = url(head.canonical), image = url(head.image);
   return [
     ["name", "description", description], ["name", "robots", head.robots || null], ["rel", "canonical", canonical],
     ["property", "og:type", "website"], ["property", "og:site_name", name], ["property", "og:title", title],
-    ["property", "og:description", description], ["property", "og:url", canonical ?? (origin ? url(location) : null)],
+    ["property", "og:description", description], ["property", "og:url", url(head.url) ?? canonical ?? (origin ? url(location) : null)],
     ["property", "og:image", image], ["name", "twitter:card", image ? "summary_large_image" : "summary"],
     ["name", "twitter:title", title], ["name", "twitter:description", description], ["name", "twitter:image", image],
+    ...languages,
   ].filter(tag => tag[2] != null);
 }
 // Strict LLP 1115 precedence for <meta name="theme-color"> (import-free twin of host/web-js/theme-color.js).
@@ -651,7 +657,7 @@ function documentHead([title, name, address], op) {
       syncThemeColor(nextTheme);
     }
   }
-  const tags = headTags(headSaid, title, name, address, ORIGIN), value = key => key === "rel" ? "href" : "content";
+  const tags = headTags(headSaid, title, name, address, ORIGIN), link = key => key === "rel" || key === "hreflang", value = key => link(key) ? "href" : "content";
   const head = document.head, own = [...head.querySelectorAll("[data-exact-head]")];
   const at = tags.map(([key, name]) => own.find(e => e.getAttribute(key) === name));
   if (own.length === tags.length && own.every(e => at.includes(e))) {
@@ -661,7 +667,8 @@ function documentHead([title, name, address], op) {
   const next = own.length ? own.at(-1).nextSibling : head.querySelector('meta[name="viewport"]')?.nextSibling ?? null;
   for (const e of own) e.remove();
   for (const [key, name, v] of tags) {
-    const e = document.createElement(key === "rel" ? "link" : "meta");
+    const e = document.createElement(link(key) ? "link" : "meta");
+    if (key === "hreflang") e.setAttribute("rel", "alternate");
     e.setAttribute(key, name); e.setAttribute(value(key), v); e.setAttribute("data-exact-head", "");
     head.insertBefore(e, next);
   }

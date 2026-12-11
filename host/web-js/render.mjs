@@ -285,7 +285,9 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
   // the mark by which the runtime knows the tags it keeps from any other a server or the app wrote (document.js).
   const mounted = base === '/' ? null : url => mountedHref(url, base);
   const crawled = (out, location) => headTags(out, out.title ?? name, name, location, out.origin, mounted)
-    .map(([key, n, v]) => key === 'rel' ? `<link rel="canonical" href="${esc(v, true)}" data-exact-head>` : `<meta ${key}="${n}" content="${esc(v, true)}" data-exact-head>`).join('');
+    .map(([key, n, v]) => key === 'rel' ? `<link rel="canonical" href="${esc(v, true)}" data-exact-head>`
+      : key === 'hreflang' ? `<link rel="alternate" hreflang="${esc(n, true)}" href="${esc(v, true)}" data-exact-head>`
+      : `<meta ${key}="${n}" content="${esc(v, true)}" data-exact-head>`).join('');
   // The shell's places, as page.rs `head_js`/`body_js` compose them: what
   // comes before anything the render decides (the head a server flushes as
   // a request arrives), then the head's fields, the document and its

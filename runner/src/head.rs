@@ -31,6 +31,11 @@ pub struct Head {
     /// The browser-chrome theme colour (`<meta name="theme-color">`, web only;
     /// LLP 1048.003 D1, amended 2026-11-30).
     pub theme_color: Option<String>,
+    /// The URL a share names (og:url), where it is not the canonical one.
+    pub url: Option<String>,
+    /// The page in other languages: a language tag and its URL each,
+    /// separated by white space ([`Head::languages`]).
+    pub languages: Option<String>,
     /// The HTTP status the view declares (LLP 1048.000 D11): 404 or 410 for
     /// a not-found view, 503 for a view of failed data. Native hosts ignore
     /// it.
@@ -43,7 +48,7 @@ pub struct Head {
 impl Head {
     /// Each text field with its `head` attribute name, in declaration
     /// order; `status` is the one number.
-    pub fn fields(&self) -> [(&'static str, Option<&str>); 6] {
+    pub fn fields(&self) -> [(&'static str, Option<&str>); 8] {
         [
             ("title", self.title.as_deref()),
             ("description", self.description.as_deref()),
@@ -51,17 +56,46 @@ impl Head {
             ("canonical", self.canonical.as_deref()),
             ("robots", self.robots.as_deref()),
             ("themeColor", self.theme_color.as_deref()),
+            ("url", self.url.as_deref()),
+            ("languages", self.languages.as_deref()),
         ]
+    }
+
+    /// `languages` as `(language tag, URL)` pairs, split at ASCII white
+    /// space as every writer splits them, in order, the first of
+    /// each language (named in any case) kept, as every writer keeps it
+    /// (host/web-js/head-tags.js `languagePairs`); a last word with no URL
+    /// names none.
+    pub fn languages(&self) -> Vec<(&str, &str)> {
+        let words: Vec<&str> = self
+            .languages
+            .as_deref()
+            .unwrap_or("")
+            .split(|c: char| c.is_ascii_whitespace())
+            .filter(|word| !word.is_empty())
+            .collect();
+        let mut pairs: Vec<(&str, &str)> = Vec::new();
+        for pair in words.chunks_exact(2) {
+            if !pairs
+                .iter()
+                .any(|(seen, _)| seen.eq_ignore_ascii_case(pair[0]))
+            {
+                pairs.push((pair[0], pair[1]));
+            }
+        }
+        pairs
     }
 }
 
-const FIELDS: [PropId; 6] = [
+const FIELDS: [PropId; 8] = [
     PropId::HeadTitle,
     PropId::HeadDescription,
     PropId::HeadImage,
     PropId::HeadCanonical,
     PropId::HeadRobots,
     PropId::HeadThemeColor,
+    PropId::HeadUrl,
+    PropId::HeadLanguages,
 ];
 
 /// A node as the head's walk reads it: its type, props and children.
@@ -308,7 +342,7 @@ pub(crate) fn head_of<'a>(
     roots: Vec<ViewId>,
     node: impl Fn(ViewId) -> Option<HeadNode<'a>>,
 ) -> Head {
-    let mut best: [Option<(usize, &str)>; 6] = [None; 6];
+    let mut best: [Option<(usize, &str)>; 8] = [None; 8];
     let mut status: Option<(usize, u16)> = None;
     let mut edited: Option<(usize, bool)> = None;
     let mut off = std::collections::HashSet::new();
@@ -346,7 +380,7 @@ pub(crate) fn head_of<'a>(
             stack.push((child, depth + 1));
         }
     }
-    let [title, description, image, canonical, robots, theme_color] =
+    let [title, description, image, canonical, robots, theme_color, url, languages] =
         best.map(|slot| slot.map(|(_, value)| value.to_owned()));
     Head {
         title,
@@ -355,6 +389,8 @@ pub(crate) fn head_of<'a>(
         canonical,
         robots,
         theme_color,
+        url,
+        languages,
         status: status.map(|(_, code)| code),
         edited: edited.is_some_and(|(_, on)| on),
     }
