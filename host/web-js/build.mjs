@@ -61,7 +61,7 @@ if (given) process.env.EXACT_APP_DIR = given;
 const app = given ? basename(given) : args[0];
 const buildEpoch = sourceDateEpoch(process.env);
 const opt = (name) => { const i = args.indexOf(name); return i < 0 ? null : args[i + 1]; };
-if (!app) await fail('usage: bun host/web-js/build.mjs <app> [--plan <app.plan> | --contract <file> | --frame <file>] [--out <dir>] [--inline] [--render rust|js|none] [--check [--native]]', 2);
+if (!app) await fail('usage: bun host/web-js/build.mjs <app> [--plan <app.plan> | --contract <file> | --frame <file>] [--out <dir>] [--inline] [--render rust|js|none] [--page-sources skip] [--check [--native]]', 2);
 const callerCwd = process.cwd();
 const appDir = process.env.EXACT_APP_DIR ? resolve(process.env.EXACT_APP_DIR) : resolve(root, 'apps', app);
 const pathOption = (flag, base = callerCwd) => webPathArgument(args, base, flag);
@@ -1406,6 +1406,13 @@ if (typeError) exit(1);
 // Either page adopts. `--render none` renders nothing: the dev loop's, where
 // every route is the shell and the page builds itself (a render entry
 // rebuilds on every Contract edit, since its crate bakes the plan).
+// EXACT: `--page-sources skip`: a route's `pages=` source is another renderer's, a build system's that draws those
+// pages itself, so neither renderer here asks it (render.mjs reads the same list); every other page, the not-found
+// page among them, is drawn as before.
+if (opt('--page-sources') === 'skip') {
+  const listed = JSON.parse(readFileSync(resolve(gen, 'pages.json'), 'utf8'));
+  writeFileSync(resolve(gen, 'pages.json'), JSON.stringify(listed.filter(route => !route.source)));
+}
 const pages = JSON.parse(readFileSync(resolve(gen, 'pages.json'), 'utf8'));
 // The shell, before a rendered home page replaces index.html: what a host
 // serves for a route with no page of its own, and what a page is composed

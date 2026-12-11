@@ -136,11 +136,13 @@ Frames   To embed the app in a local canvas at http://127.0.0.1:7420, start the 
   },
   'web-build': {
     line: 'build the web app once',
-    usage: 'bun exact.mjs web-build [--out <dir>] [--render rust|js|none] [--sizes] [--json]',
+    usage: 'bun exact.mjs web-build [--out <dir>] [--render rust|js|none] [--page-sources skip] [--sizes] [--json]',
     flags: [
       ['--out <dir>', 'a release build there (inside the app: dist), as deploy publishes, and how a static host serves it'],
       ['--sizes', 'show the JS launch script’s minified bytes by source module, its gzip size, and Contract bytecode by component'],
       ['--render rust|js|none', 'pre-rendered pages: rust (the app\'s <app>-render entry; the default where it has one), js (Bun; the default otherwise), none'],
+      // EXACT: for a build system that draws a route's pages= itself (host/web-js/build.mjs).
+      ['--page-sources skip', 'pre-render no route\'s pages= list, which another renderer draws; every other page, the not-found page among them, as --render says'],
       jsonBuilt(),
     ],
     internal: ['--js', '--wasm', '--bake', '--check'],
