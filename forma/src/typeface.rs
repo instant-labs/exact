@@ -15,8 +15,9 @@ pub struct Type {
     pub style: Option<String>,
     /// The weight, 1 to 1000, when written.
     pub weight: Option<u16>,
-    /// The size: px, `rem`, `em`, a platform text style, or a CSS length math
-    /// expression (`calc()`, `min()`, `max()`, `clamp()`) over `px` and `rem`.
+    /// The size: px, `rem`, `em`, a viewport unit, a platform text style, or a
+    /// CSS length math expression (`calc()`, `min()`, `max()`, `clamp()`) over
+    /// `px`, `rem`, and viewport units.
     pub size: Length,
     /// The line height as `line-height` reads it (a number, a length,
     /// `normal`), when written.
@@ -191,6 +192,12 @@ fn size(
                     l.css()
                 ),
             ),
+            Named::Length(Length::Calc(ref c))
+                if c.eval(crate::calc_length::DEFAULT_ROOT_PX)
+                    .is_none_or(|v| v <= 0.0) =>
+            {
+                fail("forma-kind", format!("`{word}`: a size is positive"))
+            }
             Named::Length(l) => Ok(l),
             Named::Unknown => fail(
                 "forma-unknown-token",
@@ -205,7 +212,7 @@ fn size(
     )
 }
 
-/// `word` as px, `rem` or `em`; `None` when it is no dimension.
+/// `word` as px, `rem`, `em`, or a viewport unit; `None` when it is no dimension.
 fn dimension(word: &str) -> Option<Result<Length, FoldError>> {
     for (unit, make) in [
         ("px", Length::Px as fn(f64) -> Length),
@@ -215,6 +222,18 @@ fn dimension(word: &str) -> Option<Result<Length, FoldError>> {
         if let Some(n) = word.strip_suffix(unit).and_then(|n| n.parse::<f64>().ok()) {
             return Some(if n > 0.0 && n.is_finite() {
                 Ok(make(n))
+            } else {
+                fail("forma-kind", format!("`{word}`: a size is positive"))
+            });
+        }
+    }
+    for vp in crate::calc_length::ViewportUnit::ALL {
+        if let Some(n) = word
+            .strip_suffix(vp.css())
+            .and_then(|n| n.parse::<f64>().ok())
+        {
+            return Some(if n > 0.0 && n.is_finite() {
+                Ok(Length::Calc(crate::calc_length::CalcLength::viewport(vp, n)))
             } else {
                 fail("forma-kind", format!("`{word}`: a size is positive"))
             });
@@ -248,6 +267,12 @@ fn leading(word: &str, names: &mut dyn Names) -> Result<String, FoldError> {
         return match names.named(word)? {
             Named::Number(n) if n >= 0.0 => Ok(num(n)),
             Named::Length(l @ (Length::Px(_) | Length::Rem(_) | Length::Em(_))) => Ok(l.css()),
+            Named::Length(ref l @ Length::Calc(ref c))
+                if c.eval(crate::calc_length::DEFAULT_ROOT_PX)
+                    .is_some_and(|v| v >= 0.0) =>
+            {
+                Ok(l.css())
+            }
             Named::Unknown => fail("forma-unknown-token", format!("`{word}` is no token")),
             _ => fail("forma-kind", format!("`{word}` is no line height")),
         };
@@ -647,5 +672,20 @@ mod tests {
         );
         assert_eq!(inferred("0 calc(space.md) black", &named), None);
         assert_eq!(inferred("rgb(10, 20, 30)", &named), None);
+
+        // Fluid viewport typography and bare viewport sizes/leadings.
+        let fluid = fold(
+            "700 clamp(24px, 1rem + 3vw, 64px)/1.1 \"Inter\"",
+            &mut None_,
+            &named,
+        )
+        .unwrap();
+        assert_eq!(fluid.css(), "700 clamp(24px, 1rem + 3vw, 64px)/1.1 \"Inter\"");
+        let vp_type = fold("600 4vw/5dvh Inter", &mut None_, &named).unwrap();
+        assert_eq!(vp_type.css(), "600 4vw/5dvh Inter");
+        assert_eq!(
+            inferred("600 4vw/5dvh Inter", &named),
+            Some(crate::Kind::Type)
+        );
     }
 }
