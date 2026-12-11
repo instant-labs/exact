@@ -75,7 +75,7 @@ const REAL_MS = 4000, REAL_STEP = 250; // the relaunch's bound on real time for 
 // last run on that host, else these (a run that must build first takes that build's time too).
 const ESTIMATE = { web: 30_000, ios: 60_000, windows: 60_000, android: 120_000 };
 const lastRuns = (app) => { try { return JSON.parse(readFileSync(resolve(app.dir, '.exact', 'verify', 'last.json'), 'utf8')); } catch { return {}; } };
-let ACCEPT = []; // app.json `verify.accept`: findings the app's design accepts, set by main
+let ACCEPT = []; // app.json `verify.accept`: findings the app's design accepts, set by main or `accepting`
 const secs = (ms) => `${(ms / 1000).toFixed(1)} s`;
 const firstLine = (text) => String(text ?? '').split('\n').find((l) => l.trim())?.trim() ?? '';
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -372,8 +372,9 @@ export async function reloadEnd(s, t, persisted = []) {
 
 /** `check both` on the session at each of `sizes` (null: as it is; else resized to it first), a run per size and scheme
  * tagged with its `screen`; a resource that failed is a line of each. `shot(viewport, scheme)` names a capture to keep.
- * With `ax`, the screen's accessibility tree is read once first, as it stands, and kept as the runs' `ax` (LLP 1166.002 D1). */
-async function checkHere(s, { screen, sizes = [null], shot, state, ax = true }) {
+ * With `ax`, the screen's accessibility tree is read once first, as it stands, and kept as the runs' `ax` (LLP 1166.002 D1).
+ * `scheme`: check's word for the schemes, `current` for the one the page shows (an app that keeps its own scheme). */
+export async function checkHere(s, { screen, sizes = [null], shot, state, ax = true, scheme = 'both' }) {
   const [{ checkOp }, { axHere }] = await Promise.all([import('./agent-check.mjs'), import('./verify-ax.mjs')]);
   const failed = Object.entries(state?.failed ?? {}).map(([name, why]) => `  failed   resource ${name}: ${why}; the screen shows its placeholder or last value`);
   // The Windows host has no `check` observation yet: the screen's capture alone, `unchecked`, its failed resources still said.
@@ -386,7 +387,7 @@ async function checkHere(s, { screen, sizes = [null], shot, state, ax = true }) 
   const runs = [];
   for (const size of sizes) {
     if (size) { await s.resize(...size); await s.clock('settle'); }
-    const r = await checkOp(s, ['both'], { shots: shot, accept: ACCEPT });
+    const r = await checkOp(s, [scheme], { shots: shot, accept: ACCEPT });
     runs.push(...groups(r.text).map((g, i) => {
       const run = r.check[i] ?? {}, vp = run.viewport ?? { w: size?.[0], h: size?.[1] }, kept = shot?.(vp, run.asked ?? run.scheme);
       // Every finding's line, which the check's text caps (`hidden`).
@@ -469,6 +470,9 @@ export function systemAlert(state) {
     || state?.dialog?.kind === 'alert' || state?.surface?.kind === 'alert';
 }
 
+/** For a caller that runs verify's web steps itself (`checkAt`, `tests`): app.json's `verify.accept`, which check and
+ * the largest text size take out, and the directory the largest text size's pictures go to (none without one). */
+export function accepting(accept, shots = null) { ACCEPT = accept; largeShots = shots && { dir: shots, host: 'web', n: 0 }; }
 export async function largestText(s, screen, { baseline = null, recordPath = null, io = contentSize, pollMs = 3000 } = {}) {
   if (systemAlert(await s.state())) return null;
   const web = s.host === 'web', android = s.host === 'android', udid = s.carrier?.udid;
@@ -622,9 +626,15 @@ export function selectVerifyFiles(appDir, specs, all = null) {
   return { files: selected, partial: { selected: selected.length, total: new Set([...totalFiles, ...selected]).size } };
 }
 
-async function tests(host, app, shots, running, selectedFiles = null, { baseline = null, touch } = {}) {
+/** `running`: the app server verify started, which each test restarts empty (agent-test.mjs `runTests`). `files` in
+ * place of the authored ones (`selectVerifyFiles`); `url`, a web build a caller serves, which the tests open on in place
+ * of the one the driver serves; `touch`, the iOS driver's touch runner (`hostOpen`). `before(s, t)` runs on each
+ * test's end screen ahead of verify's own checks there, which see the screen it leaves; what it gives is the end's
+ * `before`. */
+export async function tests(host, app, shots, { running, url, files, before, baseline = null, touch } = {}) {
   const { runTests } = await import('./agent-test.mjs');
-  const persisted = persistedStates(app.dir), files = selectedFiles ?? authoredTests(app.dir);
+  const persisted = persistedStates(app.dir);
+  files ??= authoredTests(app.dir);
   if (!files.length) return { none: true };
   const atEnd = testEnd(host, shots, persisted, true, { baseline }), out = { passed: 0, failed: 0, results: [] }, errors = [];
   for (const [i, file] of files.entries()) {
@@ -633,7 +643,7 @@ async function tests(host, app, shots, running, selectedFiles = null, { baseline
     let fileStart = Date.now();
     try {
       const r = await runTests({
-        host, file, app: app.selector, running, ax: readsAx(host),
+        host, file, app: app.selector, running, url, ax: readsAx(host),
         atLine: ({ index }) => { if (!started.has(index)) started.set(index, Date.now()); },
         atResult: (res) => {
           const ms = Date.now() - (started.get(res.index) ?? fileStart);
@@ -643,7 +653,11 @@ async function tests(host, app, shots, running, selectedFiles = null, { baseline
             + (res.end?.refusals?.length ?? 0) + (res.end?.large?.lines?.length ?? 0);
           process.stderr.write(`verify ${host}: ${status} ${quoted(res.name, 40)} (${secs(ms)}${count ? `, ${plural(count, 'finding')}` : ''})\n`);
         },
-        atEnd: (s, t) => atEnd(s, { ...t, index: first + t.index }),
+        atEnd: async (s, t) => {
+          const own = before ? await before(s, { ...t, index: first + t.index }).catch((e) => ({ error: e.message })) : undefined;
+          const end = await atEnd(s, { ...t, index: first + t.index });
+          return own === undefined ? end : { ...end, before: own };
+        },
         ...(i ? { storage: `test${i}` } : {}), ...hostOpen(host, app, touch),
       });
       out.passed += r.passed; out.failed += r.failed;
@@ -723,18 +737,22 @@ async function onDuo(app, { pick, remember = false, chosen = null, phoneUdid = n
 /** One launch at `size` (null: the device's own) on a fresh scratch store: the app's data landed and its
  * transitions ended, then `check both`, its captures kept in `shots`. A run per scheme, `{ screen, size, scheme,
  * asked, shot, findings, lines, hidden }` (`lines`: check's own text for it, with a line for a resource that
- * failed), and at the phone's width what it shows (`seen`), for the relaunch, and its accessibility tree (`ax`). */
-async function checkAt(host, app, size, store, shots, { baseline = null, appServerUrl } = {}) {
+ * failed), and at the phone's width what it shows (`seen`), for the relaunch, and its accessibility tree (`ax`). `url`:
+ * the page to open, on a web build a caller serves, in place of the driver's own. `before(s)` runs on the screen once it
+ * has settled, ahead of verify's own checks, which see the screen it leaves; what it gives is the runs' `before`. */
+export async function checkAt(host, app, size, store, shots, { url, before, baseline = null, appServerUrl } = {}) {
   const [{ open }, { driveStore, removeDriveStore }] = await Promise.all([import('./agent.mjs'), import('./agent-launch.mjs')]);
   const fresh = { EXACT_AGENT_STORAGE_FRESH: '1', EXACT_AGENT_EPHEMERAL_PORT: '1' };
-  const s = await open({ host, app: app.selector, storage: store, appServerUrl, env: fresh, ax: readsAx(host), ...(size ? { size } : hostOpen(host, app)) });
+  const s = await open({ host, app: app.selector, url, storage: store, appServerUrl, env: fresh, ax: readsAx(host), ...(size ? { size } : hostOpen(host, app)) });
   try {
     await s.clock('data');
     await s.clock('settle');
+    const own = before ? await before(s).catch((e) => ({ error: e.message })) : undefined;
     const state = await s.state().catch(() => ({}));
     const facts = !size || size === WEB_SIZES[0] ? await seen(s, state) : null;
     const runs = await checkHere(s, { screen: FIRST, shot: (vp, scheme) => resolve(shots, `${host}-${Math.round(vp.w)}x${Math.round(vp.h)}-${scheme}.png`), state, ax: !size || size === WEB_SIZES[0] });
     if (facts) Object.defineProperty(runs, 'seen', { value: facts });
+    if (own !== undefined) Object.defineProperty(runs, 'before', { value: own });
     Object.defineProperty(runs, 'refusals', { value: await refusalsIn(s) });
     // Read tallContent before largestText so the height check sees normal text size, not LARGEST.
     const tall = host === 'ios' || host === 'android' ? await tallContent(s) : undefined;
@@ -1246,10 +1264,10 @@ async function deviceMain(argv, emitJSON, declined, ended) {
         serverHealth();
       }
       await freshServer();
-      tested = await tests(host, app, shots, running, selectedFiles, { baseline, touch });
+      tested = await tests(host, app, shots, { running, files: selectedFiles, baseline, touch });
     }
-    else if (host === 'web') [tested, toured, ...firsts] = await Promise.all([tests(host, app, shots, null, selectedFiles), largeTour(app, null, selectedFiles), ...WEB_SIZES.map(launch)]);
-    else { tested = await tests(host, app, shots, null, selectedFiles, { baseline, touch }); firsts = [await launch(null, 0)]; }
+    else if (host === 'web') [tested, toured, ...firsts] = await Promise.all([tests(host, app, shots, { files: selectedFiles }), largeTour(app, null, selectedFiles), ...WEB_SIZES.map(launch)]);
+    else { tested = await tests(host, app, shots, { files: selectedFiles, baseline, touch }); firsts = [await launch(null, 0)]; }
     serverHealth();
     results = tested?.results ?? [];
     const fresh = firsts.find((runs) => runs.seen)?.seen ?? null;
