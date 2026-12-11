@@ -215,6 +215,11 @@ export function popoverCommand(method, id, source, say) {
   if (source != null && !anchor) {
     return say(`${method} "${id}" refused: no source has id "${source}"`);
   }
+  // An opening held until its body's module arrives (document.js `lv`) shows it as far as the app is concerned, so hiding
+  // or toggling it drops the hold; the platform's own hide of a popover it does not show does nothing.
+  if ((method === "hidePopover" || method === "togglePopover") && pop.$hide?.()) {
+    return;
+  }
   if (method !== "hidePopover" && pop.hasAttribute("data-exact-anchor-inset")) warnAnchorInsets();
   try {
     pop[method](method === "hidePopover" || !anchor ? undefined : { source: anchor });

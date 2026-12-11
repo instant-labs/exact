@@ -16,6 +16,7 @@ cpSync(here, join(staged, 'web-js'), { recursive: true, filter: sources });
 writeFileSync(join(staged, 'web-js', 'names.js'), 'export const sourceTypes = {};\n');
 const { lv, scope, end } = await import(join(staged, 'web-js', 'rt.js'));
 const { shownViews } = await import(join(staged, 'web-js', 'document.js'));
+const { popoverCommand } = await import(join(staged, 'web-js', 'navigation', 'popover.js'));
 const { renderer } = await import(join(here, 'render.mjs'));
 
 // Bun runs every test file of a run in one process: the fake page's globals go back as they were after this file.
@@ -262,6 +263,40 @@ test('a manual popover, which nothing light-dismisses, keeps its held opening th
   await body.arrive();
   expect(panel.open).toBe(true);
   end(body.owner);
+});
+
+test("an action's hidePopover or togglePopover drops a held opening it made, and its next showPopover opens it", async () => {
+  // A hover tip, which its trigger's action shows against the trigger and hides when the pointer leaves, before its
+  // body's module has arrived (popover.js `popoverCommand`, the runtime's showPopover, hidePopover and togglePopover).
+  document.contains ??= () => true;
+  document.querySelectorAll ??= () => [];
+  globalThis.CSS ??= { escape: String };
+  const said = [];
+  const say = (line) => said.push(line);
+  const tip = Object.assign(element('held-tip', { popover: 'manual' }), { closest: () => null });
+  Object.assign(element('held-trigger'), { closest: () => null });
+  const body = deferred(tip);
+  popoverCommand('showPopover', 'held-tip', 'held-trigger', say);
+  expect(tip.open).toBe(false);
+  popoverCommand('hidePopover', 'held-tip', null, say);
+  await body.arrive();
+  expect(tip.open).toBe(false);
+  expect(opens('held-tip')).toBe(0);
+  popoverCommand('showPopover', 'held-tip', 'held-trigger', say);
+  expect(tip.open).toBe(true);
+  expect(opens('held-tip')).toBe(1);
+  const toggled = Object.assign(element('held-toggle', { popover: 'manual' }), { closest: () => null });
+  const toggledBody = deferred(toggled);
+  popoverCommand('showPopover', 'held-toggle', 'held-trigger', say);
+  popoverCommand('togglePopover', 'held-toggle', 'held-trigger', say);
+  await toggledBody.arrive();
+  expect(toggled.open).toBe(false);
+  // A hide with nothing held, and no opening to hide, is the platform's: nothing happens.
+  popoverCommand('hidePopover', 'held-toggle', null, say);
+  expect(toggled.open).toBe(false);
+  expect(said).toEqual([]);
+  end(body.owner);
+  end(toggledBody.owner);
 });
 
 test("Escape drops a dialog's showModal waiting for its body, but not a dialog no close request closes", async () => {
