@@ -82,17 +82,20 @@ export const selectText = say => id => {
 // the one scheme allowlist every navigation takes (navigation.js `navigableURL`),
 // or one of a scheme app.json's `open_url.schemes` declares (`exact.openSchemes`),
 // which the browser asks about before it hands it to the app registered for it.
-// With `target === "_self"`, only an absolute http or https URL is accepted and
-// navigates the current tab via `location.assign` (preserving Back); under the
-// agent it journals target and origin only without navigating.
+// A rooted path (`/get/…`, not a protocol-relative `//host`) is the page's own
+// site, resolved against it as a link's `href` is, with either target.
+// With `target === "_self"`, only a rooted path or an absolute http or https URL
+// is accepted and navigates the current tab via `location.assign` (preserving
+// Back); under the agent it journals target and origin only without navigating.
 // `change` at `id` hears `opened` for a URL handed to the browser and `failed`
 // for one refused here, including a new tab asked for outside a press
 // (`openBlank`); after the commands, as an event.
+const rooted = u => typeof u === "string" && u.startsWith("/") && !u.startsWith("//");
 export const openURL = (say, agentMode, assign = to => location.assign(to)) => (u, id, target) => {
   let to = null, origin = null, declared = false;
   const self = target === "_self";
   try {
-    const url = new URL(u);
+    const url = rooted(u) ? new URL(u, location.href) : new URL(u);
     if (self) { if (url.protocol === "http:" || url.protocol === "https:") { to = url.href; origin = url.origin; } }
     else { declared = declaredScheme(url.protocol); if (declared || ["http:", "https:", "mailto:", "tel:"].includes(url.protocol)) to = url.href; }
   } catch {}
@@ -104,7 +107,7 @@ export const openURL = (say, agentMode, assign = to => location.assign(to)) => (
   // The app's own settings page (LLP 1133.002 D11): a browser has none to open.
   else if (u === "app-settings:") say("openURL refused: app-settings: has no page on the web; a site's permissions are the browser's own (its address bar, its settings)");
   // The URL's path and query can carry a token, so the journal names only its scheme, as the painted host's does.
-  else say(`openURL refused: ${/^[a-z][a-z0-9+.-]*:/i.exec(String(u).trim())?.[0].toLowerCase() ?? "a URL with no scheme"} ${self ? 'is not an absolute http or https URL (target="_self")' : "is not an absolute http, https, mailto or tel URL, nor of a scheme app.json's open_url.schemes declares"}`);
+  else say(`openURL refused: ${/^[a-z][a-z0-9+.-]*:/i.exec(String(u).trim())?.[0].toLowerCase() ?? "a URL with no scheme"} ${self ? 'is not a rooted path or an absolute http or https URL (target="_self")' : "is not a rooted path or an absolute http, https, mailto or tel URL, nor of a scheme app.json's open_url.schemes declares"}`);
   if (id != null) queueMicrotask(() => liveById(String(id))?.dispatchEvent(new CustomEvent("change", { detail: opened ? "opened" : "failed" })));
 };
 // The inverse of `message=`: text into the named surface, every post in

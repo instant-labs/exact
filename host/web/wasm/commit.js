@@ -89,6 +89,9 @@ function settleMovers(later) {
 }
 // The batch's `head` op, and the title and address the document's head tags last followed.
 let headOp = null, headTitle, headAddress;
+// openURL's URL: a rooted path (`/get/…`, not a protocol-relative `//host`) is the page's own site, resolved against it
+// as a link's `href` is; anything else is read as an absolute URL.
+const rootedURL = u => u.startsWith("/") && !u.startsWith("//") ? new URL(u, location.href) : new URL(u);
 // `apply` and its `children` case name the portal functions above only on a batch with movers: the page's tests run
 // them alone.
 function apply(batch) {
@@ -1048,9 +1051,9 @@ function runCommand(op, openingOffsets) {
       console.error("exact: openURL requires a string, optionally an element id, and optionally target");
     } else if (targetMode === "_self") {
       try {
-        const parsed = new URL(op.args[0]);
+        const parsed = rootedURL(op.args[0]);
         if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-          throw Error("target=\"_self\" requires an absolute http or https URL");
+          throw Error("target=\"_self\" requires a rooted path or an absolute http or https URL");
         }
         if (agentMode) {
           log(`openURL _self ${parsed.origin} (journaled, not navigated under the agent)`);
@@ -1064,7 +1067,7 @@ function runCommand(op, openingOffsets) {
     } else {
       try {
         // `change` at the element named second hears `opened` (handed to the browser) or `failed`, after the batch
-        const target = navigableURL(new URL(op.args[0]).href);
+        const target = navigableURL(rootedURL(op.args[0]).href);
         if (!target) {
           throw Error("unsupported external URL scheme");
         }
