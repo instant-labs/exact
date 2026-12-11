@@ -6,7 +6,7 @@
 //! ceiling, at most 1 MiB; a read that would pass it waits for a drain.
 //! An idle timeout hears each read and counts none of that wait: the host is
 //! not reading then, so it cannot tell a quiet peer (LLP 1016.000 D11).
-use super::super::{complete, failed, has_ready, wake, Completed, Quiet, Shared};
+use super::super::{complete, failed, has_ready, wake, Completed, Deadline, Quiet, Shared};
 use exact_runner::{FailureKind, Message, Outcome};
 use ibex2::stdlib::{abort::AbortController, fetch::StreamingResponse};
 
@@ -22,6 +22,7 @@ pub(super) fn read(
     limit: usize,
     abort: AbortController,
     quiet: Option<Quiet>,
+    deadline: Option<&Deadline>,
 ) {
     let bound = limit.min(RECEIVE_BYTES);
     let mut body = response.body;
@@ -65,7 +66,7 @@ pub(super) fn read(
         }
     }))
     .unwrap_or_else(|_| failed(FailureKind::Aborted, "the stream reader panicked"));
-    let run = Quiet::finish(quiet.as_ref(), run);
+    let run = Quiet::finish(quiet.as_ref(), Deadline::finish(deadline, run));
     body.cancel();
     complete(shared, ticket, run);
 }

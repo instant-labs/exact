@@ -1353,6 +1353,7 @@ impl<D: DataSource> Runner<D> {
                     stream_open: request.stream_open,
                     bytes: request.bytes,
                     idle_timeout_ms: request.idle_timeout_ms,
+                    timeout_ms: request.timeout_ms,
                     max_response_bytes: match request.http {
                         crate::HttpScheduling::Independent { max_response_bytes } => {
                             max_response_bytes as usize

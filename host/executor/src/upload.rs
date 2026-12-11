@@ -10,7 +10,7 @@
 //! upload that has begun to go out, for the runner to read when it lets
 //! one go.
 use super::super::{complete, failed, Core, Shared, StreamHost, StreamKind, BYTES, STREAMS};
-use exact_runner::{FailureKind, Message, Outcome, Request};
+use exact_runner::{FailureKind, Message, Request};
 use ibex2::stdlib::{
     abort::{AbortController, AbortSignal},
     fetch::Sent,
@@ -381,19 +381,6 @@ pub(in super::super) fn forget(shared: &Arc<Shared>, held: &dyn Fn(u64) -> bool)
         );
     }
     start(shared);
-}
-
-/// An upload's end once its deadline may have passed: a failure after the
-/// deadline is the deadline's; a reply that landed as it passed stands, as a
-/// plain request's does (`execute`).
-pub(super) fn timed_out(end: Outcome, passed: bool, ms: u32) -> Outcome {
-    match end {
-        Outcome::Failed { .. } if passed => failed(
-            FailureKind::Timeout,
-            format!("the request timed out after {ms} ms"),
-        ),
-        end => end,
-    }
 }
 
 /// An upload's hooks: each count of the body's bytes sent that the

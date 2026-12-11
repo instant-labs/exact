@@ -4755,12 +4755,20 @@ fetch, with kind `Timeout`. A Rust source's request takes
 `Request::timeout(ms)`: when its deadline passes the host cancels it and
 replies `FailureKind::Timeout`, while a request the runner lets go before its
 deadline gets no outcome, so no `Timeout` reaches `parse` and `forgotten` tells
-the source it ended. A stream (`exactStream`) takes no `exactTimeout`,
-except an upload (below). Any other stream stays open as long as the server
-holds it, however quiet it is, as in a browser: no limit of the platform's
-ends it once it is open. Natively a WebSocket has about 10 s to connect and
-15 s for its handshake, and so has an HTTP stream for its connection and its
-response's head off Apple.
+the source it ended. An HTTP event or byte stream (`exactStream`) takes
+one too, for its whole life, from the ask to its end:
+`fetch(url, { exactStream, exactTimeout: 10000 })`. When it passes while the
+stream is open, the mapper is called once more with `{ type: 'error',
+kind: 'Timeout', message: 'the request timed out after 10000 ms' }`, after what
+it had received, and the stream is over; one that ends first keeps its own end.
+A scripted stream (`answer stream`) counts it on the driver's virtual clock, as
+its steps and idle timeout are, the deadline winning a tie with either. An
+upload takes one for its exchange (below); a WebSocket and a long poll take
+none (a `TypeError`: give a WebSocket `exactIdleTimeout`). A stream without one
+stays open as long as the server holds it, however quiet it is, as in a
+browser: no limit of the platform's ends it once it is open. Natively a WebSocket has
+about 10 s to connect and 15 s for its handshake, and so has an HTTP stream
+for its connection and its response's head off Apple.
 
 So a stream can stay open and carry nothing. Give it `exactIdleTimeout`, in
 milliseconds (1 to 3600000), and the host ends it when nothing has arrived
@@ -4785,7 +4793,7 @@ upload do not take it, nor does a URL of another scheme: it is a
 seam too.
 
 A stream's request is never sent at build, so an option the host refuses on one
-(`exactTimeout` on a stream, `exactIdleTimeout` out of range) does not
+(`exactTimeout` on a WebSocket, `exactIdleTimeout` out of range) does not
 fail a native build: the resource shows its placeholder and fails at launch
 with that error, as on the web. The native build warns once per resource and
 refusal, naming the rejected option. Valid streams and ordinary storage or native

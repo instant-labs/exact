@@ -167,9 +167,10 @@ pub struct Request {
     /// deadline gets no outcome, so no `Timeout` reaches
     /// [`super::DataSource::parse`]; [`super::DataSource::forgotten`] tells
     /// the source it ended. `None` keeps the host's own limits (on Apple,
-    /// URLSession's 60-second idle timeout). A stream takes none, except an
-    /// upload. Set by TypeScript's `fetch(url, {exactTimeout})` and
-    /// [`Request::timeout`].
+    /// URLSession's 60-second idle timeout). An HTTP event or byte stream's is
+    /// its whole life, from the ask to its end, as an upload's is; a
+    /// WebSocket, a long poll and a listener take none.
+    /// Set by TypeScript's `fetch(url, {exactTimeout})` and [`Request::timeout`].
     pub timeout_ms: Option<u32>,
     /// A WebSocket stream ends, as [`FailureKind::Timeout`], when nothing
     /// has arrived on it for this long, in milliseconds (LLP 1016.000 D11):

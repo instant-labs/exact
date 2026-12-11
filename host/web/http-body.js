@@ -124,16 +124,19 @@ async function readEvents(response, limit, message, controller, quiet) {
 // min(ceiling, 1 MiB). A full queue waits for delivery before pulling more.
 // `received` is the oldest read's time for the development stream timing.
 // An idle timeout counts no wait for delivery: the host reads nothing then.
-async function readBytes(response, limit, message, controller, quiet) {
+async function readBytes(response, limit, message, controller, quiet, deadline) {
   const reader = response.body.getReader(), encoder = new TextEncoder(), bound = Math.min(limit, 1048576);
   const failed = (kind, text) => ({ kind, status: 0, headers: '', body: encoder.encode(text) });
   let parts = [], size = 0, received = 0, timer = null, pending = null;
+  // Letting go ends a wait for delivery, and so does the deadline (`exactTimeout`), which counts the stream's whole
+  // life: with no read in flight, its abort of the fetch would reach no one.
+  const ends = deadline ? [controller.signal, deadline] : [controller.signal];
   const { promise: stopped, resolve: stop } = Promise.withResolvers();
   const abort = () => { stop(); reader.cancel().catch(() => {}); };
-  controller.signal.addEventListener('abort', abort, { once: true });
+  for (const end of ends) end.addEventListener('abort', abort, { once: true });
   const wait = async () => {
     if (pending) { quiet?.hold(); await Promise.race([pending, stopped]); pending = null; quiet?.heard(); }
-    if (controller.signal.aborted) throw new DOMException('request aborted', 'AbortError');
+    if (ends.some(end => end.aborted)) throw new DOMException('request aborted', 'AbortError');
   };
   const flush = () => {
     clearTimeout(timer); timer = null;
@@ -169,14 +172,14 @@ async function readBytes(response, limit, message, controller, quiet) {
       timer ??= setTimeout(flush, 0);
     }
   } catch (error) {
-    // What it had accepted is delivered before the timeout ends it.
-    if (quiet?.passed) flush();
+    // What it had accepted is delivered before a timeout ends it, the idle one or the deadline.
+    if (quiet?.passed || deadline?.aborted) flush();
     clearTimeout(timer);
     await reader.cancel().catch(() => {});
     if (controller.signal.aborted) return failed(4, 'request aborted');
     return failed(1, String(error?.message ?? error));
   } finally {
-    controller.signal.removeEventListener('abort', abort);
+    for (const end of ends) end.removeEventListener('abort', abort);
     reader.releaseLock?.();
   }
 }
@@ -810,11 +813,11 @@ export async function request(op, { grantSet, loadPageNative, moduleLoader, loca
     if (globalThis.__exactRender) return { refused: 'answer stream is driven on the page' };
     countStreamFault(url, streamFixture);
     // Web Wasm target: hand off streaming 2xx schedule to Runner's virtual clock (`kind == 12`).
-    // Runner takes request metadata (streamOpen, bytes, idleTimeoutMs, maxResponseBytes, url) from its own pending Request.
+    // Runner takes request metadata (streamOpen, bytes, idleTimeoutMs, timeoutMs, maxResponseBytes, url) from its own pending Request.
     if (!controller.clock?.clock) {
       return { kind: 12, status: 0, headers: '', body: encoder.encode(JSON.stringify({ prefix: streamPrefix, method: streamMethod, stream: spec })) };
     }
-    // Web JS target: drive streaming 2xx schedule and virtual idle timeout on `rt.clock`.
+    // Web JS target: drive streaming 2xx schedule, virtual idle timeout and deadline on `rt.clock`.
     const rt = controller.clock, rtClock = rt.clock, limit = op.maxResponseBytes ?? 1024 * 1024;
     const bufferedBytes = spec.mode === 'bytes' && !protocol?.bytes;
     const eofMsg = spec.mode === 'bytes' ? 'the byte stream ended' : 'the event stream ended';
@@ -900,13 +903,21 @@ export async function request(op, { grantSet, loadPageNative, moduleLoader, loca
           if (done) return;
           const stepDue = nextStep < spec.steps.length ? openedAt + spec.steps[nextStep].afterMs : Infinity;
           const idleDue = op.idleTimeoutMs != null ? lastHeard + op.idleTimeoutMs : Infinity;
-          const due = Math.min(stepDue, idleDue);
+          // The deadline (`exactTimeout`) counts from the ask, as the runner's (stream_fixtures.rs `timed_out_by`):
+          // it wins a tie with the idle timeout, and either wins one with the next step.
+          const deadlineDue = op.timeoutMs != null ? openedAt + op.timeoutMs : Infinity;
+          const due = Math.min(stepDue, idleDue, deadlineDue);
           if (!Number.isFinite(due)) return;
           entry = {
             due, once: true, data: false, streamFixture: true,
             action() {
               entry = null;
               if (controller.signal.aborted || !active()) { finish(failed(4, 'request aborted'), true); return true; }
+              if (deadlineDue <= Math.min(stepDue, idleDue)) {
+                countStreamFailureByPrefix(streamPrefix, streamMethod, url);
+                finish(failed(10, `the request timed out after ${op.timeoutMs} ms`), true);
+                return true;
+              }
               if (idleDue <= stepDue) {
                 countStreamFailureByPrefix(streamPrefix, streamMethod, url);
                 finish(failed(10, `nothing arrived for ${op.idleTimeoutMs} ms`), true);
@@ -1040,7 +1051,9 @@ export async function request(op, { grantSet, loadPageNative, moduleLoader, loca
     if (response.url && !admits(response.url)) return failed(2, `outside the app's grants (net.fetch): redirected to ${new URL(response.url).origin}`);
     // A stream reads its body as events, or a TypeScript stream's as bytes;
     // anything else is its one answer.
-    // A timeout's record wins over what the abort it made produced.
+    // A timeout's record wins over what the abort it made produced: the idle timeout's, or the deadline's, which
+    // bounds a stream's whole life as it does an exchange's (`exactTimeout`).
+    const pastDeadline = () => deadline?.aborted && !controller.signal.aborted;
     const read = async (reader) => {
       if (op.streamOpen) {
         message({ event: 'open', id: '', data: '', coalesced: 0, head: true, status: response.status, headers: response.headers, received: performance.now() });
@@ -1049,8 +1062,8 @@ export async function request(op, { grantSet, loadPageNative, moduleLoader, loca
           return quiet?.passed ? quietEnd() : failed(4, 'request aborted');
         }
       }
-      const o = await reader(response, op.maxResponseBytes ?? 1024 * 1024, message, controller, quiet);
-      return quiet?.passed ? quietEnd() : o;
+      const o = await reader(response, op.maxResponseBytes ?? 1024 * 1024, message, controller, quiet, deadline);
+      return quiet?.passed ? quietEnd() : pastDeadline() ? failed(10, `the request timed out after ${op.timeoutMs} ms`) : o;
     };
     if (op.stream && response.ok && response.body && /^text\/event-stream\s*(;|$)/i.test(response.headers.get('content-type') ?? ''))
       return await read(readEvents);

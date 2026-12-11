@@ -111,7 +111,8 @@ pub fn command_args<'e>(name: &str, args: &'e [Expr]) -> Vec<Option<&'e Expr>> {
     // suggestedName, text)`: four, where the copy of a file is three.
     // @ref LLP 1173 D2 — `startIn=` makes either five, `(id, from,
     // suggestedName, none, startIn)` or `(id, none, suggestedName, text,
-    // startIn)`, and trails each picker's: `(id, multiple, startIn)`
+    // startIn)`, and EXACT: `download=` six, after a `none` startIn where
+    // there is none; `startIn=` trails each picker's: `(id, multiple, startIn)`
     // (`multiple` `none` when absent), `(id, startIn)`, `(id,
     // suggestedName, startIn)`. The optional `apple.message` follows
     // `startIn`, which gets a `none` slot when only the message is supplied.
@@ -127,9 +128,13 @@ pub fn command_args<'e>(name: &str, args: &'e [Expr]) -> Vec<Option<&'e Expr>> {
             Some(text) => vec![id, None, named("suggestedName"), Some(text)],
             None => vec![id, positional.next(), positional.next()],
         };
-        if start_in.is_some() {
+        let download = named("download");
+        if start_in.is_some() || download.is_some() {
             out.resize(4, None);
             out.push(start_in);
+        }
+        if download.is_some() {
+            out.push(download);
         }
         return out;
     }

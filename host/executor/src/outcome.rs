@@ -211,6 +211,7 @@ pub(super) const fn build_number(set: Option<&str>, default: usize) -> usize {
 /// and ends at once when the request finishes first (the sender drops).
 #[cfg_attr(test, derive(Clone))]
 pub(super) struct Deadline {
+    ms: u32,
     passed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     _done: std::sync::mpsc::Sender<()>,
     #[cfg(test)]
@@ -240,6 +241,7 @@ impl Deadline {
             })
             .map_err(|e| format!("the request's deadline could not be armed: {e}"))?;
         Ok(Deadline {
+            ms,
             passed,
             _done: done,
             #[cfg(test)]
@@ -249,6 +251,19 @@ impl Deadline {
 
     pub(super) fn passed(&self) -> bool {
         self.passed.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// `end`, or the deadline's Timeout when it passed first: a failure after
+    /// it is the deadline's (the read its abort broke), and a reply that
+    /// landed as it passed stands, as a plain request's does (`execute`).
+    pub(super) fn finish(deadline: Option<&Deadline>, end: Outcome) -> Outcome {
+        match (deadline, end) {
+            (Some(d), Outcome::Failed { .. }) if d.passed() => failed(
+                FailureKind::Timeout,
+                format!("the request timed out after {} ms", d.ms),
+            ),
+            (_, end) => end,
+        }
     }
 
     #[cfg(test)]

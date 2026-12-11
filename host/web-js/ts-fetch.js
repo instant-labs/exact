@@ -271,7 +271,7 @@ function fetchOf(input, options, call, protocols, wait, seq = 0, kept = undefine
       return m.fromFile(input, init, redirect, started, origin, armed, forced, wait, seq);
     }).finally(() => armed?.cancel());
   }
-  return options.exactTimeout !== undefined && options.exactUploadProgress !== true ? Promise.reject(new TypeError('exactTimeout: a stream has no timeout')) : stream(input, options, redirect, protocols);
+  return stream(input, options, redirect, protocols);
 }
 
 export const files = { appId: null };

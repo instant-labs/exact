@@ -394,7 +394,10 @@ export function timeoutRefusal(req, url = req.url ?? '') {
   if (req.timeoutMs !== undefined) {
     if (!Number.isInteger(req.timeoutMs) || req.timeoutMs < 1 || req.timeoutMs > 3600000)
       return 'a request timeout must be 1 to 3600000 ms';
-    if (req.stream && !req.upload) return 'a stream has no timeout';
+    // An HTTP event or byte stream takes a deadline for its whole life, as an upload does its exchange; a WebSocket
+    // and a long poll take none.
+    if (req.stream && !req.upload && (req.longPoll || (/^[a-z][a-z0-9+.-]*:/i.test(url) && !/^https?:/i.test(url))))
+      return 'only an HTTP event or byte stream, or an upload, takes a timeout';
     if (req.storage != null || req.canvas || req.surface || ['exact-native:', 'exact-auth:', 'exact-share-ack:'].includes(url))
       return 'only HTTP takes a timeout';
   }

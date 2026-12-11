@@ -180,8 +180,10 @@ impl super::Request {
     }
 
     /// Why this request's deadline is refused, if it is: zero, over
-    /// [`super::MAX_TIMEOUT_MS`], on a stream that is not an upload, or on work
-    /// that is not HTTP.
+    /// [`super::MAX_TIMEOUT_MS`], on a stream that is neither an HTTP event or
+    /// byte stream nor an upload (a WebSocket, a long poll, a listener), or
+    /// on work that is not HTTP. A URL that names no scheme is the web's
+    /// same-origin HTTP.
     pub fn timeout_refusal(&self) -> Option<&'static str> {
         if let Some(why) = self.idle_timeout_refusal() {
             return Some(why);
@@ -189,8 +191,17 @@ impl super::Request {
         let ms = self.timeout_ms?;
         if ms == 0 || ms > super::MAX_TIMEOUT_MS {
             Some("a request timeout must be 1 to 3600000 ms")
-        } else if self.stream && !self.upload_progress {
-            Some("a stream has no timeout")
+        } else if self.stream
+            && !self.upload_progress
+            && (self.listen.is_some()
+                || self.long_poll.is_some()
+                || !url_scheme(&self.url).is_none_or(|scheme| {
+                    ["http", "https"]
+                        .iter()
+                        .any(|known| scheme.eq_ignore_ascii_case(known))
+                }))
+        {
+            Some("only an HTTP event or byte stream, or an upload, takes a timeout")
         } else if self.storage.is_some()
             || self.continuation.is_some()
             || self.surface.is_some()

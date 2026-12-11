@@ -54,7 +54,9 @@ impl SaveFile {
     /// The command's positional arguments, `(id, from, suggestedName)`, or
     /// `(id, none, suggestedName, text)` for `text=`; with `startIn=`, five:
     /// `(id, from, suggestedName, none, startIn)` or `(id, none,
-    /// suggestedName, text, startIn)`.
+    /// suggestedName, text, startIn)`. EXACT: `download=` makes either six,
+    /// its bool last: the web's choice of a download over the save picker,
+    /// which a native host, whose panel is its own, does not read.
     pub fn from_args(args: &[Value]) -> Result<SaveFile, String> {
         const USAGE: &str =
             "saveFile takes (id, from, suggestedName) or (id, text=, suggestedName=), strings";
@@ -64,9 +66,16 @@ impl SaveFile {
             _ => Err(USAGE.to_owned()),
         };
         let start_in = crate::file_pickers::start_in_arg(args.get(4)).map_err(|()| USAGE)?;
+        if let Some(download) = args.get(5) {
+            match download {
+                Value::Bool(_) | Value::Option(None) => {}
+                Value::Option(Some(v)) if matches!(**v, Value::Bool(_)) => {}
+                _ => return Err("saveFile's download= is a bool".into()),
+            }
+        }
         let text = matches!(args[..], [_, Value::Option(None), ..]);
         match args.len() {
-            3 | 5 if !text && matches!(args.get(3), None | Some(Value::Option(None))) => {
+            3 | 5 | 6 if !text && matches!(args.get(3), None | Some(Value::Option(None))) => {
                 Ok(SaveFile {
                     id: at(0)?,
                     from: at(1)?,
@@ -75,7 +84,7 @@ impl SaveFile {
                     start_in,
                 })
             }
-            4 | 5 if text => Ok(SaveFile {
+            4..=6 if text => Ok(SaveFile {
                 id: at(0)?,
                 from: String::new(),
                 suggested_name: at(2)?,
@@ -342,9 +351,24 @@ mod tests {
             s("x"),
             s("app:/data/a"),
             s("a.png"),
-            none,
+            none.clone(),
             Value::Number(1.0),
         ];
         assert!(SaveFile::from_args(&number).is_err());
+        // EXACT: `download=` makes either six, a bool, which a native host does not read.
+        let download = [
+            s("x"),
+            none.clone(),
+            s("a.md"),
+            s("A"),
+            none.clone(),
+            Value::Bool(true),
+        ];
+        assert_eq!(
+            SaveFile::from_args(&download).unwrap().summary(),
+            r#"{"id":"x","text":"A","suggestedName":"a.md"}"#
+        );
+        let not_bool = [s("x"), none.clone(), s("a.md"), s("A"), none, s("yes")];
+        assert!(SaveFile::from_args(&not_bool).is_err());
     }
 }

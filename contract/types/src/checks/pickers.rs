@@ -143,7 +143,9 @@ pub(super) fn picker_args(
 /// file's text itself, `saveFile(id, text=…, suggestedName=…)`, so
 /// exporting what is on screen is one press (x2apps notes #4): the names
 /// are `share`'s `text` and `showSaveFilePicker`'s `suggestedName`.
-/// Either takes `startIn=`.
+/// Either takes `startIn=`, and `download=`, a bool: EXACT: `true` saves
+/// it as the browser's download, under its suggested name, with no save
+/// picker (a native host's panel is its own).
 pub(super) fn save_file_args(
     args: &[Expr],
     scope: &Scope,
@@ -159,7 +161,7 @@ pub(super) fn save_file_args(
         .iter()
         .filter(|a| !matches!(a, Expr::NamedArg(..)))
         .count();
-    let rest = args.len() - named("startIn").min(1);
+    let rest = args.len() - named("startIn").min(1) - named("download").min(1);
     let file = rest == 3 && positional == 3;
     let text = rest == 3
         && positional == 1
@@ -169,12 +171,29 @@ pub(super) fn save_file_args(
     if !file && !text {
         return err(
             "type-save-file-argument",
-            "`saveFile` takes three strings, `saveFile(\"export-file\", \"app:/data/export.json\", \"export.json\")`, or the text to save, `saveFile(\"export-file\", text=body, suggestedName=\"note.md\")`, and `startIn=`",
+            "`saveFile` takes three strings, `saveFile(\"export-file\", \"app:/data/export.json\", \"export.json\")`, or the text to save, `saveFile(\"export-file\", text=body, suggestedName=\"note.md\")`, and `startIn=` and `download=`",
             span,
         );
     }
+    let mut downloads = args.iter().filter_map(|a| match a {
+        Expr::NamedArg(n, value, at) if n == "download" => Some((value.as_ref(), *at)),
+        _ => None,
+    });
+    if let Some((value, _)) = downloads.next() {
+        if let Some((_, at)) = downloads.next() {
+            return err("type-save-file-argument", "`download=` is given twice", at);
+        }
+        let t = infer(value, scope, shapes)?;
+        if Ty::Bool.unify(&t).is_none() {
+            return err(
+                "type-save-file-argument",
+                format!("`saveFile`'s `download=` is a bool, not `{t}`"),
+                value.span(),
+            );
+        }
+    }
     for arg in args {
-        if matches!(arg, Expr::NamedArg(n, ..) if n == "startIn") {
+        if matches!(arg, Expr::NamedArg(n, ..) if n == "startIn" || n == "download") {
             continue;
         }
         let arg = match arg {

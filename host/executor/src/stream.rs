@@ -32,7 +32,7 @@ use std::time::Duration;
 pub(super) use upload::Uploads;
 pub(super) use upload::{check_waiting_room as check_upload_room, start_waiting as start_uploads};
 pub(super) use upload::{forget as forget_uploads, freed as place_freed, queue as queue_upload};
-use upload::{progress, timed_out, COPIES};
+use upload::{progress, COPIES};
 
 /// What a stream opened as.
 enum Opened {
@@ -93,10 +93,14 @@ fn opened(
     if request.listen.is_some() {
         return listen::run(shared, ticket, request, grants, abort);
     }
-    // An upload's deadline (`exactTimeout`) is the whole exchange's, armed
-    // before its file is read, as a plain request's is.
-    let timeout = request.timeout_ms.filter(|_| request.upload_progress);
-    let deadline = match timeout.map(|ms| Deadline::arm(ms, &abort)).transpose() {
+    // A deadline (`exactTimeout`) is the whole exchange's, armed before an
+    // upload's file is read, as a plain request's is: an upload's ends at its
+    // reply, an event or byte stream's at its end (`Deadline::finish`).
+    let deadline = match request
+        .timeout_ms
+        .map(|ms| Deadline::arm(ms, &abort))
+        .transpose()
+    {
         Ok(deadline) => deadline,
         Err(why) => return complete(shared, ticket, failed(FailureKind::Refused, why)),
     };
@@ -174,9 +178,8 @@ fn opened(
     }))
     .unwrap_or_else(|_| Err(failed(FailureKind::Aborted, "the stream opener panicked")));
     drop(held);
-    let passed = deadline.as_ref().is_some_and(Deadline::passed);
     let opened = opened
-        .map_err(|end| timed_out(end, passed, timeout.unwrap_or(0)))
+        .map_err(|end| Deadline::finish(deadline.as_ref(), end))
         .map_err(|end| Quiet::finish(quiet.as_ref(), end));
     if let (Ok((Opened::Socket(..), _)), Some(quiet)) = (&opened, &quiet) {
         quiet.heard();
@@ -189,7 +192,15 @@ fn opened(
                 body.cancel();
                 return;
             }
-            read_events(shared, ticket, response, limit, abort, quiet)
+            read_events(
+                shared,
+                ticket,
+                response,
+                limit,
+                abort,
+                quiet,
+                deadline.as_ref(),
+            )
         }
         Ok((Opened::Bytes(response, limit), _bindings)) => {
             if stream_open && !deliver_http_open(shared, ticket, &response, limit, quiet.as_ref()) {
@@ -197,7 +208,15 @@ fn opened(
                 body.cancel();
                 return;
             }
-            bytes::read(shared, ticket, response, limit, abort, quiet)
+            bytes::read(
+                shared,
+                ticket,
+                response,
+                limit,
+                abort,
+                quiet,
+                deadline.as_ref(),
+            )
         }
         Ok((Opened::Socket(socket, limit), _bindings)) if two_way => {
             socket::read(shared, ticket, socket, limit, abort, quiet)
@@ -616,6 +635,7 @@ fn read_events(
     limit: usize,
     abort: AbortController,
     quiet: Option<Quiet>,
+    deadline: Option<&Deadline>,
 ) {
     let mut body = response.body;
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -662,7 +682,7 @@ fn read_events(
         }
     }))
     .unwrap_or_else(|_| failed(FailureKind::Aborted, "the stream reader panicked"));
-    let run = Quiet::finish(quiet.as_ref(), run);
+    let run = Quiet::finish(quiet.as_ref(), Deadline::finish(deadline, run));
     body.cancel();
     complete(shared, ticket, run);
 }
