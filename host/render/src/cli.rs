@@ -50,6 +50,10 @@ use super::*;
 /// a render answers its data module's fetch of a rooted `/assets/<path>`
 /// from there ([`serve_assets`]); `--serve` takes its dist's own unless told.
 ///
+/// `--csp-json <dist> [--grants <path>] [--origin <url>]` prints the
+/// structured Content-Security-Policy ([`CspPolicy`]) for `dist` as pretty
+/// JSON to stdout.
+///
 /// `--serve <dist> [--port <n>] [--renders <n>] [--queue <n>] [--lifetime
 /// <s>] [--generations <dir>] [--inline-checkpoints] [--pages-only]` is the
 /// server instead ([`Server`]): the built web app on loopback, its plan the
@@ -93,6 +97,8 @@ pub fn main_with<D: DataSource + 'static>(
     // A JavaScript shell's places with the build's analyzed sheet, and its node tables (LLP 1048.007 D4).
     let mut js_site = None;
     let (mut serve, mut planned) = (None::<std::path::PathBuf>, false);
+    let mut csp_json = None::<std::path::PathBuf>;
+    let mut grants_path = None::<std::path::PathBuf>;
     let mut generations = None::<std::path::PathBuf>;
     let mut plan_path = None::<std::path::PathBuf>;
     let mut assets = None::<std::path::PathBuf>;
@@ -101,7 +107,7 @@ pub fn main_with<D: DataSource + 'static>(
     let mut pages_only = false;
     let (mut port, mut renders, mut queue, mut lifetime) = (0u16, 4usize, 32usize, 60u64);
     let usage = || {
-        eprintln!("usage: render [--plan <app.plan>] [--viewport <w>x<h>] [--name <name>] [--origin <url>] [--deadline <ms>] [--assets <dir>] [--own-server <origin>] ([--shell <index.html>] [--compare] (--build | <location>…) | --serve <dist> [--port <n>] [--renders <n>] [--queue <n>] [--lifetime <s>] [--generations <dir>] [--inline-checkpoints] [--pages-only])");
+        eprintln!("usage: render [--plan <app.plan>] [--viewport <w>x<h>] [--name <name>] [--origin <url>] [--deadline <ms>] [--assets <dir>] [--own-server <origin>] ([--shell <index.html>] [--compare] (--build | <location>…) | --csp-json <dist> [--grants <path>] [--origin <url>] | --serve <dist> [--port <n>] [--renders <n>] [--queue <n>] [--lifetime <s>] [--generations <dir>] [--inline-checkpoints] [--pages-only])");
         ExitCode::from(2)
     };
     while let Some(arg) = args.next() {
@@ -167,6 +173,14 @@ pub fn main_with<D: DataSource + 'static>(
                 Some(dist) => serve = Some(dist.into()),
                 None => return usage(),
             },
+            "--csp-json" => match args.next() {
+                Some(dist) => csp_json = Some(dist.into()),
+                None => return usage(),
+            },
+            "--grants" => match args.next() {
+                Some(path) => grants_path = Some(path.into()),
+                None => return usage(),
+            },
             "--assets" => match args.next() {
                 Some(dir) => assets = Some(dir.into()),
                 None => return usage(),
@@ -193,6 +207,47 @@ pub fn main_with<D: DataSource + 'static>(
             _ if arg.starts_with('/') => locations.push((arg, false)),
             _ => return usage(),
         }
+    }
+    if let Some(dist) = csp_json {
+        let grants = if let Some(path) = grants_path {
+            match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(e) => {
+                    eprintln!("render: --grants {}: {e}", path.display());
+                    return ExitCode::FAILURE;
+                }
+            }
+        } else {
+            if !planned {
+                if let Ok(bytes) = std::fs::read(dist.join("app.plan")) {
+                    plan = bytes;
+                }
+            }
+            let decoded = match Plan::decode(&plan) {
+                Ok(decoded) => decoded,
+                Err(e) => {
+                    eprintln!("render: the plan: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            exact_runner::grants::with_declared(data().grants(), &decoded)
+        };
+        let policy = match crate::page_csp(&grants, &dist, origin.as_deref()) {
+            Ok(policy) => policy,
+            Err(e) => {
+                eprintln!("render: --csp-json: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let json = match serde_json::to_string_pretty(&policy) {
+            Ok(json) => json,
+            Err(e) => {
+                eprintln!("render: --csp-json: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        writeln!(out, "{json}").expect("render: the output");
+        return ExitCode::SUCCESS;
     }
     if let (Some(dist), false) = (&serve, planned) {
         match std::fs::read(dist.join("app.plan")) {

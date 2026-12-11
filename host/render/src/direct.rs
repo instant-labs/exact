@@ -159,7 +159,7 @@ pub(crate) fn render_js<D: DataSource + 'static, F: Fn() -> D>(
                 Some(shell),
             )?;
             let late = late(rendered.activate);
-            let body = crate::page::body_js(shell, js, &rendered, late, false, checkpoints);
+            let body = crate::page::body_js_whole(shell, js, &rendered, late, false, checkpoints);
             let after_boot = boot.as_ref().map(|boot| {
                 crate::page::body_after_boot_js(
                     shell,

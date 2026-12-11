@@ -78,5 +78,6 @@ pub(super) fn sitemap<D: DataSource + 'static, F: Fn() -> D + Sync>(
         body: body.into_bytes(),
         file: None,
         streamed: false,
+        csp: None,
     }
 }
