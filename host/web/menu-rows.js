@@ -161,7 +161,13 @@ function menuRows() {
   addEventListener("focusin", e => {
     if (e.target === focused) return; // the window coming back focuses the same element again
     focused = e.target;
-    for (const pop of opened.keys()) removeAttr(pop, "data-exact-quiet");
+    for (const pop of opened.keys()) {
+      removeAttr(pop, "data-exact-quiet");
+      // If focus already left a closing menu (e.g. the browser returned it to the invoker),
+      // do not restore it again later when `sweep` or `toggle` runs after an explicit `blur()`.
+      const state = focus.get(pop);
+      if (state?.restore && !contains(pop, e.target)) state.restore = false;
+    }
   }, true);
   const usable = el => connected(el) && !matches(el, ":disabled")
     && Element.prototype.closest.call(el, '[aria-disabled="true"], [aria-disabled="false"]')?.getAttribute("aria-disabled") !== "true"
