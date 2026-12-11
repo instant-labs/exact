@@ -41,7 +41,7 @@ const fetched = () => loadOnce(globalThis.exact, 'nativeArtifact', () => new Pro
   // A dynamic import, not an injected inline script, which a page whose
   // `script-src` is `'self'` refuses (CSP Level 3).
   import(url.href).then(
-    table => { clearTimeout(timer); globalThis.exact.dispatched ??= table.dispatched; resolve(table); },
+    table => { clearTimeout(timer); if (typeof table.dispatched === 'function') globalThis.exact.dispatched = table.dispatched; if (typeof table.failed === 'function') globalThis.exact.failed = table.failed; resolve(table); },
     error => { clearTimeout(timer); reject(new Error(`the module artifact ${url} did not load: ${error?.message ?? error}`)); });
 }));
 // A rendered JavaScript page's capture script may still be loading the artifact (web-js/capture.js `nativeLoad`).
@@ -194,6 +194,11 @@ globalThis.exact.nativeHost = ({ dispatch, log, packages = null }) => {
 //                                                   // the performance clock (events.js
 //                                                   // `on`; the capture script or the
 //                                                   // artifact's load links it)
+//   export function failed({ kind, name, source, code, kept }) // optional
+//                                                   // (EXACT): each failed ask the page
+//                                                   // shows, a resource's or a
+//                                                   // mutation's, never its arguments
+//                                                   // (resources.js `failedAsk`)
 //
 // Connected after first paint, independently of whether anything calls later.
 globalThis.exact.pageNative = async (present, { changed, ready, generation, agent = false, now = () => performance.now() }) => {
