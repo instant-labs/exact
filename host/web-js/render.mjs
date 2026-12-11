@@ -621,8 +621,9 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
     made.missingOrigin.clear();
     for (const [on, query] of [[fixedScheme ? fixedScheme === 'dark' : viewport.dark, '(prefers-color-scheme:dark)'], [viewport.reducedMotion, '(prefers-reduced-motion:reduce)'], [viewport.reducedTransparency, '(prefers-reduced-transparency:reduce)'], [viewport.touch, '(pointer:coarse)'], [viewport.touch, '(hover:none)']]) if (on) made.prefers.add(query);
     // The capture script imports the entry by the policy; an interaction
-    // page drops the head's modulepreloads, and an undeclared one adds them
-    // after its head once its render chose `eager` (page.rs `head_js`).
+    // page drops the head's modulepreloads, as a never page does, which never
+    // imports it, and an undeclared one adds them after its head once its
+    // render chose `eager` (page.rs `head_js`, `preloaded`).
     let info, head, eager = false, wakeFull = false;
     const raceDiag = promise => {
       if (promise?.catch) promise.catch(() => {});
@@ -632,8 +633,8 @@ export function renderer(dist, { closed = false, buildOrigin, read = path => rea
       if (made.diagError()) throw made.diagError();
       info = await raceDiag(ctx.__start());
       if (made.diagError()) throw made.diagError();
-      eager = info.activate !== 'interaction' && info.activate !== 'inferred';
-      wakeFull = Boolean(info.wakeFullscreen && !eager);
+      eager = !['interaction', 'never', 'inferred'].includes(info.activate);
+      wakeFull = Boolean(info.wakeFullscreen && !eager && info.activate !== 'never');
       head = headOf(eager, info.language, wakeFull);
     } catch (error) { made.dispose(); throw attachDiagnostics(made.diagError() ?? error, made.finishDiagnostics()); }
     return { ...info, location, head, dispose: made.dispose, async finish(deadline = DEADLINE) {

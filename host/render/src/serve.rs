@@ -1356,9 +1356,7 @@ fn document<D: DataSource + 'static>(
         let mut projection = Projection::Auto;
         if let Some((out, head, at)) = flush.as_mut() {
             let mut send = |bytes: &[u8]| out.send(bytes);
-            let late = |activate: exact_plan::ActivatePolicy| {
-                !preload && crate::page::activate_js(activate) != "interaction"
-            };
+            let late = |activate: exact_plan::ActivatePolicy| !preload && crate::page::preloaded(activate);
             if let Some(page) = crate::direct::render_js(
                 &shared.plan,
                 &data,
@@ -1401,8 +1399,7 @@ fn document<D: DataSource + 'static>(
         .and_then(|rendered| {
             let html = match &flush {
                 Some((_, head, at)) => {
-                    let late =
-                        !preload && crate::page::activate_js(rendered.activate) != "interaction";
+                    let late = !preload && crate::page::preloaded(rendered.activate);
                     head.clone()
                         + &crate::page::body_js(
                             &shared.shell,

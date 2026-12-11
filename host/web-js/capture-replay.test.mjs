@@ -28,12 +28,12 @@ const node = (on = '', parent = null, fields = {}) => {
 /** Runs the capture script on an `interaction` page whose root view is `root`, with a page module where `native` says,
  * and returns a way to raise an event on the window as the browser does (each capture listener of its type, in the
  * order added), what it imports, the page module, and its queue. */
-const waiting = (root = node(), { native = false } = {}) => {
+const waiting = (root = node(), { native = false, activate = 'interaction', href = 'https://site.test/' } = {}) => {
   const loaded = { imports: [] }, listeners = {}, idle = [], frames = [];
   // The page module (`meta[name=exact-native]`), where the page has one.
   const module = {}, meta = { content: './modules/index.js' };
   // At its own path (`data-path`): a page served at another path starts at once.
-  const checkpoint = { dataset: { activate: 'interaction', entry: './app.js', path: '/' } };
+  const checkpoint = { dataset: { activate, entry: './app.js', path: '/' } };
   // A browser with the Navigation API, so the script follows the address by its events and wraps no history method.
   const window = { exact: undefined, requestIdleCallback: (f) => { idle.push(f); }, navigation: { currentEntry: {}, addEventListener() {} } };
   const document = {
@@ -46,7 +46,7 @@ const waiting = (root = node(), { native = false } = {}) => {
   const globals = {
     document,
     self: window,
-    location: new URL('https://site.test/'),
+    location: new URL(href),
     addEventListener: (type, f) => { (listeners[type] ??= []).push(f); },
     removeEventListener: (type, f) => { listeners[type] = (listeners[type] ?? []).filter((g) => g !== f); },
     matchMedia: () => ({ matches: false, addEventListener() {} }),
@@ -341,4 +341,21 @@ test('a replayed Enter skips its derived press when its keydown is prevented, an
     expect(replay((ev) => ev.preventDefault())).toBe(0);
     expect(replay((ev, el) => { ev.preventDefault(); el.click(); })).toBe(1);
   }
+});
+
+// A `never` page never loads its entry (the plan's `activate=never`): what the reader does starts nothing and is not
+// kept. An agent's drive still starts the runtime, which it drives. The page module is loaded after first paint on
+// every page, whatever its activation (`n`).
+test('a never page loads no entry and keeps no act, whatever the reader does; an agent still starts it', async () => {
+  const page = waiting(node(), { activate: 'never' });
+  page.raise({ type: 'click', button: 0, target: node('press') });
+  page.raise({ type: 'keydown', key: 'Enter', target: node('', node('key')) });
+  page.raise({ type: 'input', target: node('input') });
+  expect(page.loaded.imports).toEqual([]);
+  expect(page.exact.q).toEqual([]);
+  const driven = waiting(node(), { activate: 'never', href: 'https://site.test/?agent=1' });
+  expect(driven.loaded.imports).toEqual(APP);
+  const read = waiting(node(), { activate: 'never', native: true });
+  await read.settle();
+  expect(read.loaded.imports).toEqual(['https://site.test/modules/index.js']);
 });

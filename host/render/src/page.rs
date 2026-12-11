@@ -385,16 +385,24 @@ pub(crate) fn activate_js(activate: exact_plan::ActivatePolicy) -> &'static str 
     }
 }
 
+/// Whether a page rendered with `activate` names the entry's preloads in its
+/// head: not one that waits for the reader (`interaction`), nor one that never
+/// loads the entry (`never`).
+pub(crate) fn preloaded(activate: exact_plan::ActivatePolicy) -> bool {
+    !matches!(activate_js(activate), "interaction" | "never")
+}
+
 /// Whether a page at `location` names the entry's preloads (and
 /// `<meta name="exact-webmcp">`) in the head a server sends before its
-/// render: an `interaction` route fetches nothing before intent, and an
-/// undeclared one whose page may wait does not know yet, so it names them
-/// after its head once its render chose to run at once (`body_open_js`'s
-/// `late`, LLP 1048.007 D1). A plan that offers web tools never waits on an
-/// undeclared route (`activation` makes it `idle`), so both go early.
+/// render: an `interaction` route fetches nothing before intent, a `never`
+/// route never loads the entry, and an undeclared one whose page may wait
+/// does not know yet, so it names them after its head once its render chose
+/// to run at once (`body_open_js`'s `late`, LLP 1048.007 D1). A plan that
+/// offers web tools never waits on an undeclared route (`activation` makes it
+/// `idle`), so both go early.
 pub(crate) fn preloads_early(plan: &exact_plan::Plan, location: &str) -> bool {
     match exact_web::document::route_at(plan, location).map(|route| route.activate) {
-        Some(exact_plan::ActivatePolicy::Interaction) => false,
+        Some(exact_plan::ActivatePolicy::Interaction | exact_plan::ActivatePolicy::Never) => false,
         None | Some(exact_plan::ActivatePolicy::Inferred) => {
             let inference = crate::inference(plan, true);
             inference.never_waits() || inference.offers_tools()
@@ -411,7 +419,7 @@ pub(crate) fn page_with(
     rendered: &Rendered,
     checkpoints: Option<&Checkpoints>,
 ) -> String {
-    let preload = activate_js(rendered.activate) != "interaction";
+    let preload = preloaded(rendered.activate);
     let document = &rendered.document;
     let scroll = document.scroll_document;
     let (lang, dir) = (&document.lang, &document.dir);
@@ -1218,3 +1226,67 @@ mod tests;
 #[cfg(test)]
 #[path = "page_control_size_tests.rs"]
 mod control_size_tests;
+
+#[cfg(test)]
+mod preload_never_tests {
+    use super::*;
+
+    /// A page names the entry's preloads only where its capture script may
+    /// load the entry before the reader acts: an `eager` or `idle` page, not
+    /// one that waits for the reader (`interaction`) or never loads it
+    /// (`never`). The page module's `exact-native` meta stays in every head.
+    #[test]
+    fn a_page_preloads_the_entry_only_where_it_may_load_it_unasked() {
+        use exact_plan::ActivatePolicy;
+        let shell = "<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<base href=\"/\">\n<title>Blog</title>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"exact-native\" content=\"./modules/index.js\">\n<link rel=\"modulepreload\" href=\"./app.js\">\n<style>p{margin:0}</style>\n<div id=\"exact-root\"></div>\n<script type=\"module\" data-entry src=\"./app.js\"></script>\n";
+        let js = Js::of(shell).unwrap();
+        for (activate, preloads) in [
+            (ActivatePolicy::Inferred, true),
+            (ActivatePolicy::Eager, true),
+            (ActivatePolicy::Idle, true),
+            (ActivatePolicy::Interaction, false),
+            (ActivatePolicy::Never, false),
+        ] {
+            let rendered = Rendered {
+                document: exact_web::document::Document {
+                    lang: "en".into(),
+                    dir: "ltr".into(),
+                    root: "<p>PAGE</p>".into(),
+                    held: String::new(),
+                    viewport_fit: None,
+                    interactive_widget: None,
+                    head: Default::default(),
+                    route_title: None,
+                    keyframes: String::new(),
+                    scroll_document: false,
+                    hero_image: None,
+                    shown_views: Vec::new(),
+                    controls: Vec::new(),
+                },
+                head: String::new(),
+                checkpoint: "{}".into(),
+                digest: "0".into(),
+                state: Default::default(),
+                settled: crate::Settled::Complete,
+                activate,
+                wake: String::new(),
+                runtime_form: false,
+                chooses_scheme: false,
+                persisted_state: Default::default(),
+                drew: false,
+                failed: Vec::new(),
+            };
+            let page = page_with(shell, &js, &rendered, None);
+            assert_eq!(
+                page.contains("rel=\"modulepreload\""),
+                preloads,
+                "{activate:?}: {page}"
+            );
+            assert_eq!(preloaded(activate), preloads, "{activate:?}");
+            assert!(
+                page.contains("<meta name=\"exact-native\" content=\"./modules/index.js\">"),
+                "{page}"
+            );
+        }
+    }
+}

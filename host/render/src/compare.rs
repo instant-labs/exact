@@ -129,9 +129,7 @@ fn streamed<D: DataSource + 'static, F: Fn() -> D>(
 ) -> Result<Option<String>, String> {
     let js = Js::of(shell)?;
     let preload = crate::page::preloads_early(plan, location);
-    let late = |activate: exact_plan::ActivatePolicy| {
-        !preload && crate::page::activate_js(activate) != "interaction"
-    };
+    let late = |activate: exact_plan::ActivatePolicy| !preload && crate::page::preloaded(activate);
     let mut sent = Vec::new();
     let mut send = |bytes: &[u8]| sent.extend_from_slice(bytes);
     let Some(page) = crate::direct::render_js(
