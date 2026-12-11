@@ -57,7 +57,7 @@ import { holderOf } from './port-lock.mjs';
 import { selectBackendOrigin } from '../js/bake/src/typescript.mjs';
 import { contractVerify, semanticsSummary } from './verify-semantics.mjs';
 import { rustVerify } from './verify-rust.mjs';
-import { axGroup, byRule, FIRST, firstGrounds, groups, launchNotes, placesOf, readsAx, RELAUNCH, ruleOf, largeRemedy, iosNavigationContent, iosTabBar } from './verify-findings.mjs';
+import { axGroup, BOX, byRule, FIRST, findingKey, firstGrounds, groups, launchNotes, placesOf, readsAx, RELAUNCH, ruleOf, largeRemedy, iosNavigationContent, iosTabBar } from './verify-findings.mjs';
 import { cargoDiagnosticFilter } from './cargo-check.mjs';
 import { duoLeg, resolveDuoChoice, startParallelDuo } from './verify-duo.mjs';
 export { byRule, groups, ruleOf, largeRemedy };
@@ -881,7 +881,6 @@ async function relaunch(host, app, test, fresh, shots, { baseline = null, appSer
   }
 }
 
-const BOX = /\s*\[-?\d+,-?\d+ \d+×\d+\]/g;
 const sizeOf = (r) => r.pose ?? r.size.join('x'), schemeOf = (r) => r.asked ?? r.scheme, screenOf = (r) => r.screen ?? FIRST;
 const screenName = (screen) => (screen === FIRST || screen === RELAUNCH || screen.startsWith('line ') ? screen : quoted(screen, 28));
 /** The findings of every screen, launch and scheme, each once: a line found at several (its box aside, which a width
@@ -890,7 +889,7 @@ const screenName = (screen) => (screen === FIRST || screen === RELAUNCH || scree
 export function distinctFindings(runs) {
   const seen = new Map(), screens = [...new Set(runs.map(screenOf))];
   for (const r of runs) for (const line of r.lines) {
-    const key = line.replace(BOX, '').replace(/\d+-wide/g, '');
+    const key = findingKey(line);
     if (!seen.has(key)) seen.set(key, { line, where: new Set() });
     seen.get(key).where.add(r);
   }
@@ -907,7 +906,10 @@ export function distinctFindings(runs) {
 const KINDS_FROM = 10; // findings from which the closing line says their kinds
 
 /** The report's lines and its problem count, from what each stage gave; `full`, every finding of each group, one a line,
- *  which verify writes to `listed` (a path the report names when the groups leave any line out). */
+ *  which verify writes to `listed` (a path the report names when the groups leave any line out). The count splits into
+ *  `findings` (those at the largest text size included), `failedTests` and `broken` (what could not compile or be
+ *  driven), so a caller that says them apart need not take one from another; `idle`, the `accept` entries that took
+ *  nothing. */
 export function report({ host, built, compiler = [], server, tested, checks, ax = [], axError = null, relaunched, refused = [], reloads = [], large = [], fixed = { lines: [], accepted: [] }, scrolled = null, desktop = null, duo = null, launch = [], shots, copied, own = [], accept = [], ms, cwd = process.cwd(), listed = null, strict = false, partial = null, scopedDuo = false }) {
   const out = [], full = [];
   const all = listed ? `${listed} lists them all` : 'verify --json lists them all';
@@ -1113,7 +1115,7 @@ export function report({ host, built, compiler = [], server, tested, checks, ax 
   out.push(problems ? `${prefix}: ${plural(problems, 'problem')} (${why.join(', ')}${failedTests || broken ? '' : '; the tests passed'})${caveats ? `, and ${caveats}` : ''} in ${secs(ms)}` : `${prefix}: clean${caveats ? `, but ${caveats}` : ''} in ${secs(ms)}`);
   // Counted problems never fail a run (LLP 1116.020 D4) unless the caller gates on them: `--strict` (LLP 1156.001 D1). A
   // finding verify.accept takes is not counted; a compiler warning is, and is fixed in the source, never accepted.
-  return { lines: out, problems, exit: failedTests || broken || (strict && problems) ? 1 : 0, full: grouped ? full : [], axUnread: axSaid.unread };
+  return { lines: out, problems, findings: findings + largeCount, failedTests, broken, idle, exit: failedTests || broken || (strict && problems) ? 1 : 0, full: grouped ? full : [], axUnread: axSaid.unread };
 }
 
 // `ended` takes the report's last line, which `main` prints last with `contract verify`'s summary.
