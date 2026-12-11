@@ -463,6 +463,9 @@ process.argv = process.argv.filter((a) => !['--js', '--wasm', '--bake', '--check
 // `--render <rust|js|none>`: the JS target's pages at build (host/web-js/build.mjs).
 let render = [];
 for (let i; (i = process.argv.indexOf('--render')) >= 0;) render = process.argv.splice(i, 2);
+// EXACT: `--page-sources skip`: the routes' `pages=` sources are another renderer's (host/web-js/build.mjs).
+const pageSourcesFlag = process.argv.indexOf('--page-sources');
+render.push(...(pageSourcesFlag < 0 ? [] : process.argv.splice(pageSourcesFlag, 2)));
 // `--out <dir>`: the JS target's build written there, a site to host (LLP 1153 D3), in place of target/web-dist.
 const outDir = explicitOut?.arg;
 const envOut = process.env.EXACT_WEB_DIST;
