@@ -329,7 +329,7 @@ function createPresence(root) {
   const ghostParents = new Map();
   const restoreIsolation = (el, held) => {
     if (held.value) el.style.setProperty('isolation', held.value, held.priority);
-    else el.style.removeProperty('isolation');
+    else { el.style.removeProperty('isolation'); if (el.style.length === 0 && el.hasAttribute('style')) el.removeAttribute('style'); }
   };
   let frame = null;
   // What a leaving view's ghost keeps (LLP 1063 D4), read as it leaves: the `left` and `top` that keep its border box
