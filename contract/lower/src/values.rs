@@ -1206,6 +1206,15 @@ pub(crate) fn check_prop_value(
             );
         }
     }
+    if prop == PropId::HtmlTranslate
+        && matches!(value, Expr::Str(s, _) if !matches!(s.as_str(), "yes" | "no"))
+    {
+        return err(
+            "lower-attr-value",
+            "`htmlTranslate` takes \"yes\" or \"no\"",
+            span,
+        );
+    }
     if matches!(prop, PropId::StatusBarStyle | PropId::NavigationBarStyle)
         && matches!(value, Expr::Str(s, _) if !matches!(s.as_str(), "light-content" | "dark-content" | "auto"))
     {

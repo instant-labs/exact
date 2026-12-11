@@ -135,11 +135,13 @@ fn search_tab_words(tag: &str, attrs: &[contract_syntax::Attr]) -> Result<(), Lo
             a.span,
         );
     }
+    // A text run with an `href` is a link in its paragraph (an `<a>`), so it takes a link's types too.
+    let linked_run = tag == "text" && attrs.iter().any(|a| a.name == "href");
     if let Some(a) = attrs.iter().find(|a| a.name == "rel") {
-        if !matches!(tag, "link" | "form") && role != Some("tab") {
+        if !matches!(tag, "link" | "form") && !linked_run && role != Some("tab") {
             return err(
                 "lower-attr-tag",
-                "`rel` belongs to `link` and `form` (HTML's link types), or to a `role=\"tab\"` of the root tablist, where `rel=\"search\"` makes it the app's search tab",
+                "`rel` belongs to `link`, `form` and a `text` run with an `href` (HTML's link types), or to a `role=\"tab\"` of the root tablist, where `rel=\"search\"` makes it the app's search tab",
                 a.span,
             );
         }
