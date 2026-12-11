@@ -28,6 +28,7 @@ impl<D: DataSource> Runner<D> {
                 self.fonts.clone(),
                 &self.viewport,
                 self.ids.defer_media,
+                self.kernel.root_font_size(),
             )?;
         self.fold_live_times(&mut doc);
         // A drag carries what a commit admits (`admit_drag_files`); a

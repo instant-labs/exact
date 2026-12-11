@@ -443,7 +443,7 @@ component Cards
       if cards.length == 0
         text "Loading cards"
       for card in cards key=card
-        text card font-size="1.5rem"
+        text card font-size="1.5vw"
 "#;
 
     /// Holds its answer until the receiver hears, and counts the requests it runs.
@@ -784,7 +784,7 @@ component Box
 
     #[test]
     fn compare_accepts_an_asynchronous_boot_page() {
-        let plan = contract::compile(&SOURCE.replace(" font-size=\"1.5rem\"", "")).unwrap();
+        let plan = contract::compile(&SOURCE.replace(" font-size=\"1.5vw\"", "")).unwrap();
         let result = crate::compare::location(
             &plan,
             &Cards::ready,

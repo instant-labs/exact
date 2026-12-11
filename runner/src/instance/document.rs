@@ -8,8 +8,9 @@
 //! value a row refuses (or `none`) unset. Its children are the tree's, in the
 //! order the tree gives its kernel. What a kernel would have refused — a row
 //! outside its domain, a child its parent can't hold, a tree too deep — is
-//! refused here too, and so is what the fold doesn't cover (a relative
-//! length, a design's modes): the render then writes it with a kernel.
+//! refused here too, and so is what the fold doesn't cover (a virtualized
+//! list, a viewport length or a hairline, a design's modes): the render then
+//! writes it with a kernel.
 
 use super::{theme::ThemeIndex, *};
 use exact_kernel::id::IdMap;
@@ -290,6 +291,7 @@ impl Tree {
         fonts: Rc<RefCell<bridge::RuntimeFonts>>,
         viewport: &crate::viewport::Viewport,
         defer_media: bool,
+        root: f32,
     ) -> Result<DocTree, DocTreeError> {
         if self.portals.is_some() {
             // The fold writes each node under its declared parent; only the
@@ -304,6 +306,7 @@ impl Tree {
             fonts,
             viewport,
             defer_media,
+            root,
             doc: DocTree::default(),
             shared: vec![None; plan.nodes.len()],
         };
@@ -330,6 +333,8 @@ struct Build<'p> {
     fonts: Rc<RefCell<bridge::RuntimeFonts>>,
     viewport: &'p crate::viewport::Viewport,
     defer_media: bool,
+    /// The root font size, which `rem` is a multiple of.
+    root: f32,
     doc: DocTree,
     /// Each plan node's rows when every style binding it has reads nothing:
     /// one allocation for all its instances.
@@ -393,7 +398,7 @@ impl Build<'_> {
                 exact_kernel::MAX_DEPTH
             )));
         }
-        let (style, props, themed) = self.fold(n)?;
+        let (style, props, themed) = self.fold(n, node_type, parent.map(|(view, _)| view))?;
         let list = match n.list() {
             Some(list) => Some(
                 list.document_children(self.plan)
@@ -531,6 +536,8 @@ impl Build<'_> {
     fn fold(
         &mut self,
         n: &NodeInst,
+        node_type: NodeType,
+        parent: Option<ViewId>,
     ) -> Result<(Rc<StyleProps>, PropList, exact_kernel::StyleMask), DocTreeError> {
         let plan = self.plan;
         let row = plan.node(n.node);
@@ -697,11 +704,8 @@ impl Build<'_> {
                 &mut themed,
             );
         }
-        if !patch.relative.is_empty() {
-            // The kernel resolves `rem` and `em` against inherited font
-            // sizes; the fold doesn't.
-            return Err(DocTreeError::Unsupported("a relative length (rem, em)"));
-        }
+        let around =
+            !patch.relative.is_empty() && self.resolve(&mut patch, node_type, &props, parent)?;
         if !plan.axes.is_empty() || !plan.theme.is_empty() && patch.mask.has(StyleId::ColorScheme) {
             // A token's slice is the tuple around the node and a mode
             // boundary's implied rows, which the instance tree keeps
@@ -714,11 +718,98 @@ impl Build<'_> {
             .validate_domain()
             .map_err(|e| DocTreeError::Refused(format!("view {}: {e:?}", n.view)))?;
         let style = Rc::new(patch);
-        if constant {
+        // An `em` that read the font size around the node is this instance's.
+        if constant && !around {
             self.shared[n.node.0 as usize] = Some((Rc::clone(&style), themed));
         }
         Ok((style, props, themed))
     }
+
+    /// Resolves the node's relative rows as a kernel's commit does
+    /// (`txn::relative::resolve`): `font-size` first, its `em` the parent's
+    /// font size, then each other row, its `em` the node's own; `rem`, a text
+    /// style and a length ramp are the root's. Whether an `em` read the font
+    /// size around the node.
+    fn resolve(
+        &self,
+        patch: &mut StyleProps,
+        node_type: NodeType,
+        props: &PropList,
+        parent: Option<ViewId>,
+    ) -> Result<bool, DocTreeError> {
+        use exact_kernel::style::relative::Unit;
+        let control = has_control_font(node_type, props, patch);
+        let rows: Vec<_> = patch.relative.iter().collect();
+        // A viewport length and a hairline read the viewport and the
+        // display's scale, which the fold doesn't hold; no other unit reads
+        // `env` or `device` below.
+        if rows
+            .iter()
+            .any(|(_, unit, _)| matches!(unit, Unit::Viewport(_) | Unit::Hairline))
+        {
+            return Err(DocTreeError::Unsupported("a viewport length or a hairline"));
+        }
+        let env = exact_kernel::Env::default();
+        let mut around = false;
+        let mut inherited = || {
+            around = true;
+            if control {
+                // Its text start's font size, which the fold doesn't hold.
+                return Err(DocTreeError::Unsupported(
+                    "an em length a native control's font sets",
+                ));
+            }
+            self.computed_font(parent)
+        };
+        let px = |unit: Unit, n, em| unit.px(n, self.root, em, 1.0, &env);
+        if let Some((unit, n)) = patch.relative.get(StyleId::FontSize) {
+            let em = if unit == Unit::Em { inherited()? } else { 0.0 };
+            patch.resolve_relative(StyleId::FontSize, px(unit, n, em));
+        }
+        let reads_em = rows
+            .iter()
+            .any(|&(id, unit, _)| id != StyleId::FontSize && unit == Unit::Em);
+        let em = if !reads_em {
+            0.0
+        } else if patch.mask.has(StyleId::FontSize) {
+            patch.font_size
+        } else {
+            inherited()?
+        };
+        for (id, unit, n) in rows {
+            if id != StyleId::FontSize {
+                patch.resolve_relative(id, px(unit, n, em));
+            }
+        }
+        Ok(around)
+    }
+
+    /// The font size node `view` computes, as a kernel's `computed_source`
+    /// finds it: its own, else its parent's, else the root's. A native
+    /// control's text start sets one the fold doesn't hold.
+    fn computed_font(&self, mut view: Option<ViewId>) -> Result<f32, DocTreeError> {
+        while let Some(node) = view.and_then(|v| self.doc.node(v)) {
+            if node.style.mask.has(StyleId::FontSize) {
+                return Ok(node.style.font_size);
+            }
+            if has_control_font(node.node_type, &node.props, &node.style) {
+                return Err(DocTreeError::Unsupported(
+                    "an em length a native control's font sets",
+                ));
+            }
+            view = node.parent;
+        }
+        Ok(self.root)
+    }
+}
+
+/// Whether a kernel gives the node a native control's text start, which sets
+/// its font size (`NodeArena::control_text_start`): a native button or text
+/// control.
+fn has_control_font(node_type: NodeType, props: &PropList, style: &StyleProps) -> bool {
+    node_type == NodeType::TextInput && style.appearance != exact_kernel::Appearance::None
+        || exact_kernel::ControlKind::of(node_type, props)
+            == Some(exact_kernel::ControlKind::Button)
 }
 
 /// One child of a virtualized list's view, as a document written without a

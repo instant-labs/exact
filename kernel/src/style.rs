@@ -1117,6 +1117,14 @@ pub(crate) fn encode_grid_rows(
 }
 
 impl StyleProps {
+    /// Write the pixels relative row `id` resolves to and keep it relative,
+    /// as a commit resolves it ([`relative`]), for a document a host writes
+    /// with no kernel. Here, not in `relative.rs`, whose bytes are in
+    /// [`crate::SCHEMA_DIGEST`].
+    pub fn resolve_relative(&mut self, id: StyleId, px: f32) {
+        self.set_resolved(id, px);
+    }
+
     /// Whether every padding and border width reaches layout as zero, read
     /// without building the engine's style: a kernel that mirrors no engine
     /// tree checks content regions too (LLP 1047 §10).

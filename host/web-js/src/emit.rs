@@ -1479,3 +1479,76 @@ impl Em<'_> {
 }
 
 pub use navigation::admitted_on_the_page;
+
+#[cfg(test)]
+mod tests {
+    use exact_plan::Value;
+    use exact_runner::{DataError, DataSource, Runner};
+    use exact_web::document::{project_for_js_with, project_tree, Writing};
+
+    struct NoData;
+    impl DataSource for NoData {
+        fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
+            Err(DataError::UnknownSource(source.into()))
+        }
+    }
+
+    /// A page's `rem` and `em` lengths and text styles are written without a
+    /// kernel as a kernel writes them: each `em` against the font size the
+    /// kernel resolves around it (`em` font sizes nested in a `rem` one, a
+    /// symbol's box drawn at the font size it inherits, an `em` under a text
+    /// style). Where the fold holds no font size, a native control's, or for
+    /// a viewport length, it refuses.
+    #[test]
+    fn a_document_writes_rem_and_em_as_a_kernel_resolves_them() {
+        exact_web::link(exact_web_capabilities::ALL);
+        let documents = |source: &str| {
+            let plan = contract::compile(source).unwrap();
+            let mut runner = Runner::boot(
+                plan,
+                NoData,
+                exact_kernel::Kernel::with_monospace(),
+                Default::default(),
+                "/",
+            )
+            .unwrap();
+            let kernel = project_for_js_with(&runner, "/", None).unwrap().root;
+            let direct = runner.document_tree().map(|tree| {
+                project_tree(&tree, &runner, Writing::at("/"))
+                    .unwrap()
+                    .0
+                    .root
+            });
+            (kernel, direct.map_err(|e| e.to_string()))
+        };
+        let page = concat!(
+            "component App\n  view\n",
+            "    column testId=\"outer\" font-size=\"1.25rem\" padding=\"0.5em\"\n",
+            "      column testId=\"inner\" font-size=\"0.75em\" margin-top=\"1.5em\" row-gap=\"2rem\"\n",
+            "        text testId=\"deep\" \"deep\" font-size=\"1.5em\" letter-spacing=\"0.1em\" line-height=\"1.25em\"\n",
+            "        image \"symbol:star\" testId=\"star\"\n",
+            "      text testId=\"title\" \"title\" font-size=\"-exact-title1\" padding-top=\"0.5em\"\n",
+        );
+        let (kernel, direct) = documents(page);
+        // 1.25rem is 20 px and 0.75em of it 15, at which a drawn symbol's
+        // box is 18 (`symbol-scale`); unresolved, the box would be 14.4.
+        assert!(kernel.contains("width='18'"), "{kernel}");
+        assert_eq!(direct.as_deref(), Ok(kernel.as_str()));
+        for (refused, why) in [
+            (page.replace("\"1.25rem\"", "\"2vw\""), "a viewport length"),
+            (
+                page.replace(
+                    "        image",
+                    "        button \"Go\" padding-left=\"0.5em\"\n        image",
+                ),
+                "a native control's font",
+            ),
+        ] {
+            let (_, direct) = documents(&refused);
+            assert!(
+                direct.as_ref().is_err_and(|e| e.contains(why)),
+                "{direct:?}"
+            );
+        }
+    }
+}
