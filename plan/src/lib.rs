@@ -48,6 +48,11 @@ pub mod media;
 pub mod pool;
 pub use error::{CodeError, PlanError};
 pub use fns::{MAX_FN_DEPTH, MAX_FN_ENTRIES};
+
+/// Default `ResourcesRow.role`: primary / above-the-fold content.
+pub const RESOURCE_ROLE_PRIMARY: u8 = 0;
+/// `ResourcesRow.role` for supplementary / non-LCP content (`role=secondary`).
+pub const RESOURCE_ROLE_SECONDARY: u8 = 1;
 pub use media::{
     MediaViewport, MEDIA_FEAT_ALL_MASK, MEDIA_FEAT_ANY_HOVER_MASK, MEDIA_FEAT_ANY_HOVER_SHIFT,
     MEDIA_FEAT_ANY_POINTER_COARSE, MEDIA_FEAT_ANY_POINTER_FINE, MEDIA_FEAT_ANY_POINTER_NONE,
@@ -777,6 +782,15 @@ impl Plan {
                 row: i as u32,
                 field: "state",
             });
+        }
+        for (i, row) in self.resources.iter().enumerate() {
+            if row.role > RESOURCE_ROLE_SECONDARY {
+                return Err(PlanError::BadReference {
+                    table: "resources",
+                    row: i as u32,
+                    field: "role",
+                });
+            }
         }
         // @ref LLP 1048.003 D3 — media rules by node (preserving source cascade order within one node).
         if let Some(i) = self

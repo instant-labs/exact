@@ -30,6 +30,7 @@ pub(crate) mod header_bar;
 mod header_face;
 mod header_rows;
 mod launch;
+pub(crate) mod lcp_hero;
 pub(crate) mod line_height;
 mod menu_shape;
 mod miswiring;
@@ -424,6 +425,7 @@ pub(crate) fn with_text_styles(
     menu_shape::check(&checked_view, selection.targets(), &mut out);
     safe_area_readers::check(&checking, checked.file, selection.targets(), &mut out);
     cache_vary::check(checked, &mut out);
+    lcp_hero::check_warnings(checked, &mut out);
     // These two depend on the build's hosts: an accept a bake for another
     // host needs is not one that accepts nothing.
     let all = crate::platform_reach::ALL_PLATFORMS;

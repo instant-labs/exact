@@ -136,6 +136,9 @@ impl Lowerer<'_> {
                 }
                 self.b.set_resource_keep(self.resources[i]);
             }
+            if r.role != contract_syntax::ResourceRole::Primary {
+                self.b.set_resource_role(self.resources[i], r.role as u8);
+            }
             let mut inner = scope.clone();
             if let Some(each) = &r.each {
                 if exact_plan::runner_owned_source(&r.source) {

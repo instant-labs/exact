@@ -113,6 +113,10 @@ pub(crate) fn action_targets(
     if refusals.at_limit() {
         return;
     }
+    crate::warnings::lcp_hero::check_refusals(checked, refusals);
+    if refusals.at_limit() {
+        return;
+    }
     let checking = contract_checking::Checking::new(checked);
     let view = checking.expanded();
     // Skip the branch walk when no element carries a non-blank literal `aria-actions`,

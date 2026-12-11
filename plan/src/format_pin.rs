@@ -103,10 +103,12 @@ use crate::FORMAT_DIGEST;
 /// for it.
 /// Input-capability, reduced-motion, and pseudo-state `@media` rules
 /// (`media.features`, `media.state`): every plan-reading host rebuilds for them.
+/// Resource priority role (`resources.role`: `0 = primary`, `1 = secondary`):
+/// every plan-reading host rebuilds for it.
 /// The digest covers all of `tables/format.json`, including comments.
 #[test]
 fn the_format_digest_is_pinned() {
-    const PINNED: u64 = 0x7876_67d4_ab50_9d03;
+    const PINNED: u64 = 0x7d8c_0ed6_6b6b_9fb2;
     assert_eq!(
         FORMAT_DIGEST, PINNED,
         "the plan format digest moved from {PINNED:#018x} to {FORMAT_DIGEST:#018x}: \

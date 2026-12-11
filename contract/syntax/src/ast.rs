@@ -624,8 +624,21 @@ pub struct Binding {
     /// Where.
     pub span: Span,
 }
-/// `resource name = source(args) [with context, …] as shape T [else source(args)]`,
-/// or `resource name = source(args) for x in list [key=k] as shape T`.
+/// Priority role on a `resource` declaration (`role=primary` default, or `role=secondary`).
+///
+/// `primary` resources hold above-the-fold / LCP content. `secondary` resources
+/// hold supplementary / non-LCP content whose images must not claim LCP hero priority.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum ResourceRole {
+    /// Primary / above-the-fold content (default when `role=` is omitted).
+    #[default]
+    Primary = 0,
+    /// Secondary / supplementary content (non-LCP).
+    Secondary = 1,
+}
+/// `resource name = source(args) [with context, …] as shape T [else source(args)] [role=primary|secondary]`,
+/// or `resource name = source(args) for x in list [key=k] as shape T [role=primary|secondary]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResourceDecl {
     /// Name.
@@ -653,6 +666,8 @@ pub struct ResourceDecl {
     pub keep: bool,
     /// `when cond` (LLP 1161.002): asked only while `cond` holds.
     pub gate: Option<Expr>,
+    /// Priority role (`role=primary` default, or `role=secondary`).
+    pub role: ResourceRole,
     /// Where.
     pub span: Span,
 }
