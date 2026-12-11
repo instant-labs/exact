@@ -1,6 +1,7 @@
 // The browser's geometry events, loaded after first paint only where used.
 // @ref LLP 1005 intersection visibility; the resize event's contentRect.
 import { onEnd, onMount, inflight, say, geoLoading, Reporting, Origin } from "./rt.js";
+import { batchTime } from "./clock.js";
 import { orderedPiece } from './events.js';
 import { loadOnce } from '../web/load-once.js';
 
@@ -68,7 +69,7 @@ export function onIntersect(e, f) {
     (loadOnce(loads, "Intersects", () => new Promise(r => requestAnimationFrame(r)).then(() => import("./intersect-glue.js"))))
       .then(m => {
         if (gone || !e.isConnected) { landed(); return; }
-        stop = m.observeIntersect(e, r => { try { if (!gone) Origin.asShown(Origin.pageShown(), () => deliver([r.isIntersecting, r.intersectionRatio])); } finally { landed(); } });
+        stop = m.observeIntersect(e, r => { try { if (!gone) Origin.asShown(Origin.pageShown(), () => deliver([r.isIntersecting, r.intersectionRatio])); } finally { landed(); } }, batchTime);
         watched = true;
         Reporting.watch?.(e);
         if (first) bound = setTimeout(landed, globalThis.__exactFirstSizeBound ?? FIRST_MS);

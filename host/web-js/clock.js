@@ -280,6 +280,18 @@ export function fire(f) {
     Timing = false;
   }
 }
+/** Hold `clock.now` steady across one browser observation batch (such as an IntersectionObserver
+ * callback whose entries share a frame) so simultaneous sightings do not drift by commit CPU time. */
+export function batchTime(f) {
+  if (clock.agent || Timing) return f();
+  time();
+  Timing = true;
+  try {
+    return f();
+  } finally {
+    Timing = false;
+  }
+}
 let driving = 0,
   painting = 0,
   landing = false;
