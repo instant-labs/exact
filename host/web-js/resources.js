@@ -12,7 +12,7 @@ import {
   Out, Landed, Sends, Writes, Refused, Restoring, Poisoned, unasked, stood, Sched, beforeCommitWrite, bitMask,
 } from './rt.js';
 import { clock, armedAt, drive, timerExecution, useMutations, Origin, Invocation } from './clock.js';
-import { booting, checkpoint, READER, keptAnswer } from './mount.js';
+import { booting, bootAdopting, checkpoint, READER, ReadAgain, keptAnswer } from './mount.js';
 import { Sh } from './pieces.js';
 const STORE_WRITES = true;
 /** Resource instances, including list members; list aggregates have no entry. */
@@ -696,6 +696,12 @@ export function res(
         }
         // an upload answers as it ended, or goes on
         if (mk) return data.uploads.answer(r, mk, a, { take, fails, release });
+        // The reader's own device, while the boot (and its adoption slices) adopts a document: the render's answer, so
+        // the document is this projection of it; the device is asked once adoption finishes (mount.js `mount`), as on a resize.
+        if (r.baked && READER.has(source) && bootAdopting() && !forced && !rev) {
+          ReadAgain.add(r);
+          return r.value;
+        }
         // an instance has a `path` (each.js `own`)
         const baked = r.baked,
           was = r.stale,

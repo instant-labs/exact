@@ -131,6 +131,11 @@ pub enum RenderHttpPolicy {
     Wait,
 }
 
+/// The runner's own sources whose answer a document keeps: the web runtime
+/// adopts the document with the render's answer, then asks the reader's
+/// device (host/web-js `READER`).
+const READ_AGAIN: [&str; 2] = ["exactViewport", "exactPage"];
+
 impl<D: DataSource> Runner<D> {
     fn pending_req(&self, ticket: u64) -> Option<&super::PendingReq> {
         self.pending.iter().find(|p| p.ticket == ticket)
@@ -285,12 +290,16 @@ impl<D: DataSource> Runner<D> {
     /// What a document projected from this runner now was projected from
     /// (LLP 1048.000 D6): every answer of the app's sources, the location,
     /// the clock, what is still pending, the open streams, and the answers
-    /// whose own ask read the store. The runner's own facts (delivery, the
-    /// viewport, surface records) are the runtime's to answer, never a
-    /// checkpoint's, and so are a module's names: a render answers them from
-    /// the web's declaration, never the reader's device (a battery, a
-    /// permission's status), and a seeded answer is not asked again, so the
-    /// device would never be read.
+    /// whose own ask read the store. The runner's own facts (delivery,
+    /// surface records) are the runtime's to answer, never a checkpoint's,
+    /// and so are a module's names: a render answers them from the web's
+    /// declaration, never the reader's device (a battery, a permission's
+    /// status), and a seeded answer is not asked again, so the device would
+    /// never be read. The viewport and the page facts the render drew with
+    /// ([`READ_AGAIN`]) are kept: the web runtime adopts the document with
+    /// them and then asks the reader's device, so a page drawn for one size
+    /// adopts on another. A runner booted from a checkpoint answers them
+    /// itself (`seed_checkpoint`).
     pub fn document_checkpoint(&self, location: &str) -> Checkpoint {
         let mut pending: Vec<String> = (self.pending().into_iter())
             .filter(|(_, ticket)| {
@@ -385,7 +394,7 @@ impl<D: DataSource> Runner<D> {
                 }
                 continue;
             }
-            if self.device_answers(source) {
+            if self.device_answers(source) && !READ_AGAIN.contains(&source) {
                 continue;
             }
             let provisional = |s: &ResourceState| {
