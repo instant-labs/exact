@@ -24,7 +24,7 @@ const THEME_COLOR = true;
 import { headTags } from "./head-tags.js";
 import { canonical } from "./route-pattern.js";
 import { scope, mounted, owner, onEnd, adopting, unadopted, end, stood, PrepareTasks, TASK_REGIONS, routeAt, launchLocation, say, After, Paint, useTraversal, pressFeedback, withTraversal, commit, inflight, Before } from "./rt.js";
-import { adoptRow } from "./mount.js";
+import { adoptRow, startHead } from "./mount.js";
 import { clock } from "./clock.js";
 import { loadOnce } from "../web/load-once.js";
 
@@ -136,14 +136,55 @@ const ORIGIN = null;
 const MOUNTED = null;
 // The title and address the document's tags last followed; `publish` forgets the title as the head changes.
 let Title, Address;
+// The head the document was served with stands for the address it was served at (LLP 1048.003 D1), since a server may
+// serve a head the app's first view would not name (a crawler kept on a page's landing while the view starts on its
+// results), or write its own tags in place of a render's: its title, as the runtime boots, and `Served`, what the
+// runtime finds as it first keeps the tags: that address, what its view then names, and a server's tags (`servedHead`).
+const ServedTitle = globalThis.document?.title ?? null;
+const ServedAt = globalThis.location ? (location.pathname + location.search).split("#")[0] : null;
+let Served;
+// The router's first projection (router.js) titles the page before a commit has kept its tags: it keeps the served
+// title too, as the title said last (navigation.js `pageTitle`).
+if (ServedTitle && !globalThis.__exactRender) pageTitle(ServedTitle);
 /** The document's head tags are the view's (head-tags.js), found again as the head, the page's title or its
- * address changes: after each commit, once `publish` and the projection have set those. */
+ * address changes: after each commit, once `publish` and the projection have set those. At the served address, the
+ * served title stands while the view names the title it named as the runtime started (none included), and a server's
+ * tags while it names all it then named; elsewhere they are the view's, and back there, the served ones again. */
 function keepTags() {
   if (globalThis.__exactRender) return;
-  const [title, name, address] = pageSaid();
+  const fields = { description: Head.headDescription, robots: Head.headRobots, canonical: Head.headCanonical, image: Head.headImage };
+  const address = pageSaid()[2], named = JSON.stringify([Head.headTitle ?? null, fields]);
+  // Kept across the start's own commits (the boot's, and the reader-device commit right after it, before any replay:
+  // mount.js `startHead`) where the view starts with a head or a navigation root; kept first after the start, the view
+  // named nothing at its start.
+  if (startHead()) Served = { ...(Served ?? servedHead()), address, title: Head.headTitle ?? null, named };
+  else Served ??= { address: ServedAt, title: null, named: JSON.stringify([null, {}]), ...servedHead() };
+  const here = address === Served.address;
+  pageTitle(here && (Head.headTitle ?? null) === Served.title ? ServedTitle : Head.headTitle ?? null);
+  const [title, name] = pageSaid();
   if (title === Title && address === Address) return;
   Title = title; Address = address;
-  writeTags(headTags({ description: Head.headDescription, robots: Head.headRobots, canonical: Head.headCanonical, image: Head.headImage }, title, name, address, ORIGIN, MOUNTED), Object.keys(Head).length);
+  if (Served.nodes.length) {
+    if (here && named === Served.named) return putBack(Served);
+    for (const e of Served.nodes) if (!e.hasAttribute("data-exact-head")) e.remove();
+  }
+  writeTags(headTags(fields, title, name, address, ORIGIN, MOUNTED), Object.keys(Head).length || Served.nodes.length);
+}
+// The names a render writes (head-tags.js), with the image's details a server writes beside it.
+const SERVED = 'meta[name="description"],meta[name="robots"],link[rel="canonical"],meta[property="og:type"],meta[property="og:site_name"],meta[property="og:title"],meta[property="og:description"],meta[property="og:url"],meta[property^="og:image"],meta[name="twitter:card"],meta[name="twitter:title"],meta[name="twitter:description"],meta[name^="twitter:image"]';
+/** A head a server wrote in place of a render's: on a page whose head holds an `og:title` and no `meta` a render
+ * marked (a render marks each tag it writes, an `og:title` always), its tags of the names a render writes, which no
+ * render marked, and those a render marked that the server kept, in the head's order; else none. */
+function servedHead() {
+  const head = document.head;
+  if (head.querySelector("meta[data-exact-head]") || !head.querySelector('meta[property="og:title"]')) return { nodes: [] };
+  return { nodes: [...head.querySelectorAll(`[data-exact-head],${SERVED}`)], order: [...head.childNodes] };
+}
+/** The served head back at its address: the view's tags leave, and each served one returns where it was. */
+function putBack({ nodes, order }) {
+  const head = document.head;
+  for (const e of head.querySelectorAll("[data-exact-head]")) if (!nodes.includes(e)) e.remove();
+  for (const node of nodes) if (node.parentNode !== head) head.insertBefore(node, order.slice(order.indexOf(node) + 1).find(next => next.parentNode === head) ?? null);
 }
 /** Publish any `head` mounted outside a commit (an adoption slice) without re-running commit hooks. */
 export function syncHead() {

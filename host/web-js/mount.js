@@ -68,6 +68,11 @@ export let Booting = false,
   // Whether the boot adopted the rendered page, so its document is the one the server sent (marks.js)
   Adopted = false;
 export const booting = () => Booting && !Restoring;
+// True across the start's own commits (the boot's, its adoption slices' heads, and the reader-device commit right after
+// it, before any other commit).
+let Starting = false,
+  BootEpoch = -1;
+export const startHead = () => Starting;
 export let Adopt = false,
   // The parents whose rows a keyed list adopted: one holding rows past the list's (a page built ahead, opened at a
   // query it was not built at) is no projection of this plan either (`mount`).
@@ -950,7 +955,15 @@ function settleSlice() {
       Paint?.flush();
     },
     observe() {
-      if (HeadsMounted) SyncHead?.();
+      if (HeadsMounted && SyncHead) {
+        const start = clock.epoch === BootEpoch;
+        if (start) Starting = true;
+        try {
+          SyncHead();
+        } finally {
+          if (start) Starting = false;
+        }
+      }
     },
   });
 }
@@ -1118,6 +1131,7 @@ function lazyDone() {
   try {
     after?.();
   } finally {
+    BootEpoch = -1;
     if (wasActive) inflight.n--;
   }
   if (BOOT_AUTOFOCUS && !Poisoned) resumeAutofocus();
@@ -1352,6 +1366,7 @@ export function mount(f, after, defer, opts) {
     // Elapsed time continues from where a render's clock stopped.
     start = clock.start = performance.now() - clock.now;
     const adopting = DOCUMENTS && Adopt;
+    Starting = true;
     if (DOCUMENTS) {
       AdoptStart = performance.now();
       AdoptBy = AdoptStart + ADOPT_MS;
@@ -1425,6 +1440,11 @@ export function mount(f, after, defer, opts) {
       if (!globalThis.__exactProduction) setQuiet?.(0);
     }
     Booting = false;
+    // A refused start is no start: a deferred boot's attempt starts again.
+    if (!built || booted === false) {
+      Starting = false;
+      BootEpoch = -1;
+    }
     return built && booted !== false;
   };
   const finishMount = () => {
@@ -1432,6 +1452,7 @@ export function mount(f, after, defer, opts) {
     if (!globalThis.__exactProduction || clock.agent)
       say(`boot: ${root.getElementsByTagName('*').length} nodes, epoch ${clock.epoch}`);
     if (DOCUMENTS && Adopted) say('adopted the document');
+    BootEpoch = clock.epoch;
     // The reader's own device, asked once the document is adopted with the render's answers (resources.js `res`); a
     // fresh boot asked it already. When slices still wait to adopt, wait until the last slice finishes so waiting arms
     // and subtrees adopt under the render's answers before the device's replace them.
@@ -1439,16 +1460,25 @@ export function mount(f, after, defer, opts) {
       const asked = [...ReadAgain];
       ReadAgain.clear();
       if (!Adopted || !asked.length) return;
-      commit(() => {
-        for (const r of asked) R(r);
-      }, "the reader's device, after the document's");
+      const start = clock.epoch === BootEpoch;
+      if (start) Starting = true;
+      try {
+        commit(() => {
+          for (const r of asked) R(r);
+        }, "the reader's device, after the document's");
+      } finally {
+        if (start) Starting = false;
+      }
     };
     // Rows waiting are in flight, for the agent's `clock settle`.
     if (DOCUMENTS && Lazy.length) {
+      Starting = false;
       AfterLazy = askDevice;
       startLazy(root);
-    } else if (DOCUMENTS) {
-      askDevice();
+    } else {
+      if (DOCUMENTS) askDevice();
+      Starting = false;
+      BootEpoch = -1;
     }
     root.dataset.bootMs = String(Math.round(performance.now()));
     // The document's autofocus (LLP 1035.000 D9), then each commit's mounts (`commit`, focus.js). A rendered page offers
