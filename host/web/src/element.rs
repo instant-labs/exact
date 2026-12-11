@@ -925,6 +925,7 @@ pub(crate) fn props_of_with_protocol(
             PropId::Href if node.props.link().is_none() => continue,
             PropId::Href => "href",
             PropId::Target => "target",
+            PropId::HtmlTranslate => "translate",
             PropId::Disabled => "disabled",
             PropId::Min => "min",
             PropId::Max => "max",

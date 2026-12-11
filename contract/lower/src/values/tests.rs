@@ -277,3 +277,20 @@ fn popover_checks_let_ascription_some_and_enum_types() {
     assert!(check(&ident, &ok_enum).is_ok());
     assert!(check(&ident, &Ty::Option(Box::new(ok_enum))).is_ok());
 }
+
+#[test]
+fn html_translate_takes_yes_or_no() {
+    let span = Span::point(1, 1);
+    let check = |value: &str| {
+        check_prop_value(
+            "htmlTranslate",
+            &Expr::Str(value.into(), span),
+            span,
+            PropId::HtmlTranslate,
+            &Ty::String,
+        )
+    };
+    assert!(check("yes").is_ok());
+    assert!(check("no").is_ok());
+    assert_eq!(check("false").unwrap_err().id, "lower-attr-value");
+}
