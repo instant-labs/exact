@@ -146,8 +146,11 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
         return Ok(false);
     }
     let identity = crate::receipt::Identity::new(&file, &source, &files, &program_file)?;
+    // Typed values come from the tests, then from the literals of the
+    // Contract files the program compiles, then from the generator.
+    let sources = program_sources(&file, &source);
     let inputs = crate::walk::Inputs::new(
-        &source,
+        &sources,
         authored.iter().flat_map(|(_, t)| t.iter().cloned()),
     );
     let seed = options
@@ -907,6 +910,26 @@ fn lean_available() -> bool {
 /// beside it, and for an app's `app.contract` every other root
 /// `*.test.contract` then `tests/*.test.contract` in name order (an app's
 /// tests split by area under the line cap; scripts/app.mjs `authoredTests`).
+/// The Contract sources the program at `file` compiles: the root `source`
+/// first, then the other `.contract` files in its source graph in graph order
+/// (skipping `exact:` built-ins and non-Contract files such as designs,
+/// strings tables and icons).
+fn program_sources(file: &Path, source: &str) -> String {
+    let root = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+    let mut sources = source.to_string();
+    for s in contract::source_graph(file).sources {
+        if s.origin != contract::Origin::Builtin
+            && s.path.is_absolute()
+            && s.path != root
+            && s.path.extension().is_some_and(|e| e == "contract")
+        {
+            sources.push('\n');
+            sources.push_str(&std::fs::read_to_string(&s.path).unwrap_or_default());
+        }
+    }
+    sources
+}
+
 fn test_files(file: &Path) -> Vec<PathBuf> {
     let own = file.with_extension("test.contract");
     let mut others = Vec::new();

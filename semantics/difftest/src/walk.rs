@@ -11,7 +11,7 @@ use contract_syntax::{
     Step, TestDecl,
 };
 use exact_plan::Plan;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Default)]
 pub(crate) struct Inputs {
@@ -45,15 +45,33 @@ impl Inputs {
             }
         }
         if let Ok(tokens) = Lexer::tokenize(source, 1) {
+            let mut seen = HashSet::new();
             for token in tokens {
-                if let TokenKind::Str(s) = token.kind {
-                    if !inputs.literals.contains(&s) {
-                        inputs.literals.push(s);
+                // A number literal too, as text: a slider's or a number field's
+                // bounds and steps (`min=0 max=100 step=5`) are values its
+                // action takes, where no string literal parses as a number.
+                let literal = match token.kind {
+                    TokenKind::Str(s) => s,
+                    TokenKind::Number(n) if n.is_finite() => {
+                        if n.fract() == 0.0 && n.abs() < 1e15 {
+                            format!("{}", n as i64)
+                        } else {
+                            format!("{n}")
+                        }
                     }
+                    _ => continue,
+                };
+                if seen.insert(literal.clone()) {
+                    inputs.literals.push(literal);
                 }
             }
         }
         inputs
+    }
+
+    #[cfg(test)]
+    pub(crate) fn literals(&self) -> &[String] {
+        &self.literals
     }
 
     fn draw(&self, id: &str, visit: usize, rng: &mut Rng) -> String {
@@ -177,7 +195,13 @@ pub(crate) fn generate(
             1 => {
                 let c = rng.pick(&types);
                 let visit = visits.entry(c.id.clone()).or_default();
-                let value = inputs.draw(&c.id, *visit, &mut rng);
+                // A select's value is one of its options, as a reader can
+                // only pick one; any other control's is drawn.
+                let value = if c.choices.is_empty() {
+                    inputs.draw(&c.id, *visit, &mut rng)
+                } else {
+                    rng.pick(&c.choices).clone()
+                };
                 *visit += 1;
                 Event::Type(c.id.clone(), value)
             }
@@ -224,4 +248,18 @@ pub(crate) fn generate(
         rendered,
     };
     (walk, driver)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Inputs;
+
+    #[test]
+    fn literals_deduplicate_in_first_seen_order() {
+        let inputs = Inputs::new(
+            "component App\n  view\n    text \"alpha\"\n    text \"beta\"\n    text \"alpha\"\n    text 5\n    text \"5\"\n    text 12\n",
+            std::iter::empty(),
+        );
+        assert_eq!(inputs.literals(), &["alpha", "beta", "5", "12"][..]);
+    }
 }

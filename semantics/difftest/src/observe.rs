@@ -426,6 +426,8 @@ pub struct Control {
     pub key_actions: Vec<String>,
     /// Candidate key values from those handlers.
     pub keys: Vec<String>,
+    /// A `select`'s option values, in order; empty for any other control.
+    pub choices: Vec<String>,
 }
 
 impl Driver {
@@ -692,6 +694,7 @@ impl Driver {
                         .or_else(|| action(exact_plan::EventKind::Change)),
                     key_actions,
                     keys,
+                    choices: options(r, view),
                 })
             })
             .collect()
@@ -733,6 +736,26 @@ pub(super) fn moved_untraced(before: &[String], after: &[String], step: &[String
                 .count();
             dropped.is_none_or(|dropped| dropped > refusals)
         })
+}
+
+/// A `select`'s enabled option values, in order, as its menu offers them
+/// (the runner refuses any other value, `select_choices`); empty for any other
+/// control.
+fn options(r: &Runner<Oracle>, view: ViewId) -> Vec<String> {
+    let select = r
+        .kernel()
+        .node(view)
+        .and_then(|n| exact_kernel::ControlKind::of(n.node_type, n.props))
+        == Some(exact_kernel::ControlKind::Select);
+    if !select {
+        return Vec::new();
+    }
+    r.kernel()
+        .select_choices(view)
+        .into_iter()
+        .filter(|c| !c.disabled)
+        .map(|c| c.value)
+        .collect()
 }
 
 /// The bindings that trapped since journal line `from` (counted from boot),
