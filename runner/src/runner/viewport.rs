@@ -118,18 +118,28 @@ impl<D: DataSource> Runner<D> {
         bold: bool,
     ) -> Result<Option<CommitReceipt>, RunnerError> {
         let prefs_changed = self.viewport.preferences != preferences;
+        let media_changed = self.plan.media_matches_differ_viewport(
+            crate::instance::media::media_viewport(&self.viewport),
+            crate::instance::media::media_viewport(&viewport),
+        );
         self.replace_viewport_fact(viewport, false, |r, only_filtered, readers| {
             let appearance = !r.surface_colors.is_empty() && prefs_changed && !only_filtered;
             let prev_window = r.ids.theme.window;
             let contrast_moved = r.sync_contrast_window();
+            if media_changed {
+                r.ids.media_changed = true;
+            }
             let result = r.recommit(readers, "preferences").and_then(|receipt| {
-                if (bold || appearance || contrast_moved) && receipt.is_none() {
+                if (bold || appearance || contrast_moved || media_changed) && receipt.is_none() {
                     r.commit_again(Vec::new(), "appearance").map(Some)
                 } else {
                     Ok(receipt)
                 }
             });
             if result.is_err() {
+                if media_changed {
+                    r.ids.media_changed = false;
+                }
                 if bold {
                     let _ = r.kernel.set_bold_text(!preferences.bold_text);
                 }
@@ -163,9 +173,10 @@ impl<D: DataSource> Runner<D> {
     ) -> Result<Option<CommitReceipt>, RunnerError> {
         let geometry = crate::viewport::Geometry::of(&self.kernel);
         let changed = self.viewport_geometry != geometry;
-        let media_changed = self
-            .plan
-            .media_matches_differ(self.viewport.width, viewport.width);
+        let media_changed = self.plan.media_matches_differ_viewport(
+            crate::instance::media::media_viewport(&self.viewport),
+            crate::instance::media::media_viewport(&viewport),
+        );
         let pixel_lengths_changed = self.viewport.device_pixel_ratio != viewport.device_pixel_ratio
             && self.kernel.has_display_lengths();
         let viewport_changed = self.viewport != viewport || changed;

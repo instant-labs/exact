@@ -11,6 +11,7 @@ impl<D: DataSource> Runner<D> {
         update.fonts = Some(self.fonts.clone());
         update.roles = Some(self.roles());
         update.viewport_width = self.viewport.width;
+        update.viewport = Some(self.viewport);
         update
     }
 

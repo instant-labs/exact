@@ -72,26 +72,29 @@ impl Table {
         for (i, (entries, is_root)) in self.sets.iter().enumerate() {
             let id = i + 1;
             let in_use = use_targets.has_media(id);
-            for (cond, decls) in entries {
+            for (raw_cond, decls) in entries {
                 if decls.is_empty() {
                     continue;
                 }
-                let selector = format!("#exact-root#exact-root [data-exact-media=\"{id}\"]");
+                let (cond, pseudo) = raw_cond
+                    .split_once('\0')
+                    .unwrap_or((raw_cond.as_str(), ""));
+                let selector = format!("#exact-root#exact-root [data-exact-media=\"{id}\"]{pseudo}");
                 if in_use {
                     let use_sel = crate::svg_use::SELECTOR;
                     let _ = write!(
                         out,
-                        "@media {cond}{{{selector},{use_sel}[data-exact-media=\"{id}\"]{{{decls}}}}}"
+                        "@media {cond}{{{selector},{use_sel}[data-exact-media=\"{id}\"]{pseudo}{{{decls}}}}}"
                     );
                 } else {
                     let _ = write!(out, "@media {cond}{{{selector}{{{decls}}}}}");
                 }
-                if decls.contains("outline-style:revert;") {
+                if pseudo.is_empty() && decls.contains("outline-style:revert;") {
                     out.push_str(&exact_web::host::template::media_outline_revert_rules(
                         cond, &selector,
                     ));
                 }
-                if *is_root {
+                if *is_root && pseudo.is_empty() {
                     let canvas = crate::canvas::rule(decls);
                     if !canvas.is_empty() {
                         let _ = write!(out, "@media {cond}{{{canvas}}}");
@@ -179,8 +182,19 @@ pub(crate) fn populate(
                 }
                 style
             } else {
-                let style = bridge::set_binding_style(&mut patch, &row, &v, plan)
-                    .map_err(|e| format!("node {node_idx}: `@media` style error: {e:?}"))?;
+                let style = if m.state == exact_plan::MEDIA_STATE_FOCUS_VISIBLE {
+                    bridge::set_look_style(
+                        &mut patch,
+                        exact_kernel::LOOK_FOCUS_VISIBLE,
+                        row.id,
+                        row.written,
+                        &v,
+                        plan,
+                    )
+                } else {
+                    bridge::set_binding_style(&mut patch, &row, &v, plan)
+                }
+                .map_err(|e| format!("node {node_idx}: `@media` style error: {e:?}"))?;
                 if let Some(peer) = cascade_peer(style) {
                     patch.clear(StyleMask::of(peer));
                 }
@@ -248,13 +262,18 @@ pub(crate) fn populate(
                 }
             }
         }
-        if native_button {
+        if native_button && m.state == exact_plan::MEDIA_STATE_BASE {
             media_face_rows(&patch, &cleared_ids, &mut css);
             for word in button_size_words(written) {
                 let _ = write!(css, "--exact-said-{word}: ;");
             }
         }
-        parts.media.push((m.to_css(), css));
+        let cond = m.to_css();
+        let key = match m.state_pseudo() {
+            "" => cond,
+            pseudo => format!("{cond}\0{pseudo}"),
+        };
+        parts.media.push((key, css));
     }
     Ok(())
 }
@@ -351,14 +370,19 @@ pub(crate) fn mark(plan: &Plan, parts: &mut [Option<Parts>]) {
                 .last()
                 .is_some_and(|b| b.written);
             part.css = exact_web::css::control_size::control_font_size(&part.css, written_font);
-            for (_, decls) in &mut part.media {
-                *decls = exact_web::css::control_size::clamp_font_size(decls);
+            for (cond, decls) in &mut part.media {
+                if !cond.contains('\0') {
+                    *decls = exact_web::css::control_size::clamp_font_size(decls);
+                }
             }
         }
         match NodeType::from_wire(node.node_type) {
             Some(NodeType::Pressable) => {
                 refresh_copies(&mut part.css, &MARK_PADDING, true, false);
-                for (_, decls) in &mut part.media {
+                for (cond, decls) in &mut part.media {
+                    if cond.contains('\0') {
+                        continue;
+                    }
                     let copies = mark_padding(decls);
                     let start = copies.contains("--exact-padding-inline-start:");
                     let both = copies.contains("--exact-padding-left:")
@@ -383,8 +407,10 @@ pub(crate) fn mark(plan: &Plan, parts: &mut [Option<Parts>]) {
             }
             Some(NodeType::Control) if part.props.contains_key("data-button-style") => {
                 refresh_copies(&mut part.css, &BUTTON_GAP, false, true);
-                for (_, decls) in &mut part.media {
-                    refresh_copies(decls, &BUTTON_GAP, false, true);
+                for (cond, decls) in &mut part.media {
+                    if !cond.contains('\0') {
+                        refresh_copies(decls, &BUTTON_GAP, false, true);
+                    }
                 }
             }
             _ => {}
@@ -1151,5 +1177,65 @@ component App
             exact_kernel::StyleId::Top,
             exact_kernel::StyleId::Bottom
         ));
+    }
+
+    #[test]
+    fn emits_capability_reduced_motion_and_pseudo_state_media_rules_without_code_vary() {
+        let plan = contract::compile(
+            r##"component App
+  view
+    column
+      button "Tap" appearance="none" background-color="#111111" padding=8
+        @media (hover: hover)
+          :hover
+            background-color="#222222"
+          :focus-visible
+            outline="2px solid #0055cc"
+          :active
+            opacity=0.8
+        @media (min-width: 900px) and not (pointer: fine)
+          padding=16
+        @media (prefers-reduced-motion: reduce)
+          transition="none"
+"##,
+        )
+        .unwrap();
+        assert!(!exact_runner::viewport_reads::Reads::of_code(&plan).any());
+        let out = crate::emit::emit(&plan, false, false).unwrap();
+        assert!(
+            out.css.contains(
+                "@media (hover:hover){#exact-root#exact-root [data-exact-media=\"1\"]:hover{background-color:rgba(34,34,34,1);}}"
+            ),
+            "hover media rule missing:\n{}",
+            out.css
+        );
+        assert!(
+            out.css.contains(
+                "@media (hover:hover){#exact-root#exact-root [data-exact-media=\"1\"]:focus-visible{"
+            ),
+            "focus-visible media rule missing:\n{}",
+            out.css
+        );
+        assert!(
+            out.css.contains(
+                "@media (hover:hover){#exact-root#exact-root [data-exact-media=\"1\"]:active{opacity:0.8;}}"
+            ),
+            "active media rule missing:\n{}",
+            out.css
+        );
+        assert!(
+            out.css.contains(
+                "@media (min-width:900px) and (not (pointer:fine)){#exact-root#exact-root [data-exact-media=\"1\"]{"
+            ),
+            "combined negated pointer media rule missing:\n{}",
+            out.css
+        );
+        assert!(
+            out.css.contains(
+                "@media (prefers-reduced-motion:reduce){#exact-root#exact-root [data-exact-media=\"1\"]{transition:none;}}"
+            ),
+            "reduced-motion media rule missing:\n{}",
+            out.css
+        );
     }
 }

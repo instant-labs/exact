@@ -48,7 +48,17 @@ pub mod media;
 pub mod pool;
 pub use error::{CodeError, PlanError};
 pub use fns::{MAX_FN_DEPTH, MAX_FN_ENTRIES};
-pub use media::{MEDIA_HAS_MAX, MEDIA_HAS_MIN, MEDIA_MAX_INCLUSIVE, MEDIA_MIN_INCLUSIVE};
+pub use media::{
+    MediaViewport, MEDIA_FEAT_ALL_MASK, MEDIA_FEAT_ANY_HOVER_MASK, MEDIA_FEAT_ANY_HOVER_SHIFT,
+    MEDIA_FEAT_ANY_POINTER_COARSE, MEDIA_FEAT_ANY_POINTER_FINE, MEDIA_FEAT_ANY_POINTER_NONE,
+    MEDIA_FEAT_HOVER_MASK, MEDIA_FEAT_HOVER_SHIFT, MEDIA_FEAT_NOT_POINTER_COARSE,
+    MEDIA_FEAT_NOT_POINTER_FINE, MEDIA_FEAT_POINTER_MASK, MEDIA_FEAT_POINTER_SHIFT,
+    MEDIA_FEAT_REDUCED_MOTION_MASK, MEDIA_FEAT_REDUCED_MOTION_SHIFT, MEDIA_HAS_MAX, MEDIA_HAS_MIN,
+    MEDIA_HOVER_HOVER, MEDIA_HOVER_NONE, MEDIA_MAX_INCLUSIVE, MEDIA_MIN_INCLUSIVE,
+    MEDIA_POINTER_COARSE, MEDIA_POINTER_FINE, MEDIA_POINTER_NONE,
+    MEDIA_REDUCED_MOTION_NO_PREFERENCE, MEDIA_REDUCED_MOTION_REDUCE, MEDIA_STATE_ACTIVE,
+    MEDIA_STATE_BASE, MEDIA_STATE_FOCUS_VISIBLE, MEDIA_STATE_HOVER,
+};
 mod sources;
 pub use sources::{data_module_source, is_geometry_source};
 mod unsettled;
@@ -781,6 +791,20 @@ impl Plan {
             });
         }
         for (i, row) in self.media.iter().enumerate() {
+            if row.state > MEDIA_STATE_ACTIVE {
+                return Err(PlanError::BadReference {
+                    table: "media",
+                    row: i as u32,
+                    field: "state",
+                });
+            }
+            if !media::features_valid(row.features) {
+                return Err(PlanError::BadReference {
+                    table: "media",
+                    row: i as u32,
+                    field: "features",
+                });
+            }
             if !row.is_valid() {
                 return Err(PlanError::BadReference {
                     table: "media",

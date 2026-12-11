@@ -288,7 +288,7 @@ impl Tree {
         sites: &SiteIndex,
         theme: &ThemeIndex,
         fonts: Rc<RefCell<bridge::RuntimeFonts>>,
-        viewport_width: f64,
+        viewport: &crate::viewport::Viewport,
         defer_media: bool,
     ) -> Result<DocTree, DocTreeError> {
         if self.portals.is_some() {
@@ -302,7 +302,7 @@ impl Tree {
             sites,
             theme,
             fonts,
-            viewport_width,
+            viewport,
             defer_media,
             doc: DocTree::default(),
             shared: vec![None; plan.nodes.len()],
@@ -328,7 +328,7 @@ struct Build<'p> {
     sites: &'p SiteIndex,
     theme: &'p ThemeIndex,
     fonts: Rc<RefCell<bridge::RuntimeFonts>>,
-    viewport_width: f64,
+    viewport: &'p crate::viewport::Viewport,
     defer_media: bool,
     doc: DocTree,
     /// Each plan node's rows when every style binding it has reads nothing:
@@ -687,10 +687,10 @@ impl Build<'_> {
             return Ok((style, props, themed));
         }
         if !self.defer_media {
-            super::media::fold_into_doc(
+            super::media::fold_into_doc_viewport(
                 plan,
                 n.node,
-                self.viewport_width,
+                self.viewport,
                 self.sites,
                 &self.fonts,
                 &mut patch,

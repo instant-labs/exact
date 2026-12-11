@@ -1,18 +1,19 @@
-//! Width media rules (`@media`, LLP 1048.003 D3, reopened 2026-11-30, expo/exact#2256):
+//! Media rules (`@media`, LLP 1048.003 D3, reopened 2026-11-30, expo/exact#2256):
 //! extract `@media <query> <prop>` rows from an element's attributes, validate that they
-//! target literal CSS style properties without colliding with computed base bindings on the
-//! same property, and lower them into `Plan.media` in source cascade order.
+//! target literal CSS style properties (paint-only for `hover`/`any-hover` queries) without
+//! colliding with computed base bindings on the same property, and lower them into `Plan.media`
+//! in source cascade order.
 
 use crate::tags::{self, AttrTarget};
 use crate::{err, FontUse, LowerError, Lowerer, Scope};
-use contract_syntax::media::{media_attr, media_of, WidthQuery};
+use contract_syntax::media::{media_attr, media_of, MediaQuery};
 use contract_syntax::{Attr, Expr, Span};
 use exact_kernel::StyleId;
 use exact_motion::animation::LONGHANDS;
 use exact_plan::{BindingKind, BindingsRow};
 use std::collections::BTreeSet;
 
-pub(crate) type LoweredMediaRule = (u8, f64, f64, Vec<BindingsRow>);
+pub(crate) type LoweredMediaRule = exact_plan::builder::MediaRule;
 
 pub(crate) const CLASS_VALUE_DETAIL: &str = " differs across the arms of a conditional `class=`. \
     Differing rows become computed values, which are inline styles on the web and take precedence \
@@ -23,11 +24,82 @@ pub(crate) const CLASS_VALUE_DETAIL: &str = " differs across the arms of a condi
 pub(crate) const AUTHORED_VALUE_DETAIL: &str = " must be a literal constant so static pages \
     (`render=build`) can emit CSS `@media` rules without JavaScript";
 
-/// One `@media` block's normalized width query and its unwrapped style attributes.
+/// One `@media` block's normalized query and its unwrapped style attributes.
 pub(crate) struct MediaBlock {
-    pub query: WidthQuery,
+    pub query: MediaQuery,
     pub canonical: String,
     pub attrs: Vec<Attr>,
+}
+
+/// Whether `prop` is a paint-only CSS property admitted inside `hover` / `any-hover`
+/// `@media` rules (never modifying layout geometry).
+pub(crate) fn is_hover_paint_only(prop: &str) -> bool {
+    matches!(
+        prop,
+        "color"
+            | "background"
+            | "border-color"
+            | "border-top-color"
+            | "border-right-color"
+            | "border-bottom-color"
+            | "border-left-color"
+            | "border-block-color"
+            | "border-block-start-color"
+            | "border-block-end-color"
+            | "border-inline-color"
+            | "border-inline-start-color"
+            | "border-inline-end-color"
+            | "opacity"
+            | "box-shadow"
+            | "text-shadow"
+            | "outline"
+            | "text-decoration"
+            | "text-underline-offset"
+            | "transform"
+            | "transform-origin"
+            | "translate"
+            | "scale"
+            | "rotate"
+            | "transition"
+            | "animation"
+            | "cursor"
+            | "pointer-events"
+            | "visibility"
+            | "filter"
+            | "backdrop-filter"
+            | "mix-blend-mode"
+            | "clip-path"
+            | "mask"
+            | "fill"
+            | "fill-opacity"
+            | "fill-rule"
+            | "stroke"
+            | "accent-color"
+            | "caret-color"
+            | "will-change"
+    ) || prop.starts_with("background-")
+        || prop.starts_with("outline-")
+        || prop.starts_with("text-decoration-")
+        || prop.starts_with("transition-")
+        || prop.starts_with("animation-")
+        || prop.starts_with("mask-")
+        || prop.starts_with("stroke-")
+}
+
+/// The attribute name used when resolving and checking `prop` inside a `@media`
+/// block with pseudo-state `state`: `:focus-visible` admits authored `outline`
+/// shorthands and `outline-offset`, matching regular `:focus-visible` look blocks
+/// (LLP 1104 D6).
+pub(crate) fn attr_name(state: u8, prop: &str) -> &str {
+    if state == contract_syntax::media::MEDIA_STATE_FOCUS_VISIBLE {
+        match prop {
+            "outline" => ":focus-visible outline",
+            "outline-offset" => ":focus-visible outline-offset",
+            _ => prop,
+        }
+    } else {
+        prop
+    }
 }
 
 /// Refusal when `prop` with `value` is not admitted inside `@media {query}`.
@@ -49,20 +121,34 @@ pub(crate) fn refuse_attr(
             span,
         });
     }
-    if matches!(
-        tags::attr_valued(prop, value),
+    let parsed_query = MediaQuery::parse_canonical(query);
+    let lookup = attr_name(
+        parsed_query.map_or(contract_syntax::media::MEDIA_STATE_BASE, |q| q.state),
+        prop,
+    );
+    if !matches!(
+        tags::attr_valued(lookup, value),
         Some(AttrTarget::Styles(_) | AttrTarget::Flex | AttrTarget::Shorthand)
     ) {
-        return None;
+        return Some(LowerError {
+            id: "lower-media-attr",
+            message: format!(
+                "`{prop}` cannot be used inside `@media {query}`{in_style}: `@media` sets CSS style properties only{}",
+                crate::lint::css_hint(prop).unwrap_or_default()
+            ),
+            span,
+        });
     }
-    Some(LowerError {
-        id: "lower-media-attr",
-        message: format!(
-            "`{prop}` cannot be used inside `@media {query}`{in_style}: `@media` sets CSS style properties only{}",
-            crate::lint::css_hint(prop).unwrap_or_default()
-        ),
-        span,
-    })
+    if parsed_query.is_some_and(|q| q.has_hover_feature()) && !is_hover_paint_only(prop) {
+        return Some(LowerError {
+            id: "lower-media-attr",
+            message: format!(
+                "`{prop}` cannot be used inside `@media {query}`{in_style}: `hover` and `any-hover` media rules allow paint-only properties only (`color`, `background*`, `border-color`, `opacity`, `box-shadow`, `outline*`, `text-decoration*`, `transform`, `translate`, `scale`, `rotate`, `transition*`, `animation*`, `cursor`, `pointer-events`, `visibility`, `filter`, `clip-path`, `fill`, `stroke*`), not layout geometry"
+            ),
+            span,
+        });
+    }
+    None
 }
 
 fn is_media_literal(e: &Expr) -> bool {
@@ -102,7 +188,7 @@ pub(crate) fn extract<'a>(
         if idx < class_len {
             class_media += 1;
         }
-        let Some(query) = WidthQuery::parse_canonical(query_str) else {
+        let Some(query) = MediaQuery::parse_canonical(query_str) else {
             return err(
                 "lower-media-query",
                 format!("invalid `@media` query `{query_str}`"),
@@ -128,7 +214,7 @@ pub(crate) fn extract<'a>(
             return Err(e);
         }
         let unwrapped = Attr {
-            name: prop.to_string(),
+            name: attr_name(query.state, prop).to_string(),
             ..a.clone()
         };
         if let Some(last) = blocks.last_mut().filter(|b| b.canonical == query_str) {
@@ -150,7 +236,7 @@ pub(crate) fn extract<'a>(
 
 /// Representative viewport widths covering every equivalence class of
 /// non-negative widths induced by `queries`.
-pub(crate) fn media_widths(queries: impl IntoIterator<Item = WidthQuery>) -> Vec<f64> {
+pub(crate) fn media_widths(queries: impl IntoIterator<Item = MediaQuery>) -> Vec<f64> {
     let mut bounds: Vec<f64> = queries
         .into_iter()
         .flat_map(|q| [q.min, q.max])
@@ -549,19 +635,134 @@ impl Lowerer<'_> {
                 states: cs_states,
             });
         }
-        crate::controls::prune_media_control_size(
-            base_bindings,
-            base_origins,
-            base_control_sizes,
-            &mut lowered,
-        );
+        let only_width_base_control = lowered.iter().all(|block| {
+            let touches_cs = block
+                .bindings
+                .iter()
+                .any(|b| b.kind == BindingKind::Style && b.id == StyleId::ControlSize as u16);
+            !touches_cs
+                || (block.query.features == 0
+                    && block.query.state == contract_syntax::media::MEDIA_STATE_BASE)
+        });
+        if only_width_base_control {
+            crate::controls::prune_media_control_size(
+                base_bindings,
+                base_origins,
+                base_control_sizes,
+                &mut lowered,
+            );
+        }
         let mut out = Vec::with_capacity(lowered.len());
         for block in lowered {
             if !block.bindings.is_empty() {
-                let (flags, min_px, max_px) = block.query.to_flags();
-                out.push((flags, min_px, max_px, block.bindings));
+                let (flags, features, state, min_px, max_px) = block.query.to_wire();
+                out.push(exact_plan::builder::MediaRule {
+                    flags,
+                    features,
+                    state,
+                    min_px,
+                    max_px,
+                    bindings: block.bindings,
+                });
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use exact_plan::{
+        MEDIA_FEAT_ANY_HOVER_SHIFT, MEDIA_FEAT_HOVER_SHIFT, MEDIA_FEAT_NOT_POINTER_FINE,
+        MEDIA_FEAT_POINTER_SHIFT, MEDIA_FEAT_REDUCED_MOTION_SHIFT, MEDIA_HOVER_HOVER,
+        MEDIA_POINTER_COARSE, MEDIA_REDUCED_MOTION_REDUCE, MEDIA_STATE_ACTIVE, MEDIA_STATE_BASE,
+        MEDIA_STATE_FOCUS_VISIBLE, MEDIA_STATE_HOVER,
+    };
+
+    fn lower(src: &str) -> Result<exact_plan::Plan, Vec<crate::LowerError>> {
+        let file = contract_syntax::parse(src).expect("parse");
+        let checked = contract_types::check(&file, crate::tags::style).expect("check");
+        let analysis = contract_analyze::check(&checked).expect("analyze");
+        crate::lower_all(
+            &checked,
+            &analysis,
+            crate::Roots::same(None),
+            false,
+            crate::Profile::Web,
+            None,
+        )
+        .map(|(plan, _)| plan)
+    }
+
+    #[test]
+    fn lowers_capability_motion_and_pseudo_state_media_rules() {
+        let plan = lower(
+            r##"component App
+  view
+    button "Tap" background-color="#111111" padding=8
+      @media (hover: hover)
+        cursor="pointer"
+        :hover
+          background-color="#222222"
+          transform="scale(1.02)"
+        :focus-visible
+          outline="2px solid #0055cc"
+        :active
+          opacity=0.8
+      @media (pointer: coarse)
+        padding=16
+      @media not (pointer: fine)
+        padding=18
+      @media (prefers-reduced-motion: reduce)
+        transition="none"
+"##,
+        )
+        .unwrap();
+        assert_eq!(plan.media.len(), 7);
+        assert_eq!(
+            plan.media[0].features,
+            u16::from(MEDIA_HOVER_HOVER) << MEDIA_FEAT_HOVER_SHIFT
+        );
+        assert_eq!(plan.media[0].state, MEDIA_STATE_BASE);
+        assert_eq!(plan.media[1].state, MEDIA_STATE_HOVER);
+        assert_eq!(plan.media[2].state, MEDIA_STATE_FOCUS_VISIBLE);
+        assert_eq!(plan.media[3].state, MEDIA_STATE_ACTIVE);
+        assert_eq!(
+            plan.media[4].features,
+            u16::from(MEDIA_POINTER_COARSE) << MEDIA_FEAT_POINTER_SHIFT
+        );
+        assert_eq!(plan.media[5].features, MEDIA_FEAT_NOT_POINTER_FINE);
+        assert_eq!(
+            plan.media[6].features,
+            u16::from(MEDIA_REDUCED_MOTION_REDUCE) << MEDIA_FEAT_REDUCED_MOTION_SHIFT
+        );
+    }
+
+    #[test]
+    fn refuses_layout_geometry_in_hover_and_any_hover_media_rules() {
+        for bad in [
+            "component App\n  view\n    box\n      @media (hover: hover)\n        width=200\n",
+            "component App\n  view\n    box\n      @media (hover: hover)\n        padding=16\n",
+            "component App\n  view\n    box\n      @media (hover: hover)\n        :hover\n          margin=8\n",
+            "component App\n  view\n    box\n      @media (any-hover: hover)\n        display=\"none\"\n",
+            "component App\n  view\n    box\n      @media (min-width: 900px) and (hover: hover)\n        position=\"relative\"\n",
+            "style Card\n  @media (hover: hover)\n    height=100\ncomponent App\n  view\n    box class=Card\n",
+        ] {
+            let errs = lower(bad).unwrap_err();
+            assert!(
+                errs.iter().any(|e| e.id == "lower-media-attr"),
+                "{bad} -> {errs:?}"
+            );
+        }
+        // Paint-only property inside `any-hover: hover` is admitted.
+        let ok = lower(
+            "component App\n  view\n    box\n      @media (any-hover: hover)\n        box-shadow=\"0 2px 4px rgba(0, 0, 0, 0.2)\"\n",
+        )
+        .unwrap();
+        assert_eq!(ok.media.len(), 1);
+        assert_eq!(
+            ok.media[0].features,
+            u16::from(MEDIA_HOVER_HOVER) << MEDIA_FEAT_ANY_HOVER_SHIFT
+        );
     }
 }
