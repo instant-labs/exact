@@ -28,12 +28,12 @@ const node = (on = '', parent = null, fields = {}) => {
 /** Runs the capture script on an `interaction` page whose root view is `root`, with a page module where `native` says,
  * and returns a way to raise an event on the window as the browser does (each capture listener of its type, in the
  * order added), what it imports, the page module, and its queue. */
-const waiting = (root = node(), { native = false, activate = 'interaction', href = 'https://site.test/' } = {}) => {
-  const loaded = { imports: [] }, listeners = {}, idle = [], frames = [];
+const waiting = (root = node(), { native = false, activate = 'interaction', href = 'https://site.test/', src } = {}) => {
+  const loaded = { imports: [], fetches: [] }, listeners = {}, idle = [], frames = [];
   // The page module (`meta[name=exact-native]`), where the page has one.
   const module = {}, meta = { content: './modules/index.js' };
   // At its own path (`data-path`): a page served at another path starts at once.
-  const checkpoint = { dataset: { activate, entry: './app.js', path: '/' } };
+  const checkpoint = { dataset: { activate, src, entry: './app.js', path: '/' } };
   // A browser with the Navigation API, so the script follows the address by its events and wraps no history method.
   const window = { exact: undefined, requestIdleCallback: (f) => { idle.push(f); }, navigation: { currentEntry: {}, addEventListener() {} } };
   const document = {
@@ -56,7 +56,7 @@ const waiting = (root = node(), { native = false, activate = 'interaction', href
     IntersectionObserver: class {},
     // The classes the script checks an event's or a node's kind by, and whose focus methods it wraps until the first act.
     FocusEvent, HTMLElement: class {}, SVGElement: class {}, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, HTMLAnchorElement: class {},
-    fetch: () => new Promise(() => {}),
+    fetch: (url) => { loaded.fetches.push(String(url)); return new Promise(() => {}); },
     // A page whose base is its own URL: a relative entry resolves the same against either.
     __import: (url) => {
       loaded.imports.push(String(new URL(url, document.baseURI)));
@@ -79,6 +79,26 @@ const waiting = (root = node(), { native = false, activate = 'interaction', href
   return { raise, loaded, settle, module, queue: window.exact.q, document, taps: () => window.exact.taps(), exact: window.exact };
 };
 const APP = ['https://site.test/app.js'];
+
+test('exact.start loads the entry and the answers once, however often it is called and whoever starts first', async () => {
+  // A page that waits for the reader starts when asked.
+  const page = waiting(node(), { src: 'answers.json' });
+  expect(page.loaded.imports).toEqual([]);
+  const ready = page.exact.start();
+  expect(ready).toBe(page.exact.ready);
+  expect(page.exact.start()).toBe(ready);
+  // The answers' URL is the checkpoint's as written, which `fetch` resolves against the document base.
+  expect(page.loaded).toEqual({ imports: APP, fetches: ['answers.json'] });
+  // Asked before an idle page's own start, which then finds the runtime started and loads nothing again.
+  const idle = waiting(node(), { activate: 'idle', src: 'answers.json' });
+  idle.exact.start();
+  await idle.settle();
+  expect(idle.loaded).toEqual({ imports: APP, fetches: ['answers.json'] });
+  // Asked after an eager page's own start, which finds the runtime started and loads nothing again.
+  const eager = waiting(node(), { activate: 'eager', src: 'answers.json' });
+  expect(eager.exact.start()).toBe(eager.exact.ready);
+  expect(eager.loaded).toEqual({ imports: APP, fetches: ['answers.json'] });
+});
 
 // Each handler the runtime replays a copy of the event for, and the DOM event that reaches it first.
 const kinds = [
