@@ -2,7 +2,8 @@
 //!
 //!   difftest corpus [<dir|file>…]        every `test` block (default semantics/corpus)
 //!   difftest explore <dir|file>…         any programs: tap every testId the boot shows
-//!   difftest verify <file> [--types] [--prove <Module>]   one app: its tests and an
+//!   difftest verify <file> [<test file>…] [--types] [--prove <Module>]   one app: its
+//!                                        tests (those beside it, or the files named) and an
 //!                                        explore script, divergences located in its source
 //!   difftest quick [--base <rev>]        before landing a change to contract/, runner/,
 //!                                        plan/ or semantics/: what it touches, in a minute
@@ -39,7 +40,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage:
   difftest corpus [<dir|file>…] [--js|--js-only]
   difftest explore <dir|file>… [--js|--js-only]
-  difftest verify <file.contract> [--runner-only] [--js] [--walks N] [--steps M] [--walk-seed N] [--confirm N] [--types] [--prove <Module>] [--receipt-json <path>]
+  difftest verify <file.contract> [<file.test.contract>…] [--runner-only] [--js] [--walks N] [--steps M] [--walk-seed N] [--confirm N] [--types] [--prove <Module>] [--receipt-json <path>]
   difftest quick [--base <rev>]
   difftest random [--seed <u64>] [--count <n>] [--batch <n>] [--js|--js-only]
   difftest numbers [--seed <u64>] [--count <n>]
@@ -281,6 +282,10 @@ fn run_verify(args: &[String]) -> Result<bool, String> {
                 ))
             }
             f if !f.starts_with('-') && file.is_none() => file = Some(PathBuf::from(f)),
+            f if !f.starts_with('-') => options
+                .tests
+                .get_or_insert_with(Vec::new)
+                .push(PathBuf::from(f)),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
