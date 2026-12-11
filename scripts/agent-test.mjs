@@ -619,6 +619,16 @@ async function propertyFailure(p, line, state, previous, s, file, test, step, in
   return out.join('\n');
 }
 
+/** The tests of a compiled file that `runTests` runs, each with its zero-based ordinal in the file as `index`: those
+ * named `only`, and of those the ordinals in `testIndices`. An ordinal the file has no test at is an error, not a run
+ * of no test. */
+export function selectTests(tests, { only, testIndices } = {}) {
+  const missing = (testIndices ?? []).filter((i) => !Number.isInteger(i) || i < 0 || i >= tests.length);
+  if (missing.length) throw new Error(`test index ${missing.join(', ')}: the file has ${tests.length} tests`);
+  return tests.map((t, index) => ({ ...t, index }))
+    .filter((t) => (only == null || t.name.includes(only)) && (testIndices == null || testIndices.includes(t.index)));
+}
+
 /**
  * Run a `test "…"` file against a host. Each test is a session of its own
  * from the first frame, opened with its launch lines — `size`, `epoch`,
@@ -630,8 +640,8 @@ async function propertyFailure(p, line, state, previous, s, file, test, step, in
  * earlier run sees another's writes. The app's data lands before the first step (and after a `reload`), unless
  * the test says `before data`. A failed expect names the test, the line, and what
  * was seen. Returns `{ passed, failed, results }`, each result `{ name, failures, notes }`: notes are advice, never a failure.
- * `testIndex` selects one test by its zero-based ordinal in the compiled file, before name or host filtering.
- * Results keep that ordinal as `index`, including skipped tests.
+ * `testIndices` runs only the tests at those zero-based ordinals in the compiled file, before name or host filtering
+ * (`selectTests`). Results keep that ordinal as `index`, including skipped tests.
  * `atEnd(s, { name, index, size, store, failures, reload, launch, reached, restart, typed, touched })` (verify's, LLP 1116.005 D7; `launch`: the epoch, zone, locale
  * and seed the test launched with, LLP 1116.007 D3.4; `reached`: the epoch a relaunch starts at, the date it launched at plus the virtual
  * time it reached, as a `reload` relaunches, LLP 1116.009 D1; `restart`: on the web, the `reload` step itself, run on the session so the page loads
@@ -660,7 +670,7 @@ export function testUnlaunched(t, host) {
   return refusal ? { name: t.name, index: t.index, failures: [`${t.name}: ${refusal}`], notes: [] } : null;
 }
 
-export async function runTests({ host, browser, file, authored: precompiled, plan, app, size, env, webDist, webPool, planCache, testCache, noCache = false, gate, jobs, workers, device = false, phone, reader, url, seed, locale, formatLocale, timeZone, epoch, platform, failFetch, storage = 'test', touch = 'agent', chrome: bars = 'agent', scale, atEnd, atStep, atLine, atResult, port, running, appServerUrl = running?.url, only, testIndex, replayLaunch, replayShots, ax: launchAx, onMissingCompiler } = {}) {
+export async function runTests({ host, browser, file, authored: precompiled, plan, app, size, env, webDist, webPool, planCache, testCache, noCache = false, gate, jobs, workers, device = false, phone, reader, url, seed, locale, formatLocale, timeZone, epoch, platform, failFetch, storage = 'test', touch = 'agent', chrome: bars = 'agent', scale, atEnd, atStep, atLine, atResult, port, running, appServerUrl = running?.url, only, testIndices, replayLaunch, replayShots, ax: launchAx, onMissingCompiler } = {}) {
   const selected = resolveApp(app);
   // Where the host keeps its stores and reads its build receipts (a drive's env overrides the driver's).
   const launched = { ...process.env, ...(env ?? {}) };
@@ -677,8 +687,7 @@ export async function runTests({ host, browser, file, authored: precompiled, pla
   const unchecked = authored.properties.filter(p => p.kind !== 'always').reduce((n, p) => n + Math.max(1, p.lines.length), 0);
   if (unchecked) console.error(`properties on ${host}: ${unchecked} lines not checked (after, its frames and commands, and never refuses); the driver exposes no commit trace`);
   let propertyChecks = 0, propertyFalse = 0;
-  const tests = authored.tests.map((t, index) => ({ ...t, index }))
-    .filter(t => (only == null || t.name.includes(only)) && (testIndex == null || t.index === testIndex));
+  const tests = selectTests(authored.tests, { only, testIndices });
   // A test scoped to other hosts is skipped, and one this host refuses (`sourceHoldRefusal`) fails at its line. Neither
   // launches, so none of its fixtures resolve, and a run that launches no test asks for no backend or server.
   const scope = testScope(host);
