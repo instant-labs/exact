@@ -567,8 +567,10 @@ function planRoutes(bytes) {
 /** A plan's route table for the hosting rule. A plan this server cannot parse (another format's) is `single`: it is
  * served as a host with a single fallback page serves a site (LLP 1153 D3.2). */
 const routePlan = (bytes, read = {}) => { const routes = planRoutes(bytes); return { routes: routes ?? [], single: routes === null, ...read }; };
-/** The ordered routes for routes.json (LLP 1153 D3). An unknown plan format throws. */
-export const planRouteTable = bytes => planRows(bytes, 'routes', ['name', 'pattern', 'render', 'notfound']);
+/** The ordered routes for routes.json (LLP 1153 D3), each with its declared activation, which a route that leaves it to
+ * the renderer's inference has none of. An unknown plan format throws. */
+export const planRouteTable = bytes => planRows(bytes, 'routes', ['name', 'pattern', 'render', 'activate', 'notfound'])
+  .map(({ activate, ...route }) => (activate === 'inferred' ? route : { ...route, activate }));
 /** The package views placed by this plan, including tags in conditional branches. */
 export const planViewTable = bytes => planRows(bytes, 'views', ['tag', 'extension', 'package', 'displayed', 'binds']);
 

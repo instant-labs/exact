@@ -1350,7 +1350,8 @@
       "inferred",
       "idle",
       "never",
-      "interaction"
+      "interaction",
+      "eager"
     ],
     "PaintPolicy": [
       "settled",

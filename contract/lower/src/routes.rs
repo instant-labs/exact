@@ -292,7 +292,7 @@ fn resolve_fallback(
 
 /// A route's policy fields (LLP 1048.003 D5, LLP 1038 D2/D8): `render=client|
 /// build|cached|request`, undeclared `client`; `activate=idle|never|
-/// interaction`, inferred when undeclared; `paint=settled|boot` (LLP 1048.005),
+/// interaction|eager`, inferred when undeclared; `paint=settled|boot` (LLP 1048.005),
 /// undeclared `settled`; `external=link|none` (inherits the `routes` header's
 /// default) and optional `fallback=<route>` when `external=none`.
 fn route_policy(
@@ -340,6 +340,10 @@ fn route_policy(
                 activate = ActivatePolicy::Interaction;
                 continue;
             }
+            ("activate", "eager") => {
+                activate = ActivatePolicy::Eager;
+                continue;
+            }
             ("paint", "settled") => {
                 paint = PaintPolicy::Settled;
                 continue;
@@ -363,7 +367,7 @@ fn route_policy(
             // Its source call is types' and `declare_routes`'.
             ("pages", _) => continue,
             ("render", _) => "`render` is a word: client, build, cached or request".to_owned(),
-            ("activate", _) => "`activate` is a word: idle, never or interaction".to_owned(),
+            ("activate", _) => "`activate` is a word: idle, never, interaction or eager".to_owned(),
             ("paint", _) => "`paint` is a word: settled or boot".to_owned(),
             ("external", _) => {
                 "`external` is a word: link or none (write `external=none`, not a quoted string)"
