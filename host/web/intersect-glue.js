@@ -8,7 +8,7 @@
 // own and which runs before the browser computes that frame's intersections.
 // A page that gets no frames computes none either.
 const targets = new Map(), groups = new Map();
-let mutations = null, owed = 0;
+let mutations = null, owed = 0, batch = null;
 const later = () => { owed ||= requestAnimationFrame(() => { owed = 0; sync(); }); };
 
 function rootOf(el) {
@@ -46,11 +46,15 @@ function sync() {
       g = { root, margin, count: 0, observer: null };
       try {
         g.observer = new IntersectionObserver(entries => {
-          for (const entry of entries) {
-            const current = targets.get(entry.target);
-            // An earlier action can retire another entry in this same batch.
-            if (current?.group === g && entry.target.isConnected) current.deliver(entry);
-          }
+          const run = () => {
+            for (const entry of entries) {
+              const current = targets.get(entry.target);
+              // An earlier action can retire another entry in this same batch.
+              if (current?.group === g && entry.target.isConnected) current.deliver(entry);
+            }
+          };
+          if (batch) batch(run);
+          else run();
         }, { root, rootMargin: margin, threshold: 0 });
       } catch (error) {
         if (!byMargin.size) groups.delete(root);
@@ -66,7 +70,8 @@ function sync() {
   }
 }
 
-export function observeIntersect(el, deliver) {
+export function observeIntersect(el, deliver, runBatch) {
+  if (runBatch) batch = runBatch;
   targets.get(el)?.stop();
   if (!el.isConnected) return () => {};
   const t = { el, deliver, group: null, stop: null };

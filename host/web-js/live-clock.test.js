@@ -465,3 +465,29 @@ test('a change microtask queued before timerWaits installs still drains and sche
   }
 });
 
+test('batchTime holds clock.now steady across simultaneous observations and resumes afterward', async () => {
+  const { batchTime, time } = await import('./clock.js');
+  const { mount } = await import('./mount.js');
+  const { createDocument } = await import('./dom.js');
+  const prevDoc = globalThis.document;
+  globalThis.document = createDocument();
+  try {
+    wall = 0;
+    mount(() => {});
+    wall = 100;
+    time();
+    const seen = [];
+    batchTime(() => {
+      seen.push(clock.now);
+      wall = 105;
+      time();
+      seen.push(clock.now);
+    });
+    expect(seen).toEqual([100, 100]);
+    wall = 110;
+    time();
+    expect(clock.now).toBe(110);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
