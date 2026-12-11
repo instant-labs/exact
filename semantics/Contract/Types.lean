@@ -246,7 +246,7 @@ def routeShapesOK (p : Program) : Bool :=
      decide (shapeTys p "Params" = .some ((Route.paramNames p.routes).map fun _ => .string)))
 
 /-- The router slot, when the program has one, is a state of type `Router`
-(boot starts it at the launch of `/`, never its initializer). -/
+(boot starts it at the launch of the oracle's location, never its initializer). -/
 def routerSlotOK (p : Program) : Bool :=
   match p.router with
   | .none => true

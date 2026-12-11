@@ -110,6 +110,9 @@ pub struct Case {
     /// What each source a test's leading `answer source` lines name answers
     /// from boot on, as JSON text, by source.
     pub answers: Vec<(String, String)>,
+    /// Where the host launches the app: a leading `at`'s location, `/`
+    /// without one.
+    pub location: String,
 }
 
 /// A corpus case: a [`Case`] whose script also holds expectations.
@@ -302,6 +305,7 @@ pub(crate) fn test_case_for_host(
     let mut delivery = Delivery::default();
     let (mut epoch, mut zone, mut platform) = (None, None, None);
     let mut answers = Vec::new();
+    let mut location = "/";
     let mut leading = true;
     let mut launch_steps = 0;
     for step in &t.steps {
@@ -333,6 +337,14 @@ pub(crate) fn test_case_for_host(
                 }
                 Step::AnswerSource { source, value, .. } => {
                     answers.push((source.clone(), value.clone()));
+                    launch_steps += 1;
+                    continue;
+                }
+                // The location the host launches at, as the driver's
+                // `--url` with a path: a later leading `at` (a test's own
+                // after its file's) wins.
+                Step::At { location: at, .. } => {
+                    location = at.as_str();
                     launch_steps += 1;
                     continue;
                 }
@@ -385,6 +397,7 @@ pub(crate) fn test_case_for_host(
             web_host,
             launch,
             answers,
+            location: location.to_string(),
         },
         items,
         delivery,
@@ -588,6 +601,7 @@ pub(crate) fn undeliverable_kinds() -> String {
         .map(|kind| match *kind {
             "Size" => "size (after launch)".into(),
             "PreferPlatform" => "prefer platform (after launch)".into(),
+            "At" => "at (after launch)".into(),
             other => kind_name(other),
         })
         .collect::<Vec<_>>()

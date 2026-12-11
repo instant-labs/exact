@@ -129,6 +129,9 @@ structure Oracle where
   (LLP 1075.003 §9.14: a page rendered ahead of its runtime, which the
   runtime adopts whole; `Runner::build_every_tab`). -/
   everyTab : Bool := false
+  /-- Where the host launches the app (a test's leading `at`, the driver's
+  `--url` with a path); `/` unless the run names another. -/
+  location : String := "/"
   deriving Inhabited
 
 mutual

@@ -52,6 +52,8 @@ pub struct Oracle {
     pub web_host: bool,
     /// The fixed date and zone supplied before boot.
     pub launch: exact_runner::time::Launch,
+    /// The location the host launches the app at.
+    pub location: String,
     /// The app's grant lines, which admit a native module's calls; none
     /// unless a test sets them.
     pub grants: String,
@@ -103,6 +105,7 @@ impl Oracle {
             prerendered: false,
             web_host: false,
             launch: Default::default(),
+            location: "/".to_string(),
             grants: String::new(),
             answers: Rc::default(),
             web: None,
@@ -127,6 +130,7 @@ impl Oracle {
             // `crate::script::test_case` refused an answer that does not fit.
             let _ = oracle.set_answer(source, json, false);
         }
+        oracle.location = case.location.clone();
         if case.stored {
             oracle.with_store()
         } else {
@@ -189,6 +193,7 @@ impl Oracle {
             prerendered: self.prerendered,
             web_host: self.web_host,
             launch: self.launch.clone(),
+            location: self.location.clone(),
             grants: self.grants.clone(),
             answers: self.answers.clone(),
             web: self.web.clone(),
@@ -353,6 +358,13 @@ impl Oracle {
         let mut out = String::new();
         if self.prerendered {
             out.push_str("every-tab\n");
+        }
+        // The launch location, only where it is not the root, so a case
+        // launched at `/` reads as it did before.
+        if self.location != "/" {
+            out.push_str("location ");
+            out.push_str(&crate::observe::quote(&self.location));
+            out.push('\n');
         }
         out.push_str(&self.calls_text(None, 0));
         // The native modules' names, which the runner answers from the

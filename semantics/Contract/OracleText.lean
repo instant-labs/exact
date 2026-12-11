@@ -12,6 +12,8 @@ Lean elaborates slowly as a term and parses quickly as a string.
                                        persisted state's value (LLP 1116 D5)
   every-tab                            the host builds every tab panel
                                        (`Oracle.everyTab`)
+  location <path>                      where the host launches the app
+                                       (`Oracle.location`, `/` without one)
 
 A value: `n` and 16 hex digits of IEEE bits; a quoted string (`\"`, `\\`,
 `\n`, `\r`, `\t`, `\u00xx`); `t`, `f`, `u` (unit); `none`; `some(v)`;
@@ -128,6 +130,7 @@ def parse (text : String) : Option Oracle := Id.run do
   let mut modules : Array String := #[]
   let mut fetches : Array String := #[]
   let mut everyTab := false
+  let mut location := "/"
   for line in text.splitOn "\n" do
     let cs := line.toList
     let fuel := cs.length + 1
@@ -175,9 +178,15 @@ def parse (text : String) : Option Oracle := Id.run do
               match str r with
               | .some (src, _) => fetches := fetches.push src
               | .none => return .none
-            | .none => return .none
+            | .none =>
+              match literal "location " cs with
+              | .some r =>
+                match str r with
+                | .some (loc, _) => location := loc
+                | .none => return .none
+              | .none => return .none
   o := { answers := answers.toList, facts := facts.toList, stored := stored.toList,
-         modules := modules.toList, fetches := fetches.toList, everyTab }
+         modules := modules.toList, fetches := fetches.toList, everyTab, location }
   return .some o
 
 /-- [`parse`], or an oracle that answers nothing (every call refused,

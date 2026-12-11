@@ -889,10 +889,10 @@ def initSlots (p : Program) (o : Oracle) : Result (List (String × Value)) := do
   let slots ← p.states.foldlM (fun slots st => do
       if st.owner.isSome then return slots
       if st.late then return slots ++ [(st.name, Value.unit)]
-      -- The router slot starts at the launch of `/` (the location the
-      -- harness's `Runner::boot` launches), never its initializer.
+      -- The router slot starts at the launch of the oracle's location (the
+      -- one the harness's `Runner::boot` launches), never its initializer.
       if p.router == Option.some st.name then
-        match Route.launch p.routes "/" with
+        match Route.launch p.routes o.location with
         | .ok r => return slots ++ [(st.name, Route.routerValue p.routes r)]
         | .error why => throw (.refused s!"router launch refused: {why}")
       let env : Env := { prog := p, slots, now := 0 }

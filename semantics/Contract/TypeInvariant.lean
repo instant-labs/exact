@@ -21,7 +21,7 @@ import Contract.Soundness
 namespace Contract
 
 /-- The router slot holding a router `Contract.Route` built (its boot
-value, the launch of `/`, which no `conforms` check sees). -/
+value, the launch of the oracle's location, which no `conforms` check sees). -/
 def RouterAt (p : Program) (x : String) (v : Value) : Prop :=
   p.router = .some x ∧ ∃ r, v = Route.routerValue p.routes r
 

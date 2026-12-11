@@ -241,6 +241,7 @@ pub(crate) fn boot(
         .web
         .is_some()
         .then_some((Oracle::web_query as _, Oracle::note_unanswered as _));
+    let location = oracle.location.clone();
     let mut r = exact_runner::time::launching_with(launch, || {
         let run = || {
             Runner::boot_with_delivery_linked(
@@ -257,7 +258,7 @@ pub(crate) fn boot(
                 snapshot,
                 Default::default(),
                 Default::default(),
-                "/",
+                &location,
             )
         };
         if web_host {

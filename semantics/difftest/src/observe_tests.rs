@@ -738,6 +738,7 @@ fn a_walk_presses_the_keys_its_key_handlers_hold() {
         stored: false,
         prerendered: false,
         web_host: false,
+        location: "/".into(),
         launch: Default::default(),
         answers: Vec::new(),
     };
@@ -1152,6 +1153,7 @@ component Child
         stored: false,
         prerendered: false,
         web_host: false,
+        location: "/".into(),
         launch: Default::default(),
         answers: Vec::new(),
     };

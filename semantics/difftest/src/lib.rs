@@ -977,17 +977,19 @@ pub fn prerendered_variants(cases: Vec<Scripted>) -> Vec<Scripted> {
 /// A script for a program that has none: tap each `testId` the runner
 /// shows at boot, twice, in preorder, then advance the clock.
 pub fn explore(name: &str, source: &str, path: Option<&Path>) -> Scripted {
-    explore_with(name, source, path, None)
+    explore_with(name, source, path, None, "/")
 }
 
-/// [`explore`] over `plan` ([`plan_of`]).
+/// [`explore`] over `plan` ([`plan_of`]), with the host launching the app at
+/// `location`.
 pub fn explore_with(
     name: &str,
     source: &str,
     path: Option<&Path>,
     plan: Option<&exact_plan::Plan>,
+    location: &str,
 ) -> Scripted {
-    explore_for_host(name, source, path, plan, false)
+    explore_for_host(name, source, path, plan, location, false)
 }
 
 pub(crate) fn explore_for_host(
@@ -995,6 +997,7 @@ pub(crate) fn explore_for_host(
     source: &str,
     path: Option<&Path>,
     plan: Option<&exact_plan::Plan>,
+    location: &str,
     web_host: bool,
 ) -> Scripted {
     let mut events = Vec::new();
@@ -1009,11 +1012,11 @@ pub(crate) fn explore_for_host(
         web_host,
         launch: Default::default(),
         answers: Vec::new(),
+        location: location.to_string(),
     };
     let plan = plan_of(&probe, plan).ok();
     if let Some(plan) = &plan {
-        let mut oracle = oracle::Oracle::new(plan, seed_of(name));
-        oracle.web_host = web_host;
+        let oracle = oracle::Oracle::for_case(plan, &probe);
         let (lines, _) = observe::run(plan.clone(), oracle, &[]);
         let ids: Vec<String> = lines
             .iter()
@@ -1031,7 +1034,11 @@ pub(crate) fn explore_for_host(
         events.push(script::Event::Clock(60_000.0));
     }
     let case = Case {
-        name: format!("{name}: explored"),
+        name: if location == "/" {
+            format!("{name}: explored")
+        } else {
+            format!("{name}: explored at {location}")
+        },
         events: events.clone(),
         ..probe
     };
