@@ -25,6 +25,7 @@ import {
   onKeyboard,
   compositionSession,
   moveDialogExitLast,
+  popoverSource,
 } from './navigation.js';
 import { Owner, onEnd, onMount, Origin, Media, inflight, Sounds, Flushing, Publishing, FocusQueue, Mut, commit, Writes, Finishes, deferForReplacement, DEVELOPMENT_STORE, Poisoned, Reporting, say, withTraversal } from './rt.js';
 import { clock, advanceBeforeInput, advancing, FIRE_LIMIT, useAdvanceFocus } from './clock.js';
@@ -372,7 +373,15 @@ export const onComposition = (e, kind, f) => {
     if (!s.compositionstart && !s.compositionend) s.open = s.pre = false;
   });
 };
-// A finger has no hover, as on iOS (LLP 1008): its tap sends an enter and a leave around itself.
+// A finger has no hover, as on Apple's hosts, whose hover is the pointer's and the pencil's: the enter and leave a touch
+// sends around its tap would move hover intent on every tap. A mouse or a pen hovers. A node's hover spans the popovers
+// it shows: the pointer crossing from the node onto an open popover whose source is the node (or inside it), or from
+// one such popover onto another, stays on the node, so a trigger's hover holds as the pointer crosses onto its tip, and
+// ends once the pointer is on neither or the popover closes under it. A pointer that reaches such a popover from
+// anywhere else is not on the node. Its state is `unknown` until an observed or reconciled edge, so a first
+// `pointerleave` under a resting pointer still fires; then `out`, `on` the node, or `spanned` over `popover` by
+// `pointer`, the one that crossed onto it: another pointer leaving the popover or moving elsewhere does not move the
+// first off it.
 // Ignore events targeting an SVG `<use>` shadow copy of `e`: a `use` instance hovers as its `use` (LLP 1055.000 D17).
 // Adopting a rendered document reconciles the current mouse or pen `:hover` path in registration (outermost-first)
 // order once adoption stands, so a pointer already resting on a slice before activation delivers its initial enter once.
@@ -403,14 +412,45 @@ const flushAdoptedHover = ok => {
   if (Flushing || Publishing) FocusQueue.push(run);
   else run();
 };
+const HoverOut = { phase: 'out' };
+// Whether a state is on the node: `undefined` while it is unknown, so its first edge either way is heard.
+const hovered = s => (s.phase === 'unknown' ? undefined : s.phase !== 'out');
+/** One hover event's step: `enter` and `leave` of the node (`popover`, the open popover it shows that the pointer
+ * went onto, or null), `popoverLeave` of the spanned popover (`home`, back onto the node; `popover`, onto another
+ * open popover it shows, or null), each leave with its `pointer`'s id, `popoverClosed`, and
+ * `gone`, a spanned popover's event after the node left the page, which hears no leave, as a browser sends none for a
+ * removed node. `effect` is what the node's `hover` hears: true or false as it changes, else null. */
+export function hoverStep(state, event) {
+  const to = next => ({ state: next, effect: hovered(next) === hovered(state) ? null : hovered(next) });
+  switch (event.type) {
+    case 'enter':
+      return to({ phase: 'on' });
+    case 'leave':
+      return to(state.phase === 'on' && event.popover ? { phase: 'spanned', popover: event.popover, pointer: event.pointer } : HoverOut);
+    case 'popoverLeave':
+      return to(
+        state.phase !== 'spanned' || event.pointer !== state.pointer
+          ? state
+          : event.home
+            ? { phase: 'on' }
+            : event.popover
+              ? { phase: 'spanned', popover: event.popover, pointer: state.pointer }
+              : HoverOut,
+      );
+    case 'popoverClosed':
+      return to(state.phase === 'spanned' ? HoverOut : state);
+    case 'gone':
+      return { state: HoverOut, effect: null };
+  }
+}
+// The open popover `to` is in, when node `e` (or a node inside it) is its source (popover.js `popoverSource`).
+const shownBy = (e, to) => {
+  const pop = to?.closest?.('[popover]:popover-open'),
+    source = pop && popoverSource(pop);
+  return source && e.contains(source) ? pop : null;
+};
 export const onHover = (e, kind, f, l) => {
-  // Unknown until an observed or reconciled edge so a first `pointerleave` under a resting pointer still fires.
-  let inside;
-  const set = over => {
-    if (inside === over) return;
-    inside = over;
-    f(over);
-  };
+  let state = { phase: 'unknown' };
   if (!watchingHoverPointer && typeof addEventListener === 'function') {
     watchingHoverPointer = true;
     const track = ev => {
@@ -419,11 +459,39 @@ export const onHover = (e, kind, f, l) => {
     for (const t of ['pointerover', 'pointerdown', 'pointermove'])
       addEventListener(t, track, { capture: true, passive: true });
   }
-  l('pointerenter', ev => ev.pointerType === 'touch' || ev.target !== e || set(true));
-  const out = l('pointerleave', ev => ev.pointerType === 'touch' || ev.target !== e || set(false));
+  const spanned = s => (s.phase === 'spanned' ? s.popover : null),
+    send = event => {
+      const was = spanned(state),
+        step = hoverStep(state, event);
+      state = step.state;
+      const now = spanned(state);
+      if (was !== now)
+        for (const [at, type, capture, g] of spanning) {
+          if (was) at(was).removeEventListener(type, g, capture);
+          if (now) at(now).addEventListener(type, g, capture);
+        }
+      if (step.effect !== null) f(step.effect);
+    },
+    hear = (ev, event) => ev.pointerType === 'touch' || send(event),
+    // Heard only while a popover is spanned, each on its own target: the popover's own leave and close, and the
+    // document's next pointermove outside it, as a popover removed under the pointer sends neither. WebKit sends no
+    // pointerover after such a removal until the pointer reaches another element, but every engine sends a pointermove
+    // on each move. In the ordinary case the popover's pointerleave comes first, so the span has already ended.
+    spanning = [
+      [p => p, 'pointerleave', false, ev =>
+        hear(ev, e.isConnected ? { type: 'popoverLeave', home: e.contains(ev.relatedTarget), popover: shownBy(e, ev.relatedTarget), pointer: ev.pointerId } : { type: 'gone' })],
+      [p => p, 'toggle', false, ev =>
+        ev.newState === 'closed' && hear(ev, e.isConnected ? { type: 'popoverClosed' } : { type: 'gone' })],
+      [p => p.ownerDocument, 'pointermove', true, ev =>
+        spanned(state).contains(ev.target) ||
+        hear(ev, e.isConnected ? { type: 'popoverLeave', home: e.contains(ev.target), popover: shownBy(e, ev.target), pointer: ev.pointerId } : { type: 'gone' })],
+    ];
+  l('pointerenter', ev => ev.target !== e || hear(ev, { type: 'enter' }));
+  const out = l('pointerleave', ev => ev.target !== e || hear(ev, { type: 'leave', popover: shownBy(e, ev.relatedTarget), pointer: ev.pointerId }));
+  // The reconciled entry (`flushAdoptedHover`), which only ever says the pointer is on the node.
   if (adopting()) {
     Hooks.adopted = flushAdoptedHover;
-    (adoptedHover ??= []).push([e, Owner, set]);
+    (adoptedHover ??= []).push([e, Owner, () => send({ type: 'enter' })]);
   }
   return out;
 };

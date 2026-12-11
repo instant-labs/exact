@@ -1348,6 +1348,8 @@ whether it is an auto-`repeat`, and `isComposing`, whether an input method was c
 the payload: `input=edit(item.id)` calls the bound action with the id followed
 by the new text. This syntax is binding, not immediate evaluation.
 
+A node's `hover` spans the popovers it shows. While a popover whose source is the node, or a node inside it, is open (`showPopover(id, source=…)`), the pointer that crosses from the node onto that popover, or from one such popover onto another, is still on the node: a trigger's `hover` stays true as the pointer crosses onto the tip it shows, and turns false once the pointer is on neither, or the popover closes under it. A pointer that reaches the popover from anywhere else starts no hover of the node. A popover shown without a source is not its trigger's. The web's JS target holds this; the wasm target and the native hosts still end the hover as the pointer crosses onto the popover.
+
 Use explicit types when they make the interface clear; omitted action parameter
 types can be inferred from event sites. There is no inline `() => …` handler;
 a `key` action claims its key with the host command `preventDefault()`, and
