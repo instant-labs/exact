@@ -169,6 +169,22 @@ impl Parser {
         self.next();
         let subject = self.expr()?;
         self.newline()?;
+        if self.enum_arms_ahead() {
+            let arms = self.block(|p| {
+                let (variant, binding, case_span) = p.enum_arm_case(span)?;
+                p.case_end(binding.as_deref(), "elements")?;
+                let body = p.block(|q| q.node())?;
+                Ok(super::sums::Arm {
+                    variant,
+                    binding,
+                    body,
+                    span: case_span,
+                })
+            })?;
+            return Ok(super::sums::chain::<Vec<Node>>(subject, arms, span)
+                .pop()
+                .expect("an enum match has a case"));
+        }
         let is_platform = matches!(
             &subject,
             Expr::Member(base, field, _)

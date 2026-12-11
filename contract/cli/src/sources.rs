@@ -939,6 +939,7 @@ impl Loader<'_> {
             self.vars(&mut file);
             self.sources.motion = motion::substitute(&mut file, &self.motion, self.vars.as_ref());
             contract_syntax::resolve_clock_timelines(&mut file).map_err(|e| vec![e.into()])?;
+            contract_syntax::sums::elaborate(&mut file).map_err(|e| vec![e.into()])?;
             file.uses.clear();
             return Ok((file, vec![Scope::default()]));
         }
@@ -1117,7 +1118,10 @@ impl Loader<'_> {
             return Err(vec![name_error("contract-source-root", why, s.span)]);
         }
         self.splice_members();
-        Ok((self.merge(), scopes))
+        let mut file = self.merge();
+        contract_syntax::sums::elaborate(&mut file)
+            .map_err(|e| vec![self.sources.resolve(e.into())])?;
+        Ok((file, scopes))
     }
 
     /// Each unit's own declarations, by namespace and name, to their
@@ -1152,6 +1156,15 @@ impl Loader<'_> {
             .iter()
             .map(|unit| contract_syntax::scope::calls(&mut unit.file.clone()))
             .collect();
+        // An enum's and its variants' names are shapes' that no component of the
+        // merged program may have (`sums::elaborate`), so another file's
+        // component of one is a collision too.
+        let mut components_by: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (file, unit) in self.units.iter().enumerate() {
+            for c in &unit.file.components {
+                components_by.entry(c.name.as_str()).or_default().push(file);
+            }
+        }
         self.units
             .iter()
             .enumerate()
@@ -1162,6 +1175,10 @@ impl Loader<'_> {
                     .unwrap_or("file")
                     .chars()
                     .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                    .collect();
+                let summed: HashSet<&str> = (unit.file.sums.iter())
+                    .flat_map(|s| std::iter::once(&s.name).chain(s.variants.iter().map(|v| &v.name)))
+                    .map(String::as_str)
                     .collect();
                 let mut own = HashMap::new();
                 for (kind, name) in declarations(&unit.file) {
@@ -1225,9 +1242,17 @@ impl Loader<'_> {
                         unique != name
                             && (bound_by.contains_key(unique) || in_blocks_by.contains_key(unique))
                     };
+                    let component_elsewhere = |unique: &str| {
+                        kind == Kind::Call
+                            && summed.contains(name)
+                            && components_by
+                                .get(unique)
+                                .is_some_and(|files| files.iter().any(|&other| other != index))
+                    };
                     while taken.contains(&(kind, unique.clone()))
                         || roster(&unique)
                         || bound_anywhere(&unique)
+                        || component_elsewhere(&unique)
                     {
                         n += 1;
                         unique = if n == 2 {
@@ -1349,6 +1374,7 @@ impl Loader<'_> {
             sounds,
             shapes: all!(shapes),
             enums: all!(enums),
+            sums: all!(sums),
             styles: all!(styles),
             decorations: all!(decorations),
             decoration_scopes: files

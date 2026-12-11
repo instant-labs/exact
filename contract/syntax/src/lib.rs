@@ -40,6 +40,7 @@ pub mod scope;
 pub mod sequence;
 mod share;
 mod spans;
+pub mod sums;
 pub mod state;
 mod tap;
 mod test_steps;

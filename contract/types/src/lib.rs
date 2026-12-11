@@ -254,9 +254,32 @@ pub struct Shapes {
     pub(crate) expanded_comparison: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Where `x.length` reads a record's field (`lists::LengthReads`).
     pub(crate) lengths: Arc<std::sync::Mutex<lists::LengthReads>>,
+    /// The shapes that are enums ([`contract_syntax::sums`]): a value of
+    /// one is read only through a `match`.
+    pub sums: std::collections::BTreeSet<String>,
 }
 
 impl Shapes {
+    /// The enum `t` is or holds, through options, lists and record fields.
+    pub fn sum_within(&self, t: &Ty) -> Option<String> {
+        fn within(shapes: &Shapes, t: &Ty, seen: &mut Vec<String>) -> Option<String> {
+            match t {
+                Ty::Option(inner) | Ty::List(inner) => within(shapes, inner, seen),
+                Ty::Record(name) if shapes.sums.contains(name) => Some(name.clone()),
+                Ty::Record(name) if !seen.contains(name) => {
+                    seen.push(name.clone());
+                    let fields = shapes.map.get(name)?;
+                    fields.iter().find_map(|(_, f)| within(shapes, f, seen))
+                }
+                _ => None,
+            }
+        }
+        if self.sums.is_empty() {
+            return None;
+        }
+        within(self, t, &mut Vec::new())
+    }
+
     /// Resolve a written type, refusing one no value of could cross every
     /// target ([`Shapes::bounded`]).
     pub fn resolve(&self, t: &TypeExpr) -> Result<Ty, TypeError> {
@@ -434,6 +457,18 @@ pub(crate) fn record_source(
     span: Span,
     shapes: &Shapes,
 ) -> Result<(), TypeError> {
+    // An enum is written as a record with every variant's field
+    // (contract_syntax::sums), which is no type a data module should read or
+    // answer: TypeScript's is a discriminated union.
+    for t in params.iter().chain([&result]) {
+        if let Some(sum) = shapes.sum_within(t) {
+            return err(
+                "type-sum-seam",
+                format!("`{source}` would pass the enum `{sum}` across the data seam, which takes no enum yet: pass the fields a data module needs, or a string naming the variant"),
+                span,
+            );
+        }
+    }
     // The runner fills each reader's own shape for the sources it answers, geometry facts
     // and their optional arguments among them (LLP 1123 D6), so their uses are not one
     // signature; the plan's source table names them with the first reader's row (LLP 1030 D7).
@@ -751,6 +786,17 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
         Expr::Member(obj, field, span) => {
             let t = infer(obj, scope, shapes)?;
             match &t {
+                // An enum's tag and variant fields are the elaboration's,
+                // which ascribes the value it reads (contract_syntax::sums).
+                Ty::Record(shape)
+                    if shapes.sums.contains(shape) && !matches!(**obj, Expr::Typed(..)) =>
+                {
+                    return err(
+                        "type-sum-field",
+                        format!("`{shape}` is an enum, so `.{field}` reads nothing of it: its value is one of its variants, whose fields a `match` on it reads (`case Variant(v) => v.field`)"),
+                        *span,
+                    );
+                }
                 Ty::Record(shape) => match shapes.field(shape, field) {
                     Some((_, ft)) => ft.clone(),
                     None => return Err(shapes.unknown_field(shape, field, *span)),
@@ -817,7 +863,20 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
         }
         Expr::Typed(value, ty, span) => {
             let t = infer(value, scope, shapes)?;
-            ascribe(&t, value, ty, shapes, *span, scope)?
+            match ty {
+                // The subject of a `match` on an enum's variants.
+                TypeExpr::Named(sum, _) if shapes.sums.contains(sum) => {
+                    if t != Ty::Record(sum.clone()) {
+                        return err(
+                            "type-match-subject",
+                            format!("this `match` names `{sum}`'s variants, and its subject is `{t}`, not a `{sum}`"),
+                            value.span(),
+                        );
+                    }
+                    t
+                }
+                _ => ascribe(&t, value, ty, shapes, *span, scope)?,
+            }
         }
         Expr::Arrow { span, .. } => {
             return err(
@@ -1140,6 +1199,7 @@ pub fn check_declarations(
         .filter(|m| m.answers_widget().is_some())
         .map(|m| m.name.clone())
         .collect();
+    shapes.sums = file.sums.iter().map(|s| s.name.clone()).collect();
     routes::declare(file, &mut shapes)?;
     selection::declare(&mut shapes);
     geometry::declare(&mut shapes);

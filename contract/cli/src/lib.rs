@@ -339,6 +339,7 @@ from_pass!(contract_lower::LowerError, "lower");
 /// files either, so one that names any is refused.
 pub(crate) fn params(file: &mut contract_syntax::File) -> Result<(), CompileError> {
     sources::standalone_members(file)?;
+    contract_syntax::sums::elaborate(file)?;
     for c in &mut file.components {
         c.params
             .identity
