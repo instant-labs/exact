@@ -943,7 +943,7 @@ vgen.write('main-server.js', [
   siteBase === '/' ? '  route = routeAt(location.pathname + location.search);' : '  route = routeAt(appLocation(location.pathname + location.search));',
   '  const [render, activate] = pages[route] ?? ["build", "inferred"];',
   // `language`: the resolved table's `lang` and `dir`, else the plan's `manifest_lang()` and `ltr`, which the page's head carries (render.mjs `headOf`).
-  `  return { activate: ["idle", "interaction", "never"].includes(activate) ? activate : "inferred", policy: render, notfound: !!pages[route]?.[2], readsViewport: activation.viewport, readsInput: activation.input, canSetStatus: canSetStatus(), language: resolvedLanguage() ?? [${JSON.stringify(planLang || webManifest.lang)}, "ltr"], wakeFullscreen: viewportMedia.some(([q]) => q === "fullscreen") };`,
+  `  return { activate: ["idle", "interaction", "never", "eager"].includes(activate) ? activate : "inferred", policy: render, notfound: !!pages[route]?.[2], readsViewport: activation.viewport, readsInput: activation.input, canSetStatus: canSetStatus(), language: resolvedLanguage() ?? [${JSON.stringify(planLang || webManifest.lang)}, "ltr"], wakeFullscreen: viewportMedia.some(([q]) => q === "fullscreen") };`,
   '};',
   // A render waits for work in flight, as the render host settles (host/render/src/lib.rs `settle`, LLP 1048.000 D9):
   // requests and streams before their first message (`inflight`), a source not ready yet, an answer's I/O and timers
@@ -1412,7 +1412,7 @@ const pages = JSON.parse(readFileSync(resolve(gen, 'pages.json'), 'utf8'));
 // over (a render server's, too). And the route table a host serves by
 // (LLP 1153 D3: host/web/serve.mjs `buildTreeFile` applies it).
 copyBytes(resolve(out, 'index.html'), resolve(out, 'shell.html'));
-const routes = planRoutes.map(({ name, pattern, render, notfound }) => ({ name, pattern, render, notfound }));
+const routes = planRoutes.map(({ name, pattern, render, activate, notfound }) => ({ name, pattern, render, ...(activate ? { activate } : {}), notfound }));
 // And the files named by their content, which a host may keep for good (LLP 1153.004 D4, D6).
 // A server answers the callback page with its headers (host/web/serve.mjs `authCallbackHeaders`) at the path it names.
 writeFileSync(resolve(out, 'routes.json'), JSON.stringify({ ...(siteBase === '/' ? {} : { base: siteBase }), origin: renderOrigin, routes, files: contentFiles, ...(mediaHashes ? { mediaAssets: mediaHashes } : {}), ...(auth && authCallback !== WEB_AUTH_CALLBACK ? { authCallback } : {}) }, null, 2) + '\n');
