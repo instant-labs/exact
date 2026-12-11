@@ -25,6 +25,11 @@ pub struct Options {
     pub steps: usize,
     /// Seed for walk selection; defaults to the app path.
     pub walk_seed: Option<u64>,
+    /// Whether the explore script and the fresh walks boot at `/` besides
+    /// each test's launch location. A caller that splits an app's test files
+    /// between runs leaves it to one of them; a run whose tests name no
+    /// location still boots at `/`.
+    pub root_location: bool,
     /// Walks to confirm with Lean.
     pub confirm: usize,
     /// Where to write the receipt as JSON too, for a tool to read.
@@ -46,6 +51,7 @@ impl Default for Options {
             walks: 20,
             steps: 40,
             walk_seed: None,
+            root_location: true,
             confirm: 2,
             receipt_json: None,
             tests: None,
@@ -210,7 +216,11 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
     // Where the tests launch the app: fresh walks and the explore script boot
     // at each, the root first, so an app whose screens are routes is walked
     // on them and not only at `/`.
-    let mut locations = vec!["/".to_string()];
+    let mut locations = if options.root_location {
+        vec!["/".to_string()]
+    } else {
+        Vec::new()
+    };
     let mut delivered = Vec::new();
     for (&(test_file, t), scripted) in authored.iter().zip(scripts) {
         let scripted = scripted?;
@@ -254,6 +264,9 @@ pub fn run(file: &Path, options: &Options) -> Result<bool, String> {
         }
         let steps = d.events.iter().map(|s| (test_file.clone(), *s)).collect();
         located.push(Located { scripted, steps });
+    }
+    if locations.is_empty() {
+        locations.push("/".to_string());
     }
     let tests = located.len();
     let explores = crate::side_by_side(locations.len(), jobs, |i| {

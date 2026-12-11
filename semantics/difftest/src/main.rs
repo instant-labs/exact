@@ -40,7 +40,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage:
   difftest corpus [<dir|file>…] [--js|--js-only]
   difftest explore <dir|file>… [--js|--js-only]
-  difftest verify <file.contract> [<file.test.contract>…] [--runner-only] [--js] [--walks N] [--steps M] [--walk-seed N] [--confirm N] [--types] [--prove <Module>] [--receipt-json <path>]
+  difftest verify <file.contract> [<file.test.contract>…] [--runner-only] [--js] [--walks N] [--steps M] [--walk-seed N] [--no-root-location] [--confirm N] [--types] [--prove <Module>] [--receipt-json <path>]
   difftest quick [--base <rev>]
   difftest random [--seed <u64>] [--count <n>] [--batch <n>] [--js|--js-only]
   difftest numbers [--seed <u64>] [--count <n>]
@@ -249,6 +249,7 @@ fn run_verify(args: &[String]) -> Result<bool, String> {
             "--types" => options.types = true,
             "--runner-only" => options.runner_only = true,
             "--js" => options.js = true,
+            "--no-root-location" => options.root_location = false,
             "--walks" | "--steps" | "--confirm" | "--walk-seed" => {
                 let value = it.next().ok_or_else(|| format!("{a} needs a number"))?;
                 let value = if let Some(hex) = value.strip_prefix("0x") {
@@ -716,5 +717,55 @@ mod tests {
         assert!(saw_strict);
         assert!(!lowering_ok);
         assert!(!expansion_ok);
+    }
+
+    const COUNTER: &str = "component App\n  state n = 0\n  action add\n    n = n + 1\n  view\n    button \"add\" testId=\"add\" press=add\n";
+
+    /// `--no-root-location` leaves `/` to another run when a test launches
+    /// elsewhere, and still boots at `/` when no test names a location.
+    #[test]
+    fn verify_without_the_root_location_boots_only_where_the_tests_launch() {
+        let dir = temp_dir("verify-no-root");
+        let app = dir.join("app.contract");
+        std::fs::write(&app, COUNTER).unwrap();
+        let json = dir.join("receipt.json");
+        let locations = |tests: &str, root: bool| {
+            std::fs::write(dir.join("app.test.contract"), tests).unwrap();
+            let mut args: Vec<String> = [
+                app.display().to_string().as_str(),
+                "--runner-only",
+                "--walks",
+                "2",
+                "--steps",
+                "2",
+                "--receipt-json",
+                json.display().to_string().as_str(),
+            ]
+            .map(String::from)
+            .to_vec();
+            if !root {
+                args.push("--no-root-location".into());
+            }
+            assert_eq!(run_verify(&args), Ok(true));
+            let receipt: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
+            receipt["locations"].clone()
+        };
+        let elsewhere = "test \"item\"\n  at \"/items/7\"\n  tap \"add\"\n";
+        let unplaced = "test \"root\"\n  tap \"add\"\n  expect state n == 1\n";
+        let seen = [
+            locations(elsewhere, true),
+            locations(elsewhere, false),
+            locations(unplaced, false),
+        ];
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            seen,
+            [
+                serde_json::json!(["/", "/items/7"]),
+                serde_json::json!(["/items/7"]),
+                serde_json::json!(["/"]),
+            ]
+        );
     }
 }
