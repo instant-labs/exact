@@ -2642,8 +2642,9 @@ invoker, its `toggle=` action and its placement work unchanged.
   The page hears only the opening that shows the body: the held one is stopped
   at the window. What would have closed the element had it opened at once drops
   a held opening: Escape, a press outside it and its invoker, another popover's
-  opening, or its toggling invoker pressed again, as the element's kind of
-  popover or dialog (`closedby`) allows. A module that fails to load is said in
+  opening, its toggling invoker pressed again, as the element's kind of
+  popover or dialog (`closedby`) allows, and an action's `hidePopover(id)` or
+  `togglePopover(id)`, so a tip hidden before its body arrives stays hidden. A module that fails to load is said in
   the journal and the element stays closed. A development build keeps the body
   in the app's module and builds it the same way.
 - What the element shows meanwhile is the view's to say, with strings on the

@@ -412,6 +412,8 @@ export function lv(e, when, build, node, load) {
   const d = { e, when, build, load, up: owner(), mod: load ? null : {}, loading: null, failed: 0, fallback: null, opener: null, gone: false, adopt: false, held: null };
   // A dialog's `showModal` waits for its body (popover.js).
   e.$deferred = then => viewReady(e, then);
+  // An action's hidePopover or togglePopover reaches a held opening, which the platform does not see (popover.js).
+  e.$hide = () => !!d.held && ((d.held = null), true);
   if (when === "shown" && d.mod) return build(d.mod);
   Deferred.set(e, d);
   onEnd(() => {
