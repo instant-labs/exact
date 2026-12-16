@@ -68,6 +68,7 @@ pub(crate) fn matches(plan: &Plan, code: Code, scope: &Scope, test: fn(&str) -> 
     }
     let mut scope = scope.clone();
     scope.alternatives = true;
+    scope.discard_js = true;
     scope.credential_alternatives = Some(test);
     lower_checked(plan, code, &scope, None, &mut false, None).is_ok_and(|value| {
         if value.credential.exceeded() {
