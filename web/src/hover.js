@@ -1,20 +1,21 @@
 const firstHoverMount=!r._hover,hover=r._hover??={};
 if(firstHoverMount)addEventListener('pageshow',restoreHover);
-let retiredHover=[];
+let retiredHover;
 function hoverActive(){return hover.active??=new Map();}
 function hoverTop(){let top=null;for(const s of hoverActive().values())top=s;return top;}
 function retireHover(node,owner){
   const active=hover.active;
-  if(active?.has(node)){
-    retiredHover.push({...active.get(node),owns:owner?.()});
-    active.delete(node);
-    if(hover.hot?.node===node)hover.hot=hoverTop();
-  }
+  if(active?.has(node))(retiredHover??=[]).push({...active.get(node),owns:owner?.()});
 }
 function releaseHover(){
-  if(!retiredHover.length)return;
+  if(!retiredHover?.length)return;
+  const active=hover.active;
+  for(const sample of retiredHover){
+    active?.delete(sample.node);
+    if(hover.hot?.node===sample.node)hover.hot=hoverTop();
+  }
   (hover.removed??=[]).push(...retiredHover);
-  retiredHover=[];
+  retiredHover=undefined;
   hoverFrame();
 }
 function hoverLive(sample){return sample&&!sample.node._retired&&r.contains(sample.node);}

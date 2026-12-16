@@ -591,3 +591,33 @@ test('a recovered widget replaces the fallback and retirement invalidates its re
   expect(node.children).toHaveLength(0);
   host.destroy();
 });
+
+test('hover.js delivers nested hover listeners in order and tolerates turn reset of retiredHover', () => {
+  const hoverJs = readFileSync(new URL('../src/hover.js', import.meta.url), 'utf8');
+  const frames = [];
+  const nav = { id: 'nav' };
+  const item = { id: 'item' };
+  const r = { isConnected: true, contains: (n) => n === nav || n === item };
+  const api = new Function(
+    'r',
+    'addEventListener',
+    'requestAnimationFrame',
+    'cancelAnimationFrame',
+    `${hoverJs}\nreturn { queueHover, retireHover, releaseHover, reset(){ retiredHover = undefined; }, hover };`
+  )(r, () => {}, (cb) => { frames.push(cb); return frames.length; }, () => {});
+  // Simulate turn() /*events.begin*/ resetting retiredHover = undefined before /*events.commit*/ calls releaseHover().
+  api.reset();
+  expect(() => api.releaseHover()).not.toThrow();
+  // Queue nested pointerenter on parent and child in the same animation frame; both must deliver.
+  const delivered = [];
+  api.queueHover(nav, (e) => { delivered.push(['nav', e.type]); return 'Accepted'; }, { type: 'pointerenter', pointerType: 'mouse' });
+  api.queueHover(item, (e) => { delivered.push(['item', e.type]); return 'Accepted'; }, { type: 'pointerenter', pointerType: 'mouse' });
+  while (frames.length) frames.shift()();
+  expect(delivered).toEqual([['nav', 'pointerenter'], ['item', 'pointerenter']]);
+  // Retiring an active node during a turn then committing delivers pointerleave on the next frame.
+  api.reset();
+  api.retireHover(item);
+  api.releaseHover();
+  while (frames.length) frames.shift()();
+  expect(delivered).toEqual([['nav', 'pointerenter'], ['item', 'pointerenter'], ['item', 'pointerleave']]);
+});
