@@ -1286,16 +1286,24 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
             "function release(){",
             "function release(){appEsmRelease();",
         )?;
-        if runtime.contains("forced=new Set();edits=[];") && runtime.contains("turn.error=error;}") {
+        if runtime.contains("forced=new Set();edits=[];")
+            && runtime.contains("verdict='Accepted';")
+            && runtime.contains("turn.error=error;}")
+        {
             runtime = replace(
                 &runtime,
                 "forced=new Set();edits=[];",
                 "const $appOuter=$appPending;$appPending=[];forced=new Set();edits=[];",
             )?;
+            runtime = runtime.replacen(
+                "verdict='Accepted';",
+                "$appPending=$appOuter;verdict='Accepted';",
+                1,
+            );
             runtime = replace(
                 &runtime,
                 "turn.error=error;}",
-                "turn.error=error;}$appPending=$appOuter;",
+                "$appPending=$appOuter;turn.error=error;}",
             )?;
         }
         if runtime.contains("putBack(saved);") {
@@ -1478,7 +1486,9 @@ component App:
     .unwrap();
     let wired = wire(&plan, wired, true).unwrap();
     assert!(wired.contains("const $appOuter=$appPending;$appPending=[];forced=new Set();edits=[];"));
-    assert!(wired.contains("turn.error=error;}$appPending=$appOuter;"));
+    assert!(wired.contains("$appPending=$appOuter;verdict='Accepted';"));
+    assert!(wired.contains("$appPending=$appOuter;turn.error=error;}"));
+    assert!(wired.contains("turn.error=error;}return verdict;}"));
     let wired = wired
         .split("\nfunction adopt(")
         .next()
