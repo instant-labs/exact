@@ -701,6 +701,9 @@ fn attribute_with_plan(
     {
         return Ok(String::new());
     }
+    if id == PropId::AccessibilityRole && tag == "select" && value.as_str() == Some("combobox") {
+        return Ok(String::new());
+    }
     let (name, printer) = row(id, tag, namespace)?;
     let bad = || format!("property {} needs a {printer:?} value", id.name());
     let text = match printer {
@@ -776,6 +779,9 @@ fn expression(
         Disposition::Elsewhere(_) | Disposition::Inert(_)
     ) || id == PropId::ScrollDocument && value == "false"
     {
+        return Ok("...{}".into());
+    }
+    if id == PropId::AccessibilityRole && tag == "select" && value == "\"combobox\"" {
         return Ok("...{}".into());
     }
     if id == PropId::Href && namespace == super::nodes::HTML && crate::routes::enabled(plan) {
@@ -1497,4 +1503,29 @@ pub(crate) fn range_min(plan: &Plan, site: usize, scope: &Scope) -> Result<Strin
     }
     crate::expr::Helper::Number.require(plan);
     Ok(format!("($num(String({value}))??0)"))
+}
+
+#[test]
+fn select_omits_redundant_combobox_role() {
+    let html = attribute(
+        PropId::AccessibilityRole,
+        &PropValue::Str("combobox".into()),
+        "select",
+        super::nodes::HTML,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(html, "");
+    let compiled = contract::compile("component App:\n  view:\n    text \"x\"\n").unwrap();
+    let plan = Plan::new(&compiled);
+    let live = expression(
+        &plan,
+        exact_plan::Code::default(),
+        PropId::AccessibilityRole,
+        "\"combobox\"",
+        "select",
+        super::nodes::HTML,
+    )
+    .unwrap();
+    assert_eq!(live, "...{}");
 }
