@@ -232,7 +232,7 @@ pub(crate) fn arguments(
         Carried::Control => &[crate::control_emission::CONTROL, INPUT_DETAIL],
         Carried::Key => &[
             "e.key",
-            "[e.key,e.shiftKey,e.ctrlKey,e.altKey,e.metaKey,e.code,e.repeat,e.isComposing]",
+            "[e.key,e.shiftKey,e.ctrlKey,e.altKey,e.metaKey,e.code,e.repeat,!!(e.isComposing||e.keyCode===229)]",
         ],
         Carried::Hover => &["e.type==='pointerenter'"],
         Carried::Intersection => &["[e.isIntersecting,e.intersectionRatio]"],
@@ -809,4 +809,19 @@ pub(crate) fn row_wire(
         attachment(multi, &click, rows.retain_events, rows.native_views)
     };
     Ok((helper, rows.runtime("", &click, inert)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_event_treats_webkit_ime_keycode_229_as_composing() {
+        let row = admit(EventKind::Key).expect("Key event is admitted");
+        let args = arguments(row, 2, false).expect("Key carries key and KeyboardEvent record");
+        assert_eq!(
+            args[1],
+            "[e.key,e.shiftKey,e.ctrlKey,e.altKey,e.metaKey,e.code,e.repeat,!!(e.isComposing||e.keyCode===229)]"
+        );
+    }
 }
