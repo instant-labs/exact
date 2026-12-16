@@ -1219,8 +1219,9 @@ fn expressions<'t>(text: &'t str, is_token: &dyn Fn(&str) -> bool) -> Vec<&'t st
     let mut from = 0;
     while let Some(open) = text[from..].find('(').map(|k| from + k) {
         let start = text[..open]
-            .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-            .map_or(0, |k| k + 1);
+            .char_indices()
+            .rfind(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .map_or(0, |(k, c)| k + c.len_utf8());
         let mut depth = 0;
         let mut end = None;
         for (k, c) in text[open..].char_indices() {
@@ -1300,4 +1301,18 @@ pub(crate) fn literal_word(
         return Some(crate::LowerError { id, message, span });
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expressions;
+
+    #[test]
+    fn expressions_handles_multibyte_char_before_paren() {
+        assert!(expressions("§1(a)", &|_| false).is_empty());
+        assert_eq!(
+            expressions("§light-dark(a, b)", &|w| w == "a"),
+            vec!["light-dark(a, b)"]
+        );
+    }
 }
