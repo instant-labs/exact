@@ -342,6 +342,7 @@
         "cold_query_urls": { "type": "boolean", "description": "When false, skip crawling query-string URLs into per-URL head/*.html cold documents." },
         "reserved_literals": { "type": "boolean", "description": "A fully literal route before a capture reserves that URL." },
         "preserve_query_order": { "type": "boolean", "description": "Retain the order of query keys in the browser." },
+        "preserve_unknown_query": { "type": "boolean", "description": "When true, preserve undeclared query parameters on external loads and internal route transitions." },
         "numbered_queries": {
           "type": "array",
           "items": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$" },
