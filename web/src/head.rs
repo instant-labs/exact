@@ -521,7 +521,7 @@ fn external_paths_allows_sibling_links_and_keeps_default_refusal() {
     std::fs::create_dir(&app).unwrap();
     std::fs::write(
         app.join("app.contract"),
-        "routes nav:\n  about \"/about\" render=build\n  notfound render=build\n\ncomponent App:\n  state count = 0\n  action inc:\n    count = count + 1\n  view:\n    column:\n      link href=\"/other-app\":\n        text \"Sibling\"\n      link href=\"/about\":\n        text \"About\"\n      button press=inc:\n        text `${count}`\n",
+        "fn sibling(p: string) -> string = p\n\nroutes nav:\n  about \"/about\" render=build\n  notfound render=build\n\ncomponent App:\n  state count = 0\n  action inc:\n    count = count + 1\n  view:\n    column:\n      link href=sibling(\"/other-app\"):\n        text \"Sibling\"\n      link href=\"/about\":\n        text \"About\"\n      button press=inc:\n        text `${count}`\n",
     )
     .unwrap();
 
