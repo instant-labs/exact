@@ -249,7 +249,10 @@ pub(crate) fn cold_documents(
                 .ok_or("A cold document lost its node")?;
             if let Some(raw) = node.props.str(PropId::Href) {
                 let target = raw.split('#').next().unwrap();
-                if target.starts_with('/') && !target.starts_with("//") {
+                if target.starts_with('/')
+                    && !target.starts_with("//")
+                    && (!plan.facts.route_options.external_paths || runner.route_matches(target))
+                {
                     targets.insert(crate::routes::href(plan, target)?);
                 }
             }
@@ -509,4 +512,57 @@ fn seeded_closure_limit_default_512_and_override() {
         parse_closure_limit(Some(&serde_json::json!(4096))).unwrap(),
         4096
     );
+}
+
+#[test]
+fn external_paths_allows_sibling_links_and_keeps_default_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        "routes nav:\n  about \"/about\" render=build\n  notfound render=build\n\ncomponent App:\n  state count = 0\n  action inc:\n    count = count + 1\n  view:\n    column:\n      link href=\"/other-app\":\n        text \"Sibling\"\n      link href=\"/about\":\n        text \"About\"\n      button press=inc:\n        text `${count}`\n",
+    )
+    .unwrap();
+
+    // Default refuses root-relative links outside the app's declared routes.
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.extpaths","name":"ExtPaths"},"host":{"web":{}}}"#,
+    )
+    .unwrap();
+    let refused = crate::build(&crate::Build {
+        app: app.clone(),
+        out: dir.path().join("refused"),
+        development: false,
+        fragment: None,
+    });
+    assert_ne!(refused.exit_code, 0);
+    assert!(
+        refused
+            .findings
+            .iter()
+            .any(|d| d.message.contains("Unreachable link")),
+        "{:?}",
+        refused.findings
+    );
+
+    // Opting in via web_routes.external_paths allows external same-origin links and
+    // lets the browser navigate normally instead of intercepting into notfound.
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.extpaths","name":"ExtPaths"},"host":{"web":{}},"web_routes":{"external_paths":true}}"#,
+    )
+    .unwrap();
+    let out_ok = dir.path().join("ok");
+    let ok = crate::build(&crate::Build {
+        app: app.clone(),
+        out: out_ok.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(ok.exit_code, 0, "{:?}", ok.findings);
+    let html = std::fs::read_to_string(out_ok.join("about/index.html")).unwrap();
+    assert!(html.contains(r#"href="/other-app""#));
+    assert!(html.contains("if(_m.row.notfound)return;"));
 }

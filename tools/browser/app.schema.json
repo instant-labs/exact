@@ -338,6 +338,7 @@
       "additionalProperties": false,
       "properties": {
         "client_shell": { "type": "boolean", "description": "Publish one shared document for client routes." },
+        "external_paths": { "type": "boolean", "description": "Allow root-relative links to same-origin paths outside this app's routes, letting the browser perform normal document navigation." },
         "reserved_literals": { "type": "boolean", "description": "A fully literal route before a capture reserves that URL." },
         "preserve_query_order": { "type": "boolean", "description": "Retain the order of query keys in the browser." },
         "numbered_queries": {

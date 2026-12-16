@@ -196,14 +196,27 @@ pub(crate) fn href(plan: &Plan, raw: &str) -> Result<String, String> {
         } else {
             base.to_owned()
         };
-        address(plan, &normalized)?
+        match address(plan, &normalized) {
+            Ok(url) => url,
+            Err(_) if plan.facts.route_options.external_paths => {
+                exact_location::url::canonical(&normalized)
+            }
+            Err(err) => return Err(err),
+        }
     } else {
         exact_location::url::canonical(base)
     };
     Ok(base + &fragment.map_or(String::new(), |f| format!("#{f}")))
 }
 pub(crate) fn href_helper(plan: &Plan) -> Result<String, String> {
-    let source = crate::sanitize::route_href_runtime_js(&[]);
+    let mut source = crate::sanitize::route_href_runtime_js(&[]);
+    if plan.facts.route_options.external_paths {
+        source = crate::active::events::replace_once(
+            &source,
+            "routeURL(r.replace(/^[^?]*/,p=>p.replace(/\\\\/g,'/'))).url",
+            "((n)=>{try{return routeURL(n).url}catch{return n}})(r.replace(/^[^?]*/,p=>p.replace(/\\\\/g,'/')))",
+        )?;
+    }
     if plan.facts.fragment_href.get() {
         fragment_href(&source)
     } else {
@@ -282,6 +295,30 @@ fn navigation_helpers(
             ),
         ],
     )?;
+    if plan.facts.route_options.external_paths {
+        let hash1_tail = if plan.facts.route_options.stack_hash {
+            "+url.hash"
+        } else {
+            ""
+        };
+        let hash1_arg = if plan.facts.route_options.stack_hash || fragments {
+            "+url.hash"
+        } else {
+            ""
+        };
+        let hash2 = if fragments || plan.facts.route_options.stack_hash {
+            "+url.hash"
+        } else {
+            ""
+        };
+        let from = format!(
+            "let destination;try{{destination=routeURL(url.pathname+url.search{hash1_arg}).url{hash1_tail};}}catch(error){{event.preventDefault();routeInput(url.pathname+url.search{hash2},owner);return;}}"
+        );
+        let to = format!(
+            "let destination;try{{const _m=routeURL(url.pathname+url.search{hash1_arg});if(_m.row.notfound)return;destination=_m.url{hash1_tail};}}catch(error){{return;}}"
+        );
+        js = crate::active::events::replace_once(&js, &from, &to)?;
+    }
     if plan.facts.route_href.get()
         || (plan.facts.tx_split
             && plan.bindings.iter().any(|b| {
