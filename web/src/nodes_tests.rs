@@ -780,5 +780,33 @@ fn grouped_separator_uses_its_site_presentation() {
     );
 }
 
+#[test]
+fn media_unmuted_projection_skips_unrelated_remove_attribute() {
+    let source = concat!(
+        "component App:\n",
+        "  state quiet = true\n",
+        "  action flip:\n",
+        "    quiet = !quiet\n",
+        "  view:\n",
+        "    column:\n",
+        "      video src=\"/clip.mp4\" muted=quiet\n",
+        "      button press=flip:\n",
+        "        text \"Toggle\"\n",
+    );
+    let compiled = contract::compile(source).unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    let mut runtime = format!(
+        "{}{}{}",
+        "if(!ids.length)node.removeAttribute(name);",
+        crate::bindings::data_attr_step(&plan),
+        include_str!("resource.js"),
+    );
+    nodes::runtime(&plan, &mut runtime, false).unwrap();
+    assert!(runtime.contains(
+        "if(value===null){node.removeAttribute(name);if(name==='muted')node.muted=false;}else if("
+    ));
+    assert!(runtime.contains("if(!ids.length)node.removeAttribute(name);"));
+}
+
 #[path = "../tests/support/author.rs"]
 mod author;

@@ -137,8 +137,8 @@ pub(crate) fn route_name_guard(plan: &Plan, code: Code) -> Option<bool> {
     // the cold session retires. Short-circuit and/or save an operand in a local.
     // Transitive derive reads must prove the same property.
     let ops = active::walk(plan, vec![code]);
-    ops.iter()
-        .all(|i| match i.op {
+    (ops.iter().any(|i| i.op == Opcode::LoadSlot)
+        && ops.iter().all(|i| match i.op {
             Opcode::LoadSlot => plan.router.is_some_and(|r| r.0 == i.args[0] as u32),
             Opcode::Field => i.args[0] == 1,
             Opcode::Call => i.args[0] == Stdlib::Top as u64,
@@ -155,7 +155,7 @@ pub(crate) fn route_name_guard(plan: &Plan, code: Code) -> Option<bool> {
             | Opcode::JumpIfFalse
             | Opcode::Return => true,
             _ => false,
-        })
+        }))
         .then(|| ops.iter().any(|i| i.op == Opcode::BindLocal))
 }
 
@@ -206,4 +206,54 @@ pub(crate) fn selection(plan: &Plan, runner: &DevStyleSnapshot) -> BTreeMap<u32,
         count.set(count.get() + selected.len());
     }
     selected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constant_non_router_guard_is_not_route_name_guard() {
+        let source = concat!(
+            "routes nav:\n",
+            "  home \"/\" render=build\n",
+            "  about \"/about\" render=build\n",
+            "  notfound render=build\n",
+            "\n",
+            "component App:\n",
+            "  derive page = top(nav).name\n",
+            "  view:\n",
+            "    column:\n",
+            "      if page == \"home\" || page == \"about\":\n",
+            "        Drawer(kind=\"lists\")\n",
+            "\n",
+            "component Drawer:\n",
+            "  props:\n",
+            "    kind: string\n",
+            "  view:\n",
+            "    column:\n",
+            "      if kind == \"search\":\n",
+            "        text \"search footer\"\n",
+        );
+        let compiled = contract::compile(source).unwrap();
+        let plan = Plan::new(&compiled);
+        let when_regions: Vec<_> = plan
+            .regions
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.kind == RegionKind::When)
+            .collect();
+        assert_eq!(when_regions.len(), 2);
+        let router_guarded = when_regions
+            .iter()
+            .filter(|(_, r)| {
+                direct_name_guard(&plan, r.subject).is_some()
+                    || route_name_guard(&plan, r.subject).is_some()
+            })
+            .count();
+        assert_eq!(
+            router_guarded, 1,
+            "only the router-reading guard should be classified as a route-name guard"
+        );
+    }
 }

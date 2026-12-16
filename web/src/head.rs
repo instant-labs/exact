@@ -251,6 +251,7 @@ pub(crate) fn cold_documents(
                 let target = raw.split('#').next().unwrap();
                 if target.starts_with('/')
                     && !target.starts_with("//")
+                    && !(plan.facts.route_options.skip_query_closure && target.contains('?'))
                     && (!plan.facts.route_options.external_paths || runner.route_matches(target))
                 {
                     targets.insert(crate::routes::href(plan, target)?);
@@ -565,4 +566,52 @@ fn external_paths_allows_sibling_links_and_keeps_default_refusal() {
     let html = std::fs::read_to_string(out_ok.join("about/index.html")).unwrap();
     assert!(html.contains(r#"href="/other-app""#));
     assert!(html.contains("if(_m.row.notfound)return;"));
+}
+
+#[test]
+fn cold_query_urls_false_skips_query_string_closure() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        concat!(
+            "routes nav:\n",
+            "  home \"/\" render=build\n",
+            "  item \"/items/:id\" render=request\n",
+            "  notfound render=build\n",
+            "component App:\n",
+            "  view:\n",
+            "    column:\n",
+            "      head title=\"Catalog\"\n",
+            "      text searchParam(top(nav), \"q\")\n",
+            "      link href=\"/?q=alpha\":\n",
+            "        text \"Alpha\"\n",
+            "      link href=\"/items/one\":\n",
+            "        text \"One\"\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.noquery","name":"NoQuery"},"host":{"web":{}},"web_routes":{"cold_query_urls":false}}"#,
+    )
+    .unwrap();
+    let out = dir.path().join("out");
+    let ok = crate::build(&crate::Build {
+        app,
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(ok.exit_code, 0, "{:?}", ok.findings);
+    let table = std::fs::read_to_string(out.join("routes.json")).unwrap();
+    assert!(
+        table.contains("/items/one"),
+        "path cold closure must remain active: {table}"
+    );
+    assert!(
+        !table.contains("?q=alpha"),
+        "query-string cold closure must be skipped when cold_query_urls is false: {table}"
+    );
 }

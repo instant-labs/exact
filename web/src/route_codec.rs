@@ -97,6 +97,7 @@ pub(crate) struct CodecSpec {
 pub(crate) struct Options {
     pub(crate) client_shell: bool,
     pub(crate) external_paths: bool,
+    pub(crate) skip_query_closure: bool,
     preserve_query_order: bool,
     pub(crate) reserve_literals: bool,
     pub(crate) stack_hash: bool,
@@ -108,6 +109,7 @@ pub(crate) fn read_options(plan: &mut Plan, manifest: &Json) -> Result<(), Strin
     plan.facts.route_options.preserve_query_order = opts["preserve_query_order"] == true;
     plan.facts.route_options.client_shell = opts["client_shell"] == true;
     plan.facts.route_options.external_paths = opts["external_paths"] == true;
+    plan.facts.route_options.skip_query_closure = opts["cold_query_urls"] == false;
     if plan.facts.route_options.client_shell && plan.router.is_none() {
         return Err("web_routes.client_shell requires a router at /".into());
     }

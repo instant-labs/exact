@@ -531,14 +531,26 @@ pub(crate) fn runtime(
                 "media muted projection",
             )?;
         }
-        let rem_anchor = "node.removeAttribute(name);";
-        if html.contains(rem_anchor) {
-            hook(
-                html,
-                rem_anchor,
-                "{node.removeAttribute(name);if(name==='muted')node.muted=false;}",
+        for (rem_anchor, rem_to, label) in [
+            (
+                "if(value===null)node.removeAttribute(name);else if(",
+                "if(value===null){node.removeAttribute(name);if(name==='muted')node.muted=false;}else if(",
                 "media unmuted projection",
-            )?;
+            ),
+            (
+                "if(value===null){if(node.hasAttribute(name))node.removeAttribute(name);continue;}",
+                "if(value===null){if(node.hasAttribute(name))node.removeAttribute(name);if(name==='muted')node.muted=false;continue;}",
+                "media unmuted data projection",
+            ),
+            (
+                "if(value===null){node.removeAttribute(name);continue;}",
+                "if(value===null){node.removeAttribute(name);if(name==='muted')node.muted=false;continue;}",
+                "media unmuted list projection",
+            ),
+        ] {
+            if html.contains(rem_anchor) {
+                hook(html, rem_anchor, rem_to, label)?;
+            }
         }
     }
     Ok(prefix)
