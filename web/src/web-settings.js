@@ -1,10 +1,12 @@
 const persistedValues = new Map();
+const persistedDefaults = new Map();
 function fitsSetting(text) {
   return text.length <= 16384 && new TextEncoder().encode(text).length <= 16384;
 }
 function persistHydrate(index, initial) {
   const row = PERSIST_SLOTS.find(r => r[0] === index);
   if (!row) return initial;
+  persistedDefaults.set(index, initial);
   const [, key, decode, imports] = row;
   const stable = key.startsWith('exact:settings:');
   let value = initial;
@@ -54,9 +56,44 @@ function persistSave() {
       if (json === undefined) continue;
       if (key.startsWith('exact:settings:')) {
         if (!fitsSetting(json) || persistedValues.get(index) === json) continue;
-      } else if (json.length > 65536) continue;
+      } else if (json.length > 65536 || persistedValues.get(index) === json) continue;
       /*window{*/(perWindow ? globalThis.sessionStorage : globalThis.localStorage)/*}else{*/globalThis.localStorage/*}window*/.setItem(key, json);
       persistedValues.set(index, json);
     } catch {}
   }
+}
+if (typeof globalThis.addEventListener === 'function') {
+  globalThis.addEventListener('storage', event => {
+    if (event.storageArea && event.storageArea !== globalThis.localStorage) return;
+    const updates = [];
+    for (const row of PERSIST_SLOTS) {
+      /*window{*/if (row[4]) continue;/*}else{*//*}window*/
+      const [index, key, decode] = row;
+      if (event.key !== null && event.key !== key) continue;
+      const stable = key.startsWith('exact:settings:');
+      const raw = event.key === null ? null : event.newValue;
+      let next;
+      if (raw === null) {
+        if (!persistedDefaults.has(index)) continue;
+        next = persistedDefaults.get(index);
+      } else {
+        if (stable && !fitsSetting(raw)) continue;
+        try {
+          const decoded = decode(JSON.parse(raw));
+          if (decoded === undefined) continue;
+          next = decoded;
+        } catch { continue; }
+      }
+      const json = JSON.stringify(next);
+      if (json === undefined || persistedValues.get(index) === json) continue;
+      updates.push([index, next, json]);
+    }
+    if (updates.length && typeof turn === 'function') {
+      const prior = updates.map(([index]) => [index, persistedValues.get(index)]);
+      for (const [index, , json] of updates) persistedValues.set(index, json);
+      if (turn(() => { for (const [index, next] of updates) write(index, next); }) === 'CommitRefused') {
+        for (const [index, old] of prior) persistedValues.set(index, old);
+      }
+    }
+  });
 }
