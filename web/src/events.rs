@@ -390,11 +390,11 @@ pub(crate) fn focused_blur(plan: &Plan) -> String {
     if multiple(plan) {
         let row = admit_for(EventKind::Blur, true).expect("blur is admitted");
         format!(
-            "||document.activeElement._events?.['{}:{:?}']",
+            "||published.stack.at(-1)[1]!==routeTop()[1]&&document.activeElement._events?.['{}:{:?}']",
             row.dom, row.attachment
         )
     } else {
-        "||document.activeElement._retireBlur".into()
+        "||published.stack.at(-1)[1]!==routeTop()[1]&&document.activeElement._retireBlur".into()
     }
 }
 pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
@@ -691,7 +691,7 @@ fn runtime_for(
         out.push_str("if(row.event[1]==='Intersection'){windowObserveIntersection(n,run);return;}");
     }
     if hover {
-        out.push_str(&format!("if(row.event[1]==='Hover'){{const deliver=e=>{call}?.call(n,e),sample=e=>{{if(e.pointerType!=='touch'||e.type==='pointerleave'&&hover.hot?.node===n)queueHover(n,deliver,e);}};n.addEventListener(row.event[0],sample);n.addEventListener('pointerleave',sample);return;}}"));
+        out.push_str(&format!("if(row.event[1]==='Hover'){{const deliver=e=>{call}?.call(n,e),sample=e=>{{if(e.pointerType!=='touch'||e.type==='pointerleave'&&(hover.active?.has(n)||hover.hot?.node===n))queueHover(n,deliver,e);}};n.addEventListener(row.event[0],sample);n.addEventListener('pointerleave',sample);return;}}"));
     }
     if hooks.layout_pan || kinds.contains(&EventKind::Heightrelease) {
         removal.push_str(include_str!("drag-velocity.js"));

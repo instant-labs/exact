@@ -1,13 +1,20 @@
 const firstHoverMount=!r._hover,hover=r._hover??={};
 if(firstHoverMount)addEventListener('pageshow',restoreHover);
-let retiredHover;
+let retiredHover=[];
+function hoverActive(){return hover.active??=new Map();}
+function hoverTop(){let top=null;for(const s of hoverActive().values())top=s;return top;}
 function retireHover(node,owner){
-  if(hover.hot?.node===node)retiredHover={...hover.hot,owns:owner?.()};
+  const active=hover.active;
+  if(active?.has(node)){
+    retiredHover.push({...active.get(node),owns:owner?.()});
+    active.delete(node);
+    if(hover.hot?.node===node)hover.hot=hoverTop();
+  }
 }
 function releaseHover(){
-  if(!retiredHover)return;
-  hover.removed=retiredHover;
-  retiredHover=hover.hot=null;
+  if(!retiredHover.length)return;
+  (hover.removed??=[]).push(...retiredHover);
+  retiredHover=[];
   hoverFrame();
 }
 function hoverLive(sample){return sample&&!sample.node._retired&&r.contains(sample.node);}
@@ -16,39 +23,50 @@ function hoverLeave(sample){
 }
 function restoreHover(event){
   if(!event.persisted)return;
-  const sample=hover.removed||hover.hot;
+  const samples=[...(hover.removed??[]),...(hover.active?hover.active.values():[])];
   if(hover.pending!==undefined)cancelAnimationFrame(hover.pending);
   hover.pending=undefined;
-  hover.latest=hover.exit=hover.removed=hover.hot=null;
-  if(sample&&r.isConnected)hoverLeave(sample);
+  hover.queue?.clear();
+  hover.removed=null;
+  hover.active?.clear();
+  hover.hot=null;
+  if(r.isConnected)for(const sample of samples)hoverLeave(sample);
 }
 function hoverFrame(){
   if(hover.pending!==undefined)return;
   hover.pending=requestAnimationFrame(()=>{
     hover.pending=undefined;
-    if(!r.isConnected){hover.latest=hover.exit=hover.removed=hover.hot=null;return;}
+    if(!r.isConnected){hover.queue?.clear();hover.removed=null;hover.active?.clear();hover.hot=null;return;}
     const removed=hover.removed;
-    if(removed){
+    if(removed?.length){
       hover.removed=null;
-      hoverLeave(removed);
-    }else{
-      const last=hover.latest,exit=hover.exit;
-      hover.latest=hover.exit=null;
-      /* A parent leave or a new enter must not swallow the last hot target's leave. */
-      for(const sample of exit?.node===last?.node?[last]:[exit,last]){
+      for(const sample of removed)hoverLeave(sample);
+    }else if(hover.queue?.size){
+      const batch=[...hover.queue.values()];
+      hover.queue.clear();
+      const active=hoverActive();
+      for(const sample of batch){
         if(!hoverLive(sample))continue;
-        const old=hover.hot;
-        hover.hot=sample.event.type==='pointerenter'?sample:null;
+        const had=active.get(sample.node),oldHot=hover.hot;
+        if(sample.event.type==='pointerenter'){
+          active.set(sample.node,sample);
+          hover.hot=sample;
+        }else{
+          active.delete(sample.node);
+          if(hover.hot?.node===sample.node)hover.hot=hoverTop();
+        }
         const result=sample.deliver(sample.event);
-        if(result==='CommitRefused'||result==='Dropped'||result==='OwnerGone')hover.hot=old;
+        if(result==='CommitRefused'||result==='Dropped'||result==='OwnerGone'){
+          if(had)active.set(sample.node,had);else active.delete(sample.node);
+          hover.hot=oldHot;
+        }
       }
     }
-    if(hover.removed||hover.latest)hoverFrame();
+    if(hover.removed?.length||hover.queue?.size)hoverFrame();
   });
 }
 function queueHover(node,deliver,event){
-  if(node._retired||!r.contains(node)||event.pointerType==='touch'&&(event.type!=='pointerleave'||hover.hot?.node!==node))return;
-  hover.latest={node,deliver,event};
-  if(event.type==='pointerleave'&&hover.hot?.node===node)hover.exit=hover.latest;
+  if(node._retired||!r.contains(node)||event.pointerType==='touch'&&(event.type!=='pointerleave'||!hover.active?.has(node)))return;
+  (hover.queue??=new Map()).set(node,{node,deliver,event});
   hoverFrame();
 }

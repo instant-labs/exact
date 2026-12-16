@@ -162,7 +162,8 @@ pub(crate) fn runtime(
                     "group.nodes"
                 },
             ),
-            ("target-arg", if custom { ",apply" } else { "" }),
+            ("target-arg", if custom { ",apply,any" } else { "" }),
+            ("target-check", if custom { "if(!any)" } else { "" }),
             (
                 "target-action",
                 if custom {

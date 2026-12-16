@@ -55,12 +55,18 @@ test('leaving a nested hover also closes the child', () => {
   const { queueHover, flush } = instantiateHover();
   const child = {}, parent = {}, log = [];
   const send = (node, type) => queueHover(node, e => log.push([node, e.type]), { type });
+  send(parent, 'pointerenter');
   send(child, 'pointerenter');
   flush();
   send(child, 'pointerleave');
   send(parent, 'pointerleave');
   flush();
-  expect(log).toEqual([[child,'pointerenter'],[child,'pointerleave'],[parent,'pointerleave']]);
+  expect(log).toEqual([
+    [parent, 'pointerenter'],
+    [child, 'pointerenter'],
+    [child, 'pointerleave'],
+    [parent, 'pointerleave'],
+  ]);
 });
 
 test('hover.js queueHover ignores touch pointerenter and unhovered touch pointerleave (REQ-L3-15.1)', () => {
