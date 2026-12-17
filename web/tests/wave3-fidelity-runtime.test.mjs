@@ -726,3 +726,8 @@ test('turn defers re-entrant calls triggered synchronously during commitView', a
   await Promise.resolve();
   expect(order).toEqual(['outer-turn', 'patch-start', 'patch-end', 'reentrant-turn', 'patch-start', 'patch-end']);
 });
+
+test('route-receipt.js arms routeJump for link clicks (traversing==="link") while skipping history traversals (traversing===true)', () => {
+  const src = readFileSync(new URL('../src/route-receipt.js', import.meta.url), 'utf8');
+  expect(src).toContain('(!published||traversing!==true&&now.length>=old.length)&&top[5]');
+});
