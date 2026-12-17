@@ -621,3 +621,108 @@ test('hover.js delivers nested hover listeners in order and tolerates turn reset
   while (frames.length) frames.shift()();
   expect(delivered).toEqual([['nav', 'pointerenter'], ['item', 'pointerenter'], ['item', 'pointerleave']]);
 });
+
+test('route-links.js intercepts empty and _self target links while skipping _blank', () => {
+  const src = readFileSync(new URL('../src/route-links.js', import.meta.url), 'utf8');
+  expect(src).toContain("anchor.target&&anchor.target!=='_self'");
+  expect(src).not.toContain("anchor.hasAttribute('target')");
+});
+
+test('tooltip.js prevents Escape default while tooltip is armed and waiting for hover delay', () => {
+  const src = readFileSync(new URL('../src/tooltip.js', import.meta.url), 'utf8');
+  const handlers = new Map();
+  const tip = { id: 't1', textContent: 'Save', matches: (s) => s === '[role=tooltip][popover=manual]', showPopover() {}, hidePopover() {}, style: {}, removeAttribute() {}, setAttribute() {} };
+  const anchor = {
+    getAttribute: (a) => (a === 'aria-describedby' ? 't1' : null),
+    closest: (s) => (s === '[aria-controls],[aria-describedby]' ? anchor : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 40, height: 20, bottom: 20 }),
+    getClientRects: () => [1],
+    matches: () => false,
+    contains: (n) => n === anchor,
+  };
+  const root = {
+    contains: (n) => n === anchor || n === tip,
+    addEventListener: (type, fn) => { handlers.set(type, fn); },
+  };
+  const doc = {
+    currentScript: { parentElement: root },
+    documentElement: root,
+    body: null,
+    getElementById: (id) => (id === 't1' ? tip : null),
+  };
+  const win = { addEventListener() {}, visualViewport: null };
+  // Strip template markers keeping the first branch (`keydown` on, `follow` off, `chord` off, `background` off, `drag` off).
+  const stripped = src.replace(/\/\*[a-z]+\{\*\//g, '').replace(/\/\*\}else\{\*\/[\s\S]*?\/\*\}[a-z]+\*\//g, '');
+  new Function('document', 'window', 'MutationObserver', 'Node', 'navigator', 'setTimeout', 'clearTimeout', 'cancelAnimationFrame', stripped)(
+    doc, win, class { observe() {} disconnect() {} }, Object, { platform: 'Linux' }, () => 1, () => {}, () => {}
+  );
+  // Arm the tooltip via pointerover (hover timer not yet fired, so tip is not :popover-open).
+  handlers.get('pointerover')({ pointerType: 'mouse', clientX: 10, clientY: 10, buttons: 0, type: 'pointerover', target: anchor, relatedTarget: null });
+  let prevented = false;
+  handlers.get('keydown')({ key: 'Escape', preventDefault() { prevented = true; } });
+  expect(prevented).toBe(true);
+});
+
+test('head.js skips no-op document.title and meta description mutations', () => {
+  const src = readFileSync(new URL('../src/head.js', import.meta.url), 'utf8')
+    .replace(/\/\*split-top\{\*\/[\s\S]*?\/\*\}else\{\*\//g, '')
+    .replace(/\/\*}split-top\*\//g, '');
+  let titleWrites = 0, titleVal = 'Same Title';
+  let descWrites = 0, descVal = 'Same Desc';
+  const meta = {
+    name: 'description',
+    get content() { return descVal; },
+    set content(v) { descWrites++; descVal = v; },
+  };
+  const tpl = {
+    parentElement: null,
+    closest: () => null,
+    hasAttribute: (k) => k === 'data-head-title' || k === 'data-head-description',
+    getAttribute: (k) => (k === 'data-head-title' ? 'Same Title' : 'Same Desc'),
+  };
+  const r = { querySelectorAll: () => [tpl] };
+  const doc = {
+    get title() { return titleVal; },
+    set title(v) { titleWrites++; titleVal = v; },
+    head: { querySelector: () => meta, append() {} },
+  };
+  const fn = new Function('r', 'document', 'headDefault', `${src}\nreturn documentHead;`)(r, doc, 'Default');
+  fn();
+  expect(titleWrites).toBe(0);
+  expect(descWrites).toBe(0);
+  titleVal = 'Other';
+  fn();
+  expect(titleWrites).toBe(1);
+  expect(titleVal).toBe('Same Title');
+  expect(descWrites).toBe(0);
+});
+
+test('turn defers re-entrant calls triggered synchronously during commitView', async () => {
+  const mutJs = readFileSync(new URL('../src/mutation.js', import.meta.url), 'utf8');
+  expect(mutJs).toContain('if(patching){queueMicrotask(()=>turn(body));return;}');
+  let patching = 0;
+  const order = [];
+  let reentered = false;
+  function commitView() {
+    patching++;
+    try {
+      order.push('patch-start');
+      if (!reentered) {
+        reentered = true;
+        turn(() => order.push('reentrant-turn'));
+      }
+      order.push('patch-end');
+    } finally {
+      patching--;
+    }
+  }
+  function turn(body) {
+    if (patching) { queueMicrotask(() => turn(body)); return; }
+    body();
+    commitView();
+  }
+  turn(() => order.push('outer-turn'));
+  expect(order).toEqual(['outer-turn', 'patch-start', 'patch-end']);
+  await Promise.resolve();
+  expect(order).toEqual(['outer-turn', 'patch-start', 'patch-end', 'reentrant-turn', 'patch-start', 'patch-end']);
+});

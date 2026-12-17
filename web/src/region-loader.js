@@ -5,7 +5,7 @@ const regionDoor=event=>{
   const resume=event.navigationType==='traverse'&&event.destination.key===regionState.depart?.pending?.key;
   if(regionState.native||document.readyState=='loading'||!r.isConnected||!event.canIntercept||event.downloadRequest!==null||!resume&&!['push','replace'].includes(event.navigationType)||regionFragment(event))return;
   const a=event.sourceElement?.closest('a'),url=new URL(event.destination.url);
-  if(url.origin!==location.origin||a&&(a.hasAttribute('target')||a.hasAttribute('download')))return;
+  if(url.origin!==location.origin||a&&(a.target&&a.target!=='_self'||a.hasAttribute('download')))return;
   const name=regionTarget(url.pathname);if(!name)return;
   if(!regionCapture(event))return;
   event.intercept({focusReset:'manual',async handler(){
