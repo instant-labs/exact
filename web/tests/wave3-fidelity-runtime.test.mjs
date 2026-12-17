@@ -628,10 +628,24 @@ test('route-links.js intercepts empty and _self target links while skipping _bla
   expect(src).not.toContain("anchor.hasAttribute('target')");
 });
 
-test('tooltip.js prevents Escape default while tooltip is armed and waiting for hover delay', () => {
+test('tooltip.js dismisses on another popover opening and prevents Escape only when open', () => {
   const src = readFileSync(new URL('../src/tooltip.js', import.meta.url), 'utf8');
   const handlers = new Map();
-  const tip = { id: 't1', textContent: 'Save', matches: (s) => s === '[role=tooltip][popover=manual]', showPopover() {}, hidePopover() {}, style: {}, removeAttribute() {}, setAttribute() {} };
+  let open = false;
+  let hiddenCount = 0;
+  let pendingTimer = null;
+  const tip = {
+    id: 't1',
+    textContent: 'Save',
+    matches: (s) => (s === '[role=tooltip][popover=manual]' ? true : s === ':popover-open' ? open : false),
+    showPopover() { open = true; },
+    hidePopover() { open = false; hiddenCount++; },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 40, height: 20, bottom: 20 }),
+    style: {},
+    removeAttribute() {},
+    setAttribute() {},
+    querySelector: () => null,
+  };
   const anchor = {
     getAttribute: (a) => (a === 'aria-describedby' ? 't1' : null),
     closest: (s) => (s === '[aria-controls],[aria-describedby]' ? anchor : null),
@@ -639,28 +653,52 @@ test('tooltip.js prevents Escape default while tooltip is armed and waiting for 
     getClientRects: () => [1],
     matches: () => false,
     contains: (n) => n === anchor,
+    parentElement: null,
   };
+  const otherPopover = { id: 'saved-domains-panel' };
   const root = {
-    contains: (n) => n === anchor || n === tip,
+    contains: (n) => n === anchor || n === tip || n === otherPopover,
     addEventListener: (type, fn) => { handlers.set(type, fn); },
   };
   const doc = {
     currentScript: { parentElement: root },
-    documentElement: root,
+    documentElement: { clientWidth: 1000, clientHeight: 800, addEventListener: (type, fn) => { handlers.set(type, fn); } },
     body: null,
     getElementById: (id) => (id === 't1' ? tip : null),
   };
   const win = { addEventListener() {}, visualViewport: null };
-  // Strip template markers keeping the first branch (`keydown` on, `follow` off, `chord` off, `background` off, `drag` off).
-  const stripped = src.replace(/\/\*[a-z]+\{\*\//g, '').replace(/\/\*\}else\{\*\/[\s\S]*?\/\*\}[a-z]+\*\//g, '');
+  // Strip template markers keeping the else branch (`keydown` off, `follow` off, `chord` off, `background` off, `drag` off).
+  const stripped = src
+    .replace(/\/\*[a-z]+\{\*\/[\s\S]*?\/\*\}else\{\*\//g, '')
+    .replace(/\/\*\}[a-z]+\*\//g, '');
   new Function('document', 'window', 'MutationObserver', 'Node', 'navigator', 'setTimeout', 'clearTimeout', 'cancelAnimationFrame', stripped)(
-    doc, win, class { observe() {} disconnect() {} }, Object, { platform: 'Linux' }, () => 1, () => {}, () => {}
+    doc, win, class { observe() {} disconnect() {} }, Object, { platform: 'Linux' }, (fn) => { pendingTimer = fn; return 1; }, () => { pendingTimer = null; }, () => {}
   );
-  // Arm the tooltip via pointerover (hover timer not yet fired, so tip is not :popover-open).
+  // Arm the tooltip via pointerover (not yet open): Escape cancels timer without preventing default.
   handlers.get('pointerover')({ pointerType: 'mouse', clientX: 10, clientY: 10, buttons: 0, type: 'pointerover', target: anchor, relatedTarget: null });
   let prevented = false;
   handlers.get('keydown')({ key: 'Escape', preventDefault() { prevented = true; } });
-  expect(prevented).toBe(true);
+  expect(prevented).toBe(false);
+  expect(pendingTimer).toBe(null);
+
+  // Re-arm and open the tooltip, then open another popover: tooltip must dismiss so Escape closes the new popover.
+  handlers.get('pointerover')({ pointerType: 'mouse', clientX: 11, clientY: 10, buttons: 0, type: 'pointerover', target: anchor, relatedTarget: null });
+  pendingTimer();
+  expect(open).toBe(true);
+  handlers.get('beforetoggle')({ newState: 'open', target: tip });
+  expect(open).toBe(true);
+  handlers.get('beforetoggle')({ newState: 'open', target: otherPopover });
+  expect(open).toBe(false);
+  expect(hiddenCount).toBe(1);
+  // Escape after dismissal must not be prevented.
+  prevented = false;
+  handlers.get('keydown')({ key: 'Escape', preventDefault() { prevented = true; } });
+  expect(prevented).toBe(false);
+});
+
+test('route_scroll.rs cancels pending scroll restore on pointerdown and keydown', () => {
+  const src = readFileSync(new URL('../src/route_scroll.rs', import.meta.url), 'utf8');
+  expect(src).toContain("for(const type of ['wheel','touchmove','pointerdown','keydown'])addEventListener(type,");
 });
 
 test('head.js skips no-op document.title and meta description mutations', () => {

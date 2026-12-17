@@ -140,9 +140,12 @@
   root.addEventListener('focusout', event => leave(event, true));
   for (const type of ['pointerdown', 'pointercancel', 'scroll', 'close'])
     root.addEventListener(type, dismiss, true);
+  root.addEventListener('beforetoggle', event => {
+    if (current && event.newState === 'open' && event.target !== current.tip) dismiss();
+  }, true);
   root.addEventListener('keydown', event => {
-    /*keydown{*/if (current) { if (event.key === 'Escape') event.preventDefault(); dismiss(); }/*}else{*/if (event.key !== 'Escape' || !current) return;
-    event.preventDefault();
+    /*keydown{*/if (current) { if (event.key === 'Escape' && current.tip.matches(':popover-open')) event.preventDefault(); dismiss(); }/*}else{*/if (event.key !== 'Escape' || !current) return;
+    if (current.tip.matches(':popover-open')) event.preventDefault();
     dismiss();/*}keydown*/
   }, true);
   for (const type of ['blur', 'pagehide']) window.addEventListener(type, dismiss);
