@@ -141,7 +141,7 @@
   for (const type of ['pointerdown', 'pointercancel', 'scroll', 'close'])
     root.addEventListener(type, dismiss, true);
   root.addEventListener('beforetoggle', event => {
-    if (current && event.newState === 'open' && event.target !== current.tip) dismiss();
+    if (current && event.newState === 'open' && event.target !== current.tip && event.target.popover === 'auto') dismiss();
   }, true);
   root.addEventListener('keydown', event => {
     /*keydown{*/if (current) { if (event.key === 'Escape' && current.tip.matches(':popover-open')) event.preventDefault(); dismiss(); }/*}else{*/if (event.key !== 'Escape' || !current) return;

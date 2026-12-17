@@ -655,9 +655,10 @@ test('tooltip.js dismisses on another popover opening and prevents Escape only w
     contains: (n) => n === anchor,
     parentElement: null,
   };
-  const otherPopover = { id: 'saved-domains-panel' };
+  const manualToast = { id: 'toast', popover: 'manual' };
+  const autoPanel = { id: 'saved-domains-panel', popover: 'auto' };
   const root = {
-    contains: (n) => n === anchor || n === tip || n === otherPopover,
+    contains: (n) => n === anchor || n === tip || n === manualToast || n === autoPanel,
     addEventListener: (type, fn) => { handlers.set(type, fn); },
   };
   const doc = {
@@ -681,13 +682,15 @@ test('tooltip.js dismisses on another popover opening and prevents Escape only w
   expect(prevented).toBe(false);
   expect(pendingTimer).toBe(null);
 
-  // Re-arm and open the tooltip, then open another popover: tooltip must dismiss so Escape closes the new popover.
+  // Re-arm and open the tooltip: opening a manual popover (e.g. toast) keeps it open, while opening an auto popover dismisses it.
   handlers.get('pointerover')({ pointerType: 'mouse', clientX: 11, clientY: 10, buttons: 0, type: 'pointerover', target: anchor, relatedTarget: null });
   pendingTimer();
   expect(open).toBe(true);
   handlers.get('beforetoggle')({ newState: 'open', target: tip });
   expect(open).toBe(true);
-  handlers.get('beforetoggle')({ newState: 'open', target: otherPopover });
+  handlers.get('beforetoggle')({ newState: 'open', target: manualToast });
+  expect(open).toBe(true);
+  handlers.get('beforetoggle')({ newState: 'open', target: autoPanel });
   expect(open).toBe(false);
   expect(hiddenCount).toBe(1);
   // Escape after dismissal must not be prevented.
