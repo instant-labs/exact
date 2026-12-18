@@ -317,9 +317,10 @@ pub(crate) fn split(
         .collect();
     let async_open = modules.values().any(|m| m.contains("/*cold-adopt-yield*/"));
     if async_open {
-        // Yield a real macrotask without calling `setTimeout` on WebKit/Safari where
-        // `scheduler.yield` is absent, so paused fake-clock tests never stall activation.
-        const YIELD_STMT: &str = "if(!r._viewportReveal)await (globalThis.scheduler?.yield?scheduler.yield():typeof MessageChannel!=='undefined'?new Promise(t=>{const c=new MessageChannel();c.port1.onmessage=t;c.port2.postMessage(0);}):new Promise(t=>setTimeout(t,0)));if(!r.isConnected)return;";
+        // Yield at background priority so pending user input (including touchstart..touchend..click)
+        // and paint frames complete before the next boot phase runs; fall back to MessageChannel on
+        // WebKit/Safari where `scheduler.postTask` is absent so fake-clock tests never stall.
+        const YIELD_STMT: &str = "if(!r._viewportReveal)await (globalThis.scheduler?.postTask?scheduler.postTask(()=>{},{priority:'background'}):typeof MessageChannel!=='undefined'?new Promise(t=>{const c=new MessageChannel();c.port1.onmessage=t;c.port2.postMessage(0);}):new Promise(t=>setTimeout(t,0)));if(!r.isConnected)return;";
         for module in modules.values_mut() {
             if module.contains("/*cold-adopt-yield*/") {
                 *module = module

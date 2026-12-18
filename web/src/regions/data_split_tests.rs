@@ -1455,9 +1455,9 @@ fn cooperative_cold_adopt_yields_across_boot_phases_with_boot_queue() {
         "routed coldAdopt module must export an async default activator"
     );
     assert_eq!(
-        home.matches("scheduler?.yield").count(),
+        home.matches("scheduler?.postTask").count(),
         2,
-        "routed coldAdopt module must yield between init, view(), and coldAdopt patch"
+        "routed coldAdopt module must yield at background priority between init, view(), and coldAdopt patch"
     );
     assert!(
         !home.contains("/*cold-adopt-yield*/"),

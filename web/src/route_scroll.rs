@@ -147,6 +147,50 @@ fn seeded_scroller_mount_template_rejects_an_absent_or_duplicate_part() {
     }
 }
 
+#[test]
+fn scroll_kinds_excludes_static_non_scrolling_overflow() {
+    let source = concat!(
+        "component App:\n",
+        "  state dynScroll = false\n",
+        "  view:\n",
+        "    column:\n",
+        "      column overflow=\"hidden\" testId=\"clipped\":\n",
+        "        text \"hidden\"\n",
+        "      column overflow-x=\"clip\" overflow-y=\"visible\" testId=\"visible\":\n",
+        "        text \"visible\"\n",
+        "      column overflow-y=\"auto\" testId=\"auto-y\":\n",
+        "        text \"auto\"\n",
+        "      column overflow-x=\"scroll\" testId=\"scroll-x\":\n",
+        "        text \"scroll\"\n",
+        "      column overflow-y=(dynScroll ? \"auto\" : \"hidden\") testId=\"dyn\":\n",
+        "        text \"dyn\"\n",
+        "      scroll height=120 testId=\"scroll-view\":\n",
+        "        text \"sv\"\n",
+    );
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    let kinds = scroll_kinds(&plan);
+    let test_ids: Vec<String> = kinds
+        .iter()
+        .filter_map(|&idx| {
+            let n = plan.node(NodesId(idx as u32));
+            n.bindings.iter().find_map(|b| {
+                let b = plan.binding(b);
+                if b.kind != exact_plan::BindingKind::Prop
+                    || b.id != exact_kernel_style::PropId::TestId as u16
+                {
+                    return None;
+                }
+                let mut ops = instructions(plan.code(b.expr));
+                let first = ops.next()?.ok()?;
+                (first.op == Opcode::Str)
+                    .then(|| plan.str(exact_plan::StrId(first.args[0] as u32)).to_string())
+            })
+        })
+        .collect();
+    assert_eq!(test_ids, vec!["auto-y", "scroll-x", "dyn", "scroll-view"]);
+}
+
 // Select shown scrollers before returning candidates to script.
 // Task placement leaves the frame epoch and retry state alone. Each pass captures
 // the covered pane before it places or queues the reset. The accepted turn
@@ -187,18 +231,43 @@ for(const type of ['wheel','touchmove','pointerdown','keydown'])addEventListener
 r.addEventListener('load',()=>{if(routeScrollWaiting)routeScrollRestore(true);},true);
 "#;
 
+fn binding_may_scroll(plan: &Plan, b: &exact_plan::BindingsRow) -> bool {
+    use exact_kernel_style::StyleId;
+    if b.kind != exact_plan::BindingKind::Style
+        || ![StyleId::OverflowX as u16, StyleId::OverflowY as u16].contains(&b.id)
+    {
+        return false;
+    }
+    let mut ops = instructions(plan.code(b.expr));
+    let Some(Ok(first)) = ops.next() else {
+        return true;
+    };
+    if first.op == Opcode::Str
+        && ops
+            .next()
+            .and_then(Result::ok)
+            .is_some_and(|op| op.op == Opcode::Return)
+        && ops.next().is_none()
+    {
+        let value = plan.str(exact_plan::StrId(first.args[0] as u32));
+        return !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "visible" | "clip" | "hidden"
+        );
+    }
+    true
+}
+
 pub(crate) fn scroll_kinds(plan: &Plan) -> Vec<usize> {
-    use exact_kernel_style::{NodeType, StyleId};
+    use exact_kernel_style::NodeType;
     plan.nodes
         .iter()
         .enumerate()
         .filter(|(_, n)| {
             [NodeType::ScrollView as u8, NodeType::List as u8].contains(&n.node_type)
-                || n.bindings.iter().any(|b| {
-                    let b = plan.binding(b);
-                    b.kind == exact_plan::BindingKind::Style
-                        && [StyleId::OverflowX as u16, StyleId::OverflowY as u16].contains(&b.id)
-                })
+                || n.bindings
+                    .iter()
+                    .any(|b| binding_may_scroll(plan, &plan.binding(b)))
         })
         .map(|(i, _)| i)
         .collect()
