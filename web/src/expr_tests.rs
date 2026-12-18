@@ -1393,3 +1393,50 @@ fn deep_nested_functions_stay_linear_under_constant_and_alternatives_analysis() 
         |s| s.contains("secret")
     ));
 }
+
+#[test]
+fn nested_option_unwraps_emit_linear_js_without_duplicating_operands() {
+    let source = concat!(
+        "fn firstPart(parts: string[]) -> string = match parts.at(0) { case some(s) => s, case none => \"\" }\n",
+        "fn lastPart(parts: string[]) -> string = match parts.at(-1) { case some(s) => s, case none => \"\" }\n",
+        "fn hostOf(rest: string) -> string = firstPart(lastPart(firstPart(firstPart(firstPart(rest.split(\"/\")).split(\"?\")).split(\"#\")).split(\"@\")).split(\":\"))\n",
+        "component App:\n",
+        "  state raw = \"user@example.com:8080/path?q=1#top\"\n",
+        "  action set(v: string):\n",
+        "    raw = v\n",
+        "  view:\n",
+        "    column:\n",
+        "      input value=raw input=set aria-label=\"Raw\"\n",
+        "      text hostOf(raw)\n",
+    );
+    let compiled = contract::compile(source).expect("compiles");
+    let plan = crate::plan::Plan::new(&compiled);
+    let binding = plan
+        .bindings
+        .iter()
+        .find(|b| b.kind == BindingKind::Prop && b.id == PropId::Text as u16)
+        .expect("text binding");
+    let js = crate::expr::lower(&plan, binding.expr, &crate::expr::Scope::default())
+        .expect("lowers");
+    assert_eq!(
+        js.matches(".split(\"/\")").count(),
+        1,
+        "innermost split must not duplicate across 5 nested option matches: {js}"
+    );
+    assert!(
+        js.len() < 700,
+        "emitted JS should stay linear (< 700 B), got {} B: {js}",
+        js.len()
+    );
+    let script = format!(
+        "const s0='user@example.com:8080/path?q=1#top';\
+         const got={js};\
+         if(got!=='example.com')throw Error('got '+got);"
+    );
+    let out = crate::tests::bun::run(&script);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
