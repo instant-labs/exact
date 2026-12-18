@@ -309,19 +309,11 @@ pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String
                 return Ok(format!("d{id}()"));
             }
         }
-        let mut declared = d.owner.map(|a| Scope::at_arm(plan, a)).unwrap_or_default();
-        declared.turns = true;
-        declared.derive_body = true;
-        // A cached root can be reached first by either a view or a request.
-        declared.page = d.owner.is_none() && !plan.resource_pages.is_empty();
-        declared.ordered = string_checks(plan, d.body)
-            || instructions(plan.code(d.body)).any(|i| {
-                i.is_ok_and(|i| i.op == Opcode::LoadDerive && lazy_input(plan, i.args[0] as u32))
-            });
-        let raw_body = crate::expr::lower(plan, d.body, &declared)?;
-        let trivial_tx = (plan.facts.tx_split || plan.facts.release_single_session)
+        let literal_release = !plan.facts.development
+            && !crate::expr::capture_thunk(plan, d)
+            && instructions(plan.code(d.body)).all(|i| i.is_ok_and(|op| literal_op(op.op)));
+        let trivial_release = !literal_release
             && !plan.facts.development
-            && !d.unsettled
             && !crate::expr::capture_thunk(plan, d)
             && instructions(plan.code(d.body)).all(|i| {
                 i.is_ok_and(|op| {
@@ -329,6 +321,7 @@ pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String
                         op.op,
                         Opcode::LoadItem
                             | Opcode::LoadIndex
+                            | Opcode::LoadDerive
                             | Opcode::Field
                             | Opcode::Str
                             | Opcode::Number
@@ -339,6 +332,18 @@ pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String
                     )
                 })
             });
+        let mut declared = d.owner.map(|a| Scope::at_arm(plan, a)).unwrap_or_default();
+        declared.turns = true;
+        declared.derive_body = true;
+        // A cached root can be reached first by either a view or a request.
+        declared.page = d.owner.is_none() && !plan.resource_pages.is_empty();
+        declared.ordered = !literal_release
+            && !trivial_release
+            && (string_checks(plan, d.body)
+                || instructions(plan.code(d.body)).any(|i| {
+                    i.is_ok_and(|i| i.op == Opcode::LoadDerive && lazy_input(plan, i.args[0] as u32))
+                }));
+        let raw_body = crate::expr::lower(plan, d.body, &declared)?;
         let params = if d.owner.is_none() {
             String::new()
         } else if crate::routes::joined(plan) {
@@ -350,7 +355,9 @@ pub(crate) fn call(plan: &Plan, id: u32, scope: &Scope) -> Result<String, String
         } else {
             declared.values(plan).join(",")
         };
-        let definition = if trivial_tx {
+        let definition = if literal_release {
+            format!("const d{id}_v={raw_body};function d{id}(){{return d{id}_v;}}")
+        } else if trivial_release {
             format!(
                 "function d{id}(k{}{params}){{{}return {raw_body};}}",
                 if params.is_empty() { "" } else { "," },
@@ -668,7 +675,50 @@ pub(crate) fn validates(plan: &Plan, id: u32) -> bool {
 fn candidate(plan: &Plan, id: u32) -> bool {
     *checks(plan, id)
         .candidate
-        .get_or_init(|| validation_candidate(plan, plan.derives[id as usize].body))
+        .get_or_init(|| direct_validation_candidate(plan, plan.derives[id as usize].body))
+}
+
+/// Refusal triggers reachable from `body` without stepping through already-validated
+/// settled root derives or async resource argument/gate expressions (which are evaluated
+/// independently by `validation()` and the resource scheduler).
+fn direct_effects(plan: &Plan, body: Code) -> Effects {
+    let mut e = Effects::default();
+    let mut pending = vec![body];
+    let mut seen = BTreeSet::new();
+    while let Some(code) = pending.pop() {
+        if !seen.insert((code.offset, code.len)) {
+            continue;
+        }
+        for i in instructions(plan.code(code)).map(Result::unwrap) {
+            use Opcode::*;
+            if literal_op(i.op) {
+                continue;
+            }
+            e.nonliteral = true;
+            match i.op {
+                LoadDerive => {
+                    let sub = i.args[0] as usize;
+                    let d = &plan.derives[sub];
+                    if d.owner.is_some() || d.unsettled || page_derive(plan, sub).is_some() {
+                        pending.push(d.body);
+                    }
+                }
+                Add | Sub | Mul | Div | Rem => e.arithmetic = true,
+                Concat => e.concat = true,
+                Call if i.args[0] == exact_plan::Stdlib::Range as u64 => e.range = true,
+                Call if i.args[0] == exact_plan::Stdlib::ToFixed as u64 => e.to_fixed = true,
+                op => e.resource |= crate::bindings::uses_resource(op),
+            }
+        }
+    }
+    e
+}
+
+fn direct_validation_candidate(plan: &Plan, body: Code) -> bool {
+    let e = direct_effects(plan, body);
+    let direct_string_checks = e.concat
+        && crate::lowering::lower(plan, body).map_or(true, |lowered| !lowered.checks.is_empty());
+    direct_string_checks || e.arithmetic || e.range || e.to_fixed
 }
 
 /// Reachable refusal triggers. Route-specific decisions stay with the caller.
