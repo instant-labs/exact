@@ -128,8 +128,8 @@ pub(crate) fn runtime(
         entries.push(format!("[{reached_i},{name},{decode}]"));
     }
     Ok(format!(
-        "const PERSIST_PRE='exact:persist:v1:{digest}:',PERSIST_SLOTS=[{}];\
-         function persistHydrate(i,def){{const e=PERSIST_SLOTS.find(x=>x[0]===i);if(!e)return def;try{{const raw=globalThis.localStorage?.getItem(PERSIST_PRE+e[1]);if(raw===null||raw===undefined)return def;const v=e[2](JSON.parse(raw));return v===undefined?def:v;}}catch{{return def;}}}}\
+        "const PERSIST_PRE='exact:persist:v1:{digest}:',PERSIST_SLOTS=[{}];let $persistDiff=false;\
+         function persistHydrate(i,def){{const e=PERSIST_SLOTS.find(x=>x[0]===i);if(!e)return def;try{{const raw=globalThis.localStorage?.getItem(PERSIST_PRE+e[1]);if(raw===null||raw===undefined)return def;const v=e[2](JSON.parse(raw));if(v===undefined)return def;$persistDiff=true;return v;}}catch{{return def;}}}}\
          function persistSave(){{try{{const st=globalThis.localStorage;if(!st)return;const vals=read();for(const [i,k]of PERSIST_SLOTS){{const v=vals[i];if(v===undefined)continue;const s=JSON.stringify(v);if(s.length<=65536)st.setItem(PERSIST_PRE+k,s);}}}}catch{{}}}}",
         entries.join(","),
     ))

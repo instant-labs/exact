@@ -1,3 +1,4 @@
+let $persistDiff = false;
 const persistedValues = new Map();
 const persistedDefaults = new Map();
 function fitsSetting(text) {
@@ -45,6 +46,7 @@ function persistHydrate(index, initial) {
       if (imported !== undefined) value = imported;
     }
   } catch {}
+  if (value !== initial) $persistDiff = true;
   persistedValues.set(index, JSON.stringify(value));
   return value;
 }

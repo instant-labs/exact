@@ -163,6 +163,202 @@ pub(crate) fn wire_cold_patch(
     Ok(out)
 }
 
+/// Optimize release `patch()` loops that do not use `wire_cold_patch`:
+/// - Lazy `_door` closure allocation (only on rows carrying handlers or controls).
+/// - Zero-allocation `for..in` attribute iteration in place of `Object.entries(row.attrs)`.
+/// - When `cold_adopt` is enabled (viewport-list platform apps without platform initializers),
+///   wires single-pass positional cold adoption (`coldAdopt`) before `platformFirst()`:
+///   matches SSR DOM elements positionally without `Map` allocations, `viewportRange` comment
+///   insertions, or attribute/text diffing, attaches interactive hooks, and stamps `node._row`
+///   so `platformFirst()`'s subsequent `patch(r, view())` skips every unchanged subtree in O(1)
+///   while still patching any nodes that genuinely changed due to browser platform facts
+///   (`exactViewport()`, `exactTime()`, `exactPage()`).
+///
+/// Returns `(patched_dom, cold_adopt_wired)`.
+pub(crate) fn wire_fast_patch(
+    mut dom: String,
+    cold_adopt: bool,
+    has_head: bool,
+    routed_rows: bool,
+    mount: &str,
+    placement: &str,
+) -> (String, bool) {
+    // 1. Lazy `_door` closure allocation and zero-alloc `for..in` over `row.attrs`.
+    if dom.matches("if(!node._door){").count() == 1 {
+        dom = dom.replacen(
+            "if(!node._door){",
+            "if((row.press||row.events||row.event||row.control)&&!node._door){",
+            1,
+        );
+    }
+    if dom
+        .matches("for(const [name,value]of Object.entries(row.attrs)){")
+        .count()
+        == 1
+    {
+        dom = dom.replacen(
+            "for(const [name,value]of Object.entries(row.attrs)){",
+            "for(const name in row.attrs){const value=row.attrs[name];",
+            1,
+        );
+    }
+    if !cold_adopt {
+        return (dom, false);
+    }
+    // 2. Single-pass positional cold adoption (`coldAdopt`) on viewport-list `patch()`.
+    let preamble_from = "function patch(parent,rows){if(parent._rows===rows)return;parent._rows=rows;const old=viewportOld(parent),next=new Map();parent._slots=next;";
+    let loop_from = "let cursor=viewportCursor(parent,parent.firstChild);for(const row of rows){";
+    let attrs_from = "for(const name in row.attrs){const value=row.attrs[name];";
+    let children_end = "else patch(node,row.children);";
+    let node_decl = "let node=old.get(row.key);";
+    let fresh_decl = "const fresh=!node;";
+    let next_set_after_create = "}next.set(row.key,node);";
+    let old_values = "for(const node of old.values())";
+    let vp_placement = placement.replace(
+        "cursor=cursor.nextElementSibling",
+        "cursor=viewportCursor(parent,cursor.nextSibling)",
+    );
+    if dom.matches(preamble_from).count() != 1
+        || dom.matches(loop_from).count() != 1
+        || dom.matches(attrs_from).count() != 1
+        || dom.matches(children_end).count() != 1
+        || dom.matches(node_decl).count() != 1
+        || dom.matches(fresh_decl).count() != 1
+        || dom.matches(old_values).count() != 1
+        || !mount.is_empty()
+    {
+        return (dom, false);
+    }
+    let Some(loop_pos) = dom.find(loop_from) else {
+        return (dom, false);
+    };
+    let Some(next_set_off) = dom[loop_pos..].find(next_set_after_create) else {
+        return (dom, false);
+    };
+    let next_set_end = loop_pos + next_set_off + next_set_after_create.len();
+    let Some(attrs_pos) = dom[next_set_end..].find(attrs_from).map(|o| next_set_end + o) else {
+        return (dom, false);
+    };
+    let Some(children_pos) = dom[attrs_pos..]
+        .find(children_end)
+        .map(|o| attrs_pos + o + children_end.len())
+    else {
+        return (dom, false);
+    };
+    let Some(old_vals_pos) = dom.rfind(old_values) else {
+        return (dom, false);
+    };
+    let Some(place_pos) = dom[children_pos..old_vals_pos]
+        .rfind(&vp_placement)
+        .map(|o| children_pos + o)
+    else {
+        return (dom, false);
+    };
+    let Some(loop_close_pos) = dom[place_pos..old_vals_pos].rfind('}') else {
+        return (dom, false);
+    };
+    let loop_close_abs = place_pos + loop_close_pos;
+
+    let head_filter = if has_head {
+        "const flat=[];for(const item of viewportFlatten(rows))if(item.attrs?.['data-head']===undefined)flat.push(item);"
+    } else {
+        "const flat=viewportFlatten(rows);"
+    };
+    let route_keys = if routed_rows {
+        "if(row.key.includes('['))node.dataset.k=row.key;\
+         if(row.attrs?.['data-route-frame']!==undefined)node.setAttribute('data-route-frame',row.attrs['data-route-frame']);"
+    } else {
+        "if(row.key.includes('['))node.dataset.k=row.key;"
+    };
+
+    // Apply edits from back to front so byte indices remain valid.
+    // a) End of patch: return match status when coldKids, else run old.values() removal.
+    let old_vals_end = {
+        let bytes = dom.as_bytes();
+        let start = old_vals_pos + old_values.len();
+        if bytes.get(start) == Some(&b'{') {
+            let mut depth = 0i32;
+            let mut i = start;
+            let mut end = None;
+            while i < bytes.len() {
+                match bytes[i] {
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(i + 1);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let Some(end) = end else {
+                return (dom, false);
+            };
+            end
+        } else {
+            let Some(semi) = dom[start..].find(';') else {
+                return (dom, false);
+            };
+            start + semi + 1
+        }
+    };
+    let old_vals_block = dom[old_vals_pos..old_vals_end].to_owned();
+    dom.replace_range(
+        old_vals_pos..old_vals_end,
+        &format!("if(coldKids)return coldOk;else{{{old_vals_block}}}"),
+    );
+
+    // b) Guard placement with `if(!coldKids){...}` (keeping trailing fresh-only hooks untouched).
+    let after_place = dom[place_pos + vp_placement.len()..loop_close_abs].to_owned();
+    dom.replace_range(
+        place_pos..loop_close_abs,
+        &format!("if(!coldKids){{{vp_placement}}}{after_place}"),
+    );
+
+    // c) Guard attrs + text/children diff with `if(!coldKids){...}`.
+    dom.insert(children_pos, '}');
+    dom.insert_str(attrs_pos, "if(!coldKids){");
+
+    // d) Wrap normal row lookup/creation in `else{...}` after `if(coldKids){...}`.
+    let lookup_body = dom[loop_pos + loop_from.len()..next_set_end]
+        .replacen(node_decl, "node=old.get(row.key);", 1)
+        .replacen(fresh_decl, "fresh=!node;", 1);
+    let cold_row = format!(
+        "cursor=viewportCursor(parent,parent.firstChild);}}for(const row of rows){{let node,fresh;if(coldKids){{node=coldKids[coldIdx++];fresh=false;{route_keys}const ok=row.text===undefined?patch(node,row.children)!==false:true;if(!ok){{coldOk=false;continue;}}if(!row.press&&!row.events&&!row.event&&!row.control&&!row.focus&&row.inert===undefined){{node._row=row;continue;}}}}else{{{lookup_body}}}"
+    );
+    dom.replace_range(loop_pos..next_set_end, &cold_row);
+
+    // e) Pass `coldAdopt` as `adopting` to non-ordinary controlRow, and deduplicate
+    // `controlEarly` entries in case an ordinary controlled input adopted in coldAdopt
+    // also updates during platformFirst().
+    dom = dom.replace(
+        "if(row.control)controlRow(node,row,fresh);",
+        "if(row.control)controlRow(node,row,fresh,coldAdopt);",
+    );
+    if dom
+        .matches("controlEarly.push([node,value,node._bounds]);")
+        .count()
+        == 1
+    {
+        dom = dom.replacen(
+            "controlEarly.push([node,value,node._bounds]);",
+            "{const _ce=controlEarly.find(x=>x[0]===node);if(_ce){_ce[1]=value;_ce[2]||=node._bounds;}else controlEarly.push([node,value,node._bounds]);}",
+            1,
+        );
+    }
+
+    // f) Replace preamble with coldAdopt positional detection + fallback to adopt().
+    let preamble_to = format!(
+        "let coldAdopt=false;function patch(parent,rows){{if(!coldAdopt&&parent._rows===rows)return;if(!coldAdopt)parent._rows=rows;let coldKids=null,coldIdx=0,coldOk=true,old,next,cursor;if(coldAdopt){{const k=parent===r?Array.from(parent.children).filter(n=>n.dataset?.k!==undefined):parent.children;{head_filter}if(k.length===flat.length&&flat.every((row,i)=>k[i].localName===row.tag)){{if(!flat.length)return true;coldKids=k;rows=flat;}}else{{adopt(parent,rows);return false;}}}}if(!coldKids){{old=viewportOld(parent);next=new Map();parent._slots=next;"
+    );
+    dom = dom.replacen(preamble_from, &preamble_to, 1);
+
+    (dom, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,6 +439,65 @@ mod tests {
         assert!(
             wire_cold_patch(invalid, false, false, "", "", "", "").is_err(),
             "wire_cold_patch must fail closed on missing patch() anchor"
+        );
+    }
+
+    #[test]
+    fn fast_cold_adopt_wires_platform_viewport_list_apps_without_painted_wall_time() {
+        let src = concat!(
+            "type Device = { width: number, pointer: string }\n",
+            "component App:\n",
+            "  resource device = exactViewport() as shape Device\n",
+            "  state items: string[] = [\"alpha\", \"beta\"]\n",
+            "  state note: string = \"\"\n",
+            "  action pick:\n",
+            "    if device.width < 640:\n",
+            "      note = \"phone\"\n",
+            "    else:\n",
+            "      note = \"desktop\"\n",
+            "  view:\n",
+            "    column:\n",
+            "      button \"Pick\" press=pick\n",
+            "      text note\n",
+            "      for item in items key=item:\n",
+            "        text item\n",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::write(
+            dir.path().join("app.json"),
+            r#"{"name":"Adopt","app":{"id":"test.adopt","name":"Adopt"}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("app.contract"), src).unwrap();
+        let built = crate::build(&crate::Build {
+            app: dir.path().into(),
+            out: out.clone(),
+            development: false,
+            fragment: None,
+        });
+        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(
+            html.contains("let coldAdopt=false;"),
+            "release platform viewport-list app must wire single-pass coldAdopt"
+        );
+        assert!(
+            html.contains("if(!location.search&&!location.hash){const _cv=view();coldAdopt=true;try{patch(r,_cv);}finally{coldAdopt=false;}}else adopt(r,view());platformFirst();"),
+            "boot must run positional coldAdopt before platformFirst() so platform deltas still patch"
+        );
+        assert!(
+            !html.contains("Object.entries(row.attrs)"),
+            "fast patch must eliminate Object.entries(row.attrs)"
+        );
+        assert!(
+            html.contains("if((row.press||row.events||row.event||row.control)&&!node._door){"),
+            "fast patch must allocate _door lazily"
+        );
+        assert_eq!(
+            html.matches("platformFirst();").count(),
+            1,
+            "platformFirst() must remain a single anchor"
         );
     }
 }
