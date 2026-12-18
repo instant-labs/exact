@@ -50,10 +50,13 @@ pub(super) fn emit(
             params.clone()
         }
     };
-    let mut render = |expr: &Option<String>, arm: &Scope, args: &str| {
+    let mut render = |expr: &Option<String>, arm: &Scope, args: &str, unique: bool| {
         let Some(expr) = expr else {
             return "[]".to_owned();
         };
+        if !unique && !plan.facts.development && expr == "[]" {
+            return "[]".to_owned();
+        }
         let names = environment(plan, arm);
         let mut params = vec!["k".to_owned()];
         params.extend(names);
@@ -62,28 +65,29 @@ pub(super) fn emit(
             .declare(&params.join(","), &format!("return {expr}"));
         format!("{name}(k{args})")
     };
+    let route_target = crate::regions::route_target(plan, id);
     // A conditional that selects a route by name is recorded, so the data split moves the
     // arm it calls, and only that, with the route.
     let selects = |census: &mut Census, yes: &str| {
         if !census.data_regions {
             return;
         }
-        let route = crate::regions::route_test(plan, id);
-        if let (Some(route), Some((arm, _))) = (route, yes.split_once('(')) {
+        if let (Some(target), Some((arm, _))) = (route_target.as_ref(), yes.split_once('(')) {
             let test = (subject.to_owned(), arm.to_owned());
-            census.route_selectors.insert(test, route.to_owned());
+            census.route_selectors.insert(test, target.clone());
         }
     };
+    let is_route_arm = route_target.is_some();
     let got = match (kind, arms) {
         (RegionKind::When, [(yes, yes_scope)]) => {
-            let yes = render(yes, yes_scope, &frame("undefined", "undefined"));
+            let yes = render(yes, yes_scope, &frame("undefined", "undefined"), is_route_arm);
             selects(census, &yes);
             format!("({subject}?{yes}:[])")
         }
         (RegionKind::When, [(yes, yes_scope), (no, no_scope)]) => {
             let args = frame("undefined", "undefined");
-            let yes = render(yes, yes_scope, &args);
-            let no = render(no, no_scope, &args);
+            let yes = render(yes, yes_scope, &args, is_route_arm);
+            let no = render(no, no_scope, &args, false);
             selects(census, &yes);
             format!("({subject}?{yes}:{no})")
         }
@@ -94,8 +98,8 @@ pub(super) fn emit(
                 format!("{params},{item}")
             };
             let none_args = frame("undefined", "undefined");
-            let some = render(some, some_scope, &some_args);
-            let none = render(none, none_scope, &none_args);
+            let some = render(some, some_scope, &some_args, false);
+            let none = render(none, none_scope, &none_args, false);
             let select = census.view_functions.declare(
                 &format!("k{params},{item}"),
                 &format!("return {item}===null?{none}:{some}"),
@@ -132,10 +136,30 @@ pub(super) fn emit(
             } else {
                 String::new()
             };
-            let key = census.view_functions.declare(
-                &format!("{pattern},[k{layout}]"),
-                &format!("{frames}return {key_expr}"),
-            );
+            let simple_key = if joined && !plan.facts.development {
+                let tag = if index.is_some() { "p" } else { "s" };
+                if key_expr == "items[0]" {
+                    Some((format!("$ek_{tag}_v"), format!("return {item}")))
+                } else if let Some(idx) = index.filter(|_| key_expr == "indices[0]") {
+                    Some((format!("$ek_{tag}_x"), format!("return {idx}")))
+                } else {
+                    key_expr
+                        .strip_prefix("items[0][")
+                        .and_then(|rest| rest.strip_suffix(']'))
+                        .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+                        .map(|digits| (format!("$ek_{tag}_f{digits}"), format!("return {item}[{digits}]")))
+                }
+            } else {
+                None
+            };
+            let key = if let Some((name, body)) = simple_key {
+                census.view_functions.declare_shared(&name, &pattern, &body)
+            } else {
+                census.view_functions.declare(
+                    &format!("{pattern},[k{layout}]"),
+                    &format!("{frames}return {key_expr}"),
+                )
+            };
             let compared = plan.facts.compared_rows.borrow();
             let instance = if scope.qualified_keys {
                 if compared.contains_key(&id) {
