@@ -294,33 +294,44 @@ pub(super) fn share<'a>(
     if modules.len() < 2 {
         return Ok(None);
     }
-    let mut read_all = Vec::with_capacity(modules.len());
+    let mut unique: Vec<Activation> = Vec::new();
+    let mut by_source: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut route_indices: Vec<(&'a str, usize)> = Vec::with_capacity(modules.len());
     for (route, module) in modules {
         if !module.starts_with(HEAD) {
             return Err(format!("The {route} module does not open as an activation"));
         }
-        let mut activation = read(module)?;
-        // An activation that binds or reads a name the library needs, at any depth, keeps all
-        // its code: a rewritten read inside its scope would reach its binding.
-        let names = [CONTEXT, LIBRARY, VALUE, SHARED];
-        if names.iter().any(|name| {
-            activation.symbols.contains(*name) || activation.globals.iter().any(|(g, _)| g == name)
-        }) {
-            return Ok(None);
-        }
-        activation
-            .globals
-            .retain(|(g, _)| reserved.contains(&g.as_str()));
-        read_all.push((*route, activation));
+        let idx = if let Some(&existing) = by_source.get(module.as_str()) {
+            existing
+        } else {
+            let mut activation = read(module)?;
+            // An activation that binds or reads a name the library needs, at any depth, keeps all
+            // its code: a rewritten read inside its scope would reach its binding.
+            let names = [CONTEXT, LIBRARY, VALUE, SHARED];
+            if names.iter().any(|name| {
+                activation.symbols.contains(*name)
+                    || activation.globals.iter().any(|(g, _)| g == name)
+            }) {
+                return Ok(None);
+            }
+            activation
+                .globals
+                .retain(|(g, _)| reserved.contains(&g.as_str()));
+            let idx = unique.len();
+            unique.push(activation);
+            by_source.insert(module.as_str(), idx);
+            idx
+        };
+        route_indices.push((*route, idx));
     }
-    let indexed: Vec<_> = read_all
+    let unique_indexed: Vec<_> = unique
         .iter()
-        .map(|(route, a)| {
+        .map(|a| {
             let declarations = a.declarations().rev().collect::<BTreeMap<_, _>>();
-            (*route, a, declarations, a.references())
+            (a, declarations, a.references())
         })
         .collect();
-    let (_, first, _, refs) = &indexed[0];
+    let (first, _, refs) = &unique_indexed[0];
     // A statement moves when every module declares its bindings with the same text, nothing
     // writes them, it destructures into no binding, and it reads the same activation bindings
     // in each.
@@ -348,7 +359,7 @@ pub(super) fn share<'a>(
         let Some(names) = reads(first, statement, uses) else {
             continue;
         };
-        for (_, other, declares, refs) in &indexed {
+        for (other, declares, refs) in &unique_indexed {
             let Some(&i) = declares.get(name.as_str()) else {
                 continue 'candidates;
             };
@@ -414,8 +425,8 @@ pub(super) fn share<'a>(
         format!("{LIBRARY}({{{}}})", fields.join(","))
     };
     let (mut returned, mut accessors) = (BTreeSet::new(), BTreeMap::new());
-    let mut split = BTreeMap::new();
-    for (route, activation, declarations, _) in &indexed {
+    let mut split_unique: Vec<String> = Vec::with_capacity(unique_indexed.len());
+    for (activation, declarations, _) in &unique_indexed {
         let binding = handle(activation, declarations);
         // What a route uses of the library outside it: the stable names it binds once, and each
         // live name with whether it writes it.
@@ -469,11 +480,13 @@ pub(super) fn share<'a>(
         let module = format!("export default function(regionScript,{LIBRARY}){{{head}{body}}}");
         let kept = activation.statements.len() + usize::from(!head.is_empty()) - cuts.len();
         if read(&module)?.statements.len() != kept {
-            return Err(format!(
-                "The {route} module's statements merge without the library"
-            ));
+            return Err("A route module's statements merge without the library".into());
         }
-        split.insert(*route, module);
+        split_unique.push(module);
+    }
+    let mut split = BTreeMap::new();
+    for (route, idx) in route_indices {
+        split.insert(route, split_unique[idx].clone());
     }
     let returned: Vec<String> = returned
         .into_iter()

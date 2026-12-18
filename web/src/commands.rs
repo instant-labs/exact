@@ -240,6 +240,11 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
                     | "showModal"
                     | "close"
                     | "blur"
+                    | "focus"
+                    | "hidePopover"
+                    | "showPopover"
+                    | "preventDefault"
+                    | "stopPropagation"
                     | "scrollIntoView"
             )
         });

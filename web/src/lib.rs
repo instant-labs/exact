@@ -1332,9 +1332,12 @@ fn prepare_inner(
         }
         files.insert(file.clone(), html.into_bytes());
     }
-    census
-        .css_sheet
-        .finalize_files(&mut files, &mut region_scripts, &mut data_activations);
+    census.css_sheet.finalize_files(
+        &mut files,
+        &mut region_scripts,
+        &mut data_activations,
+        plan.facts.route_options.external_script,
+    );
     let document_statuses = head::apply_statuses(&mut files, statuses)
         .map_err(|e| refusal(INPUT, e, "Restore the route table"))?;
     let mut import_map = chunk_api::ImportMap::default();
@@ -1355,6 +1358,14 @@ fn prepare_inner(
         &mut import_map,
     )?;
     tx_lazy::maybe_wrap_documents(&plan, options, census, &document_files, &mut files);
+    if plan.facts.route_options.external_script
+        && !options.development
+        && options.fragment.is_none()
+        && census.embed.is_none()
+        && !plan.facts.replies.enabled()
+    {
+        output::defer_external_sessions(&document_files, &mut files);
+    }
     let mut tab_scripted = std::collections::BTreeSet::new();
     for file in &document_files {
         let bytes = files.get_mut(file).expect("a published document exists");

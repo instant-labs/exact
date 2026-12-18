@@ -327,18 +327,36 @@ struct Entry {
 }
 
 /// Publication-wide static CSS class table.
-#[derive(Default)]
 pub(crate) struct Sheet {
     pub(crate) enabled: bool,
     finalized: bool,
     current_doc: usize,
+    mark: char,
+    sheet_slot: String,
     index: BTreeMap<String, usize>,
     entries: Vec<Entry>,
+}
+
+impl Default for Sheet {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            finalized: false,
+            current_doc: 0,
+            mark: Self::MARK,
+            sheet_slot: Self::SHEET_SLOT.to_owned(),
+            index: BTreeMap::new(),
+            entries: Vec::new(),
+        }
+    }
 }
 
 impl Sheet {
     pub(crate) const MARK: char = '\x1d';
     pub(crate) const SHEET_SLOT: &'static str = "\x1dS\x1d";
+    const CANDIDATE_MARKS: [char; 8] = [
+        '\x1d', '\u{E000}', '\u{E001}', '\u{E002}', '\u{E003}', '\u{E004}', '\u{E005}', '\u{E006}',
+    ];
 
     pub(crate) fn init_for_build(
         &mut self,
@@ -359,7 +377,12 @@ impl Sheet {
     }
 
     pub(crate) fn init(&mut self, plan: &Plan, eligible: bool) {
-        self.enabled = eligible && !plan.strings.iter().any(|s| s.contains(Self::MARK));
+        let picked = Self::CANDIDATE_MARKS
+            .into_iter()
+            .find(|&c| !plan.strings.iter().any(|s| s.contains(c)));
+        self.mark = picked.unwrap_or(Self::MARK);
+        self.sheet_slot = format!("{}S{}", self.mark, self.mark);
+        self.enabled = eligible && picked.is_some();
         self.finalized = false;
         self.current_doc = 0;
         self.index.clear();
@@ -378,7 +401,7 @@ impl Sheet {
             self.enabled = false;
         }
         if self.enabled {
-            layout_css.push_str(Self::SHEET_SLOT);
+            layout_css.push_str(&self.sheet_slot);
         }
     }
 
@@ -390,7 +413,7 @@ impl Sheet {
         if !self.enabled
             || css.is_empty()
             || css.contains("revert-layer")
-            || css.contains(Self::MARK)
+            || css.contains(self.mark)
         {
             return None;
         }
@@ -431,7 +454,7 @@ impl Sheet {
             return format!(" style=\"{escaped}\"");
         }
         if let Some(id) = self.intern(css) {
-            format!("{}H{}{}", Self::MARK, id, Self::MARK)
+            format!("{}H{}{}", self.mark, id, self.mark)
         } else {
             let escaped = styles::html_css(css, styles::HtmlCss::Attribute);
             format!(" style=\"{escaped}\"")
@@ -451,7 +474,7 @@ impl Sheet {
             return format!("style:{}", crate::resource::quote(css));
         }
         if let Some(id) = self.intern(css) {
-            format!("{}J{}{}", Self::MARK, id, Self::MARK)
+            format!("{}J{}{}", self.mark, id, self.mark)
         } else {
             format!("style:{}", crate::resource::quote(css))
         }
@@ -471,7 +494,7 @@ impl Sheet {
             return format!(" style=\"{escaped}");
         }
         if let Some(id) = self.intern(static_css) {
-            format!("{}P{}{}", Self::MARK, id, Self::MARK)
+            format!("{}P{}{}", self.mark, id, self.mark)
         } else {
             let escaped = styles::html_css(static_css, styles::HtmlCss::Attribute);
             format!(" style=\"{escaped}")
@@ -498,7 +521,7 @@ impl Sheet {
             return format!("style:{}+", crate::resource::quote(static_css));
         }
         if let Some(id) = self.intern(static_css) {
-            format!("{}Q{}{}", Self::MARK, id, Self::MARK)
+            format!("{}Q{}{}", self.mark, id, self.mark)
         } else {
             format!("style:{}+", crate::resource::quote(static_css))
         }
@@ -612,9 +635,10 @@ impl Sheet {
 
     fn count_tokens(&self, text: &str, counts: &mut BTreeMap<usize, usize>) {
         let mut pos = 0usize;
-        while let Some(rel) = text[pos..].find(Self::MARK) {
-            let after_start = pos + rel + 1;
-            let Some(end_rel) = text[after_start..].find(Self::MARK) else {
+        let mark_len = self.mark.len_utf8();
+        while let Some(rel) = text[pos..].find(self.mark) {
+            let after_start = pos + rel + mark_len;
+            let Some(end_rel) = text[after_start..].find(self.mark) else {
                 break;
             };
             let token = &text[after_start..after_start + end_rel];
@@ -623,7 +647,7 @@ impl Sheet {
                     *counts.entry(id).or_default() += 1;
                 }
             }
-            pos = after_start + end_rel + 1;
+            pos = after_start + end_rel + mark_len;
         }
     }
 
@@ -686,6 +710,17 @@ impl Sheet {
         allowed
     }
 
+    fn all_hoisted(&self) -> BTreeSet<usize> {
+        if !self.enabled {
+            return BTreeSet::new();
+        }
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(id, e)| e.class_name.is_some().then_some(id))
+            .collect()
+    }
+
     /// Resolve all placeholder tokens in `text`, recording any hoisted class IDs used
     /// and, for region scripts only, breakpoints for remapping byte offsets.
     fn resolve_mapped(
@@ -695,23 +730,24 @@ impl Sheet {
         used: &mut BTreeSet<usize>,
         record_offsets: bool,
     ) -> (String, Vec<(usize, usize)>) {
-        if !text.contains(Self::MARK) {
+        if !text.contains(self.mark) {
             return (text.to_owned(), Vec::new());
         }
         let mut out = String::with_capacity(text.len());
         let mut map = Vec::new();
         let mut pos = 0usize;
-        while let Some(rel) = text[pos..].find(Self::MARK) {
+        let mark_len = self.mark.len_utf8();
+        while let Some(rel) = text[pos..].find(self.mark) {
             let start = pos + rel;
             out.push_str(&text[pos..start]);
-            let after_start = start + 1;
-            let Some(end_rel) = text[after_start..].find(Self::MARK) else {
-                out.push(Self::MARK);
+            let after_start = start + mark_len;
+            let Some(end_rel) = text[after_start..].find(self.mark) else {
+                out.push(self.mark);
                 pos = after_start;
                 break;
             };
             let token = &text[after_start..after_start + end_rel];
-            let next_pos = after_start + end_rel + 1;
+            let next_pos = after_start + end_rel + mark_len;
             let kind = token.as_bytes().first().copied();
             let id = token.get(1..).and_then(|s| s.parse::<usize>().ok());
             match (kind, id.and_then(|i| self.entries.get(i).map(|e| (i, e)))) {
@@ -788,9 +824,9 @@ impl Sheet {
                     }
                 }
                 _ => {
-                    out.push(Self::MARK);
+                    out.push(self.mark);
                     out.push_str(token);
-                    out.push(Self::MARK);
+                    out.push(self.mark);
                 }
             }
             if record_offsets {
@@ -813,9 +849,9 @@ impl Sheet {
     }
 
     fn install(&self, mut html: String, used: &BTreeSet<usize>) -> String {
-        if let Some(start) = html.find(Self::SHEET_SLOT) {
+        if let Some(start) = html.find(&self.sheet_slot) {
             let rules = crate::sanitize::escape_inline_style(&self.rules_css(used));
-            html.replace_range(start..start + Self::SHEET_SLOT.len(), &rules);
+            html.replace_range(start..start + self.sheet_slot.len(), &rules);
         }
         html
     }
@@ -867,19 +903,31 @@ impl Sheet {
         files: &mut BTreeMap<String, Vec<u8>>,
         region_scripts: &mut BTreeMap<String, crate::regions::Document>,
         data_activations: &mut BTreeMap<String, std::ops::Range<usize>>,
+        uniform_hoist: bool,
     ) {
         self.finalize();
-        if self.entries.is_empty() && !files.values().any(|b| b.contains(&(Self::MARK as u8))) {
+        let mut mark_buf = [0u8; 4];
+        let mark_bytes = self.mark.encode_utf8(&mut mark_buf).as_bytes();
+        let has_mark = |b: &[u8]| b.windows(mark_bytes.len()).any(|w| w == mark_bytes);
+        if self.entries.is_empty() && !files.values().any(|b| has_mark(b)) {
             return;
         }
+        let shared_allowed = uniform_hoist.then(|| self.all_hoisted());
         for (file, bytes) in files.iter_mut() {
-            if !bytes.contains(&(Self::MARK as u8)) {
+            if !has_mark(bytes) {
                 continue;
             }
             let Ok(html) = std::str::from_utf8(bytes) else {
                 continue;
             };
-            let allowed = self.doc_allowed(html);
+            let per_doc;
+            let allowed = match &shared_allowed {
+                Some(shared) => shared,
+                None => {
+                    per_doc = self.doc_allowed(html);
+                    &per_doc
+                }
+            };
             let mut used = BTreeSet::new();
             let resolved = if let Some(doc) = region_scripts.get_mut(file) {
                 let act_start = doc.activation.start.min(html.len());
@@ -1050,6 +1098,43 @@ mod tests {
         assert!(
             !live_html.contains(";\"+\""),
             "adjacent static JS style literals must be folded"
+        );
+    }
+
+    #[test]
+    fn css_sheet_survives_ascii_group_separator_in_plan_strings() {
+        let mut src = String::from(
+            "fn stripCtrl(s: string) -> string = s.replaceAll(\"\\u001d\", \"\")\n\
+             component App:\n  state raw = \"hello\"\n  action set(v: string):\n    raw = v\n  view:\n    column padding=24 gap=16:\n      input value=raw input=set aria-label=\"Raw\"\n      text stripCtrl(raw)\n",
+        );
+        for i in 0..8 {
+            src.push_str(&format!(
+                "      column padding=20 gap=8 background-color=\"#ffffff\" border-radius=12 border-width=1 border-color=\"#e7e5e4\":\n        text \"Card {i}\" font-size=16 font-weight=700 color=\"#1c1917\"\n"
+            ));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("app.json"),
+            r#"{"name":"Ctrl","app":{"id":"test.ctrl","name":"Ctrl"}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("app.contract"), &src).unwrap();
+        let out = dir.path().join("out");
+        let res = crate::build(&crate::Build {
+            app: dir.path().into(),
+            out: out.clone(),
+            development: false,
+            fragment: None,
+        });
+        assert_eq!(res.exit_code, 0, "{:?}", res.findings);
+        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(
+            html.contains(".e0{"),
+            "css_sheet must fall back to a collision-free marker instead of disabling hoisting"
+        );
+        assert!(
+            !html.contains('\u{E000}'),
+            "fallback marker must be fully resolved out of output HTML"
         );
     }
 }
