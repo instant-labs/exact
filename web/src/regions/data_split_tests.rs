@@ -182,9 +182,15 @@ fn data_split_failures(result: &Envelope, out: &Path) -> Result<Reading, Vec<Str
                 .into_iter()
                 .filter(|statement| statement.len() >= 64)
                 .collect();
-            for url in templates.values() {
+            for (route, url) in &templates {
                 let module = String::from_utf8(read(url)).unwrap();
-                if !module.starts_with("export default function(regionScript,regionLibrary){") {
+                let is_group = route.starts_with(super::super::data_arms::GROUP_PREFIX);
+                if is_group {
+                    if !module.starts_with(super::super::data_arms::ARM_EXPORT) {
+                        failures.push(format!("{url} is not a group arm module"));
+                    }
+                } else if !module.starts_with("export default function(regionScript,regionLibrary){")
+                {
                     failures.push(format!("{url} does not receive the shared library"));
                 }
                 if shared
@@ -1259,5 +1265,202 @@ fn external_script_uniform_css_hoisting_shares_activation_across_parameterized_p
         alpha.contains(r#"<link rel="modulepreload" href="/regions/"#)
             && beta.contains(r#"<link rel="modulepreload" href="/regions/"#),
         "both parameterized pages must share the data_split item route module despite different HTML style counts"
+    );
+}
+
+#[test]
+fn multi_route_group_arms_split_only_for_matching_routes() {
+    let mut research_body = String::new();
+    for i in 0..220 {
+        research_body.push_str(&format!(
+            "          text \"Research card entry number {i} with distinct copy for shared multi-route group splitting across research routes\"\n"
+        ));
+    }
+    let mut tld_body = String::new();
+    for i in 0..30 {
+        tld_body.push_str(&format!(
+            "          text \"TLD section entry number {i} for single-route derived tool splitting\"\n"
+        ));
+    }
+    let source = format!(
+        concat!(
+            "routes nav:\n",
+            "  home \"/\" render=build\n",
+            "  homeResults \"/_product/home\" render=build\n",
+            "  research \"/research\" render=build\n",
+            "  researchResults \"/_product/research\" render=build\n",
+            "  tld \"/tld\" render=build\n",
+            "  notfound render=build\n",
+            "component App:\n",
+            "  state open = false\n",
+            "  derive tool = top(nav).name.endsWith(\"Results\") ? top(nav).name.slice(0, -7) : top(nav).name\n",
+            "  action follow(url: string):\n",
+            "    nav = go(nav, url)\n",
+            "  action toggle:\n",
+            "    open = !open\n",
+            "    focus(\"toggle-btn\")\n",
+            "  view:\n",
+            "    column navigationKey=`${{top(nav).id}}` navigate=follow:\n",
+            "      button \"Toggle\" id=\"toggle-btn\" press=toggle\n",
+            "      if tool == \"research\" && open:\n",
+            "        column:\n",
+            "{research_body}",
+            "      if tool == \"tld\":\n",
+            "        column:\n",
+            "{tld_body}",
+            "      if tool != \"notfound\":\n",
+            "        text \"Shared chrome\"\n",
+        ),
+        research_body = research_body,
+        tld_body = tld_body,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        r#"{"name":"Groups","app":{"id":"test.groups","name":"Groups"},"web_routes":{"external_script":true}}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
+    let (result, out) = publish_at(
+        dir.path(),
+        ColdEntries::Automatic,
+        PublicationWork::default(),
+    );
+    let site = out.path().join("site");
+    let reading = data_split_failures(&result, &site).unwrap();
+    assert!(
+        reading.views.contains("tld"),
+        "derived single-route tool == \"tld\" must split into tld module: {reading:?}"
+    );
+    assert!(
+        reading.views.contains("$group:research+researchResults"),
+        "derived two-route conjunction tool == \"research\" && open must split into group chunk: {reading:?}"
+    );
+    assert!(
+        !reading
+            .views
+            .iter()
+            .any(|v| v.contains("home") && v.contains("tld")),
+        "near-universal tool != \"notfound\" (5/6 routes) must stay in shared library: {reading:?}"
+    );
+    let templates = result.result["regions"]["templates"]
+        .as_object()
+        .unwrap();
+    let group_url = templates["$group:research+researchResults"]
+        .as_str()
+        .unwrap();
+    let home_html = std::fs::read_to_string(site.join("index.html")).unwrap();
+    let research_html = std::fs::read_to_string(site.join("research/index.html")).unwrap();
+    let research_results_html =
+        std::fs::read_to_string(site.join("_product/research/index.html")).unwrap();
+    let group_preload = format!(r#"<link rel="modulepreload" href="{group_url}""#);
+    assert!(
+        !home_html.contains(&group_preload),
+        "home document must not preload the research group chunk"
+    );
+    assert!(
+        research_html.contains(&group_preload) && research_results_html.contains(&group_preload),
+        "both research and researchResults documents must preload the shared research group chunk"
+    );
+    let continuation_path = result.result["regions"]["continuation"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches('/');
+    let runtime = std::fs::read_to_string(site.join(continuation_path)).unwrap();
+    assert!(
+        !runtime.contains("Research card entry number 0"),
+        "research group body must move out of shared runtime library"
+    );
+    assert!(
+        !runtime.contains("TLD section entry number 0"),
+        "tld body must move out of shared runtime library"
+    );
+    assert!(
+        runtime.contains("const regionGroups="),
+        "runtime must carry regionGroups for history restoration"
+    );
+}
+
+#[test]
+fn cooperative_cold_adopt_yields_across_boot_phases_with_boot_queue() {
+    let source = concat!(
+        "type Device = { width: number, pointer: string }\n",
+        "routes nav:\n",
+        "  home \"/\" render=build\n",
+        "  about \"/about\" render=build\n",
+        "  notfound render=build\n",
+        "component App:\n",
+        "  resource device = exactViewport() as shape Device\n",
+        "  state query = \"\"\n",
+        "  state note = \"\"\n",
+        "  state items: string[] = [\"alpha\", \"beta\"]\n",
+        "  action setQuery(v: string):\n",
+        "    query = v\n",
+        "  action pick:\n",
+        "    if device.width < 640:\n",
+        "      note = \"phone\"\n",
+        "    else:\n",
+        "      note = \"desktop\"\n",
+        "  action follow(url: string):\n",
+        "    nav = go(nav, url)\n",
+        "  view:\n",
+        "    column navigationKey=`${top(nav).id}` navigate=follow:\n",
+        "      input type=\"search\" value=query input=setQuery aria-label=\"Search\"\n",
+        "      button \"Pick\" press=pick\n",
+        "      text note\n",
+        "      if top(nav).name == \"home\":\n",
+        "        column:\n",
+        "          for item in items key=item:\n",
+        "            text item\n",
+        "      if top(nav).name == \"about\":\n",
+        "        text \"About page\"\n",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        r#"{"name":"Yield","app":{"id":"test.yield","name":"Yield"},"web_routes":{"external_script":true}}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
+    let (result, out) = publish_at(
+        dir.path(),
+        ColdEntries::Automatic,
+        PublicationWork::default(),
+    );
+    let site = out.path().join("site");
+    let continuation_path = result.result["regions"]["continuation"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches('/');
+    let runtime = std::fs::read_to_string(site.join(continuation_path)).unwrap();
+    let templates = result.result["regions"]["templates"]
+        .as_object()
+        .unwrap();
+    let home_path = templates["home"].as_str().unwrap().trim_start_matches('/');
+    let home = std::fs::read_to_string(site.join(home_path)).unwrap();
+    assert!(
+        home.contains("export default async function("),
+        "routed coldAdopt module must export an async default activator"
+    );
+    assert_eq!(
+        home.matches("scheduler?.yield").count(),
+        2,
+        "routed coldAdopt module must yield between init, view(), and coldAdopt patch"
+    );
+    assert!(
+        !home.contains("/*cold-adopt-yield*/"),
+        "internal yield placeholder must not remain in emitted JS"
+    );
+    assert!(
+        home.contains("if(!r._viewportReveal)await "),
+        "yields must stay synchronous when a paint guard owns _viewportReveal"
+    );
+    assert!(
+        runtime.contains("await m.default(regionScript") && runtime.contains("door.held=null;"),
+        "runtime must keep the click door attached until async activation finishes"
+    );
+    assert!(
+        runtime.contains("$bootQueue") && home.contains("$bootQueue"),
+        "cooperative boot must guard turn() and platformSample(false) with $bootQueue across yields"
     );
 }

@@ -30,42 +30,94 @@ const SCRIPT_END: &str = "})();</script>";
 /// press gets back the values its fields held when it was pressed, a later one only the edits made
 /// since the press before it, and after the last a field edited since gets what it holds now, each
 /// change delivered as the input it was. Any other field keeps what the presses left in it.
-fn runtime(library: Option<&str>) -> String {
+fn runtime(
+    library: Option<&str>,
+    route_groups: &BTreeMap<&str, Vec<&str>>,
+    async_open: bool,
+) -> String {
+    let groups_decl = if route_groups.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "const regionGroups={};",
+            serde_json::to_string(route_groups).unwrap()
+        )
+    };
+    let groups_push = if route_groups.is_empty() {
+        ""
+    } else {
+        "for(const g of regionGroups[e?.[1]]??[])if(!routes.includes(g))routes.push(g);"
+    };
+    let argument = if library.is_some() {
+        ",regionLibrary"
+    } else {
+        ""
+    };
+    let open_body = if async_open {
+        format!(
+            concat!(
+                "return regionOpening??=Promise.all(routes.map(regionModule)).then(async([m])=>{{",
+                "const r=regionScript.parentElement,map=regionScript.previousElementSibling,",
+                "put=(values,was)=>{{for(const[i,[n,value,checked]]of values.entries())",
+                "if(n.isConnected&&(n.value!==value||n.checked!==checked)&&!(was?.[i]?.[1]===value&&was[i][2]===checked)){{",
+                "n.value=value;n.checked=checked;",
+                "for(const type of['input','change'])n.dispatchEvent(new Event(type,{{bubbles:true}}));}}}};",
+                "if(map?.type==='importmap')map.remove();r.exactLaunchScript?.remove();",
+                "await m.default(regionScript{argument});",
+                "if(!r.isConnected)return;",
+                "const held=door.held,now=door.values();",
+                "r.removeEventListener('click',door,true);door.held=null;",
+                "let last;for(const[n,values]of held){{put(values,last);last=values;if(n.isConnected&&r.contains(n))n.click();}}",
+                "if(last)put(now,last);}},error=>{{regionOpening=null;throw error;}});}}"
+            ),
+            argument = argument,
+        )
+    } else {
+        format!(
+            concat!(
+                "return regionOpening??=Promise.all(routes.map(regionModule)).then(([m])=>{{",
+                "const r=regionScript.parentElement,held=door.held,map=regionScript.previousElementSibling,",
+                "now=door.values(),put=(values,was)=>{{for(const[i,[n,value,checked]]of values.entries())",
+                "if(n.isConnected&&(n.value!==value||n.checked!==checked)&&!(was?.[i]?.[1]===value&&was[i][2]===checked)){{",
+                "n.value=value;n.checked=checked;",
+                "for(const type of['input','change'])n.dispatchEvent(new Event(type,{{bubbles:true}}));}}}};",
+                "r.removeEventListener('click',door,true);door.held=null;",
+                "if(map?.type==='importmap')map.remove();r.exactLaunchScript?.remove();",
+                "m.default(regionScript{argument});",
+                "let last;for(const[n,values]of held){{put(values,last);last=values;if(n.isConnected&&r.contains(n))n.click();}}",
+                "if(last)put(now,last);}},error=>{{regionOpening=null;throw error;}});}}"
+            ),
+            argument = argument,
+        )
+    };
     format!(
         concat!(
             "{library}const regionLoaded=globalThis.__exactLoaded=new Map(),regionLoads=new Map();",
             "function regionModule(name){{let load=regionLoads.get(name);if(!load){{",
             "load=import(regionPaths[name]).then(m=>{{regionLoaded.set(name,m);return m}},",
             "e=>{{regionLoads.delete(name);throw e}});regionLoads.set(name,load);}}return load}}",
-            "let regionOpening=null;",
+            "let regionOpening=null;{groups_decl}",
             "export default function(regionScript,routes,door){{",
             "const rs=(globalThis.navigation?navigation.currentEntry?.getState():history.state)?.router;",
             "const stack=rs?.stack;",
-            "if(Array.isArray(stack))for(const e of stack)",
-            "if(Object.hasOwn(regionPaths,e?.[1])&&!routes.includes(e[1]))routes.push(e[1]);",
+            "if(Array.isArray(stack))for(const e of stack){{",
+            "if(Object.hasOwn(regionPaths,e?.[1])&&!routes.includes(e[1]))routes.push(e[1]);{groups_push}}}",
             "if(Array.isArray(rs?.tabs))for(const t of rs.tabs)",
-            "if(t?.[0]===rs.tab&&Array.isArray(t?.[1]))for(const e of t[1])",
-            "if(Object.hasOwn(regionPaths,e?.[1])&&!routes.includes(e[1]))routes.push(e[1]);",
-            "return regionOpening??=Promise.all(routes.map(regionModule)).then(([m])=>{{",
-            "const r=regionScript.parentElement,held=door.held,map=regionScript.previousElementSibling,",
-            "now=door.values(),put=(values,was)=>{{for(const[i,[n,value,checked]]of values.entries())",
-            "if(n.isConnected&&(n.value!==value||n.checked!==checked)&&!(was?.[i]?.[1]===value&&was[i][2]===checked)){{",
-            "n.value=value;n.checked=checked;",
-            "for(const type of['input','change'])n.dispatchEvent(new Event(type,{{bubbles:true}}));}}}};",
-            "r.removeEventListener('click',door,true);door.held=null;",
-            "if(map?.type==='importmap')map.remove();r.exactLaunchScript?.remove();",
-            "m.default(regionScript{argument});",
-            "let last;for(const[n,values]of held){{put(values,last);last=values;if(n.isConnected&&r.contains(n))n.click();}}",
-            "if(last)put(now,last);}},error=>{{regionOpening=null;throw error;}});}}"
+            "if(t?.[0]===rs.tab&&Array.isArray(t?.[1]))for(const e of t[1]){{",
+            "if(Object.hasOwn(regionPaths,e?.[1])&&!routes.includes(e[1]))routes.push(e[1]);{groups_push}}}",
+            "{open_body}"
         ),
         library = library.unwrap_or_default(),
-        argument = if library.is_some() { ",regionLibrary" } else { "" },
+        groups_decl = groups_decl,
+        groups_push = groups_push,
+        open_body = open_body,
     )
 }
 
 /// The runtime module's own bindings, which shared code may not read as globals.
-const RUNTIME_NAMES: [&str; 5] = [
+const RUNTIME_NAMES: [&str; 6] = [
     "regionPaths",
+    "regionGroups",
     "regionOpening",
     "regionLoaded",
     "regionLoads",
@@ -243,37 +295,57 @@ pub(crate) fn split(
         .into_iter()
         .filter_map(|(route, (module, agrees))| Some((route, module.filter(|_| agrees)?)))
         .collect();
-    let library = match super::data_library::share(&modules, &RUNTIME_NAMES)? {
+    let (library, group_modules) = match super::data_library::share(&modules, &RUNTIME_NAMES)? {
         Some((library, split)) => {
             modules.extend(split);
             let selectors = &census.route_selectors;
             #[cfg(test)]
             let selectors = &seeded(selectors, &census.publication_work);
-            let library = super::data_arms::split(&library, &mut modules, selectors)?;
+            let (library, groups) = super::data_arms::split(&library, &mut modules, selectors)?;
             #[cfg(test)]
             if census.publication_work.duplicate_data_runtime {
                 modules.values_mut().for_each(|m| m.push_str(&library));
             }
-            Some(library)
+            (Some(library), groups)
         }
-        None => None,
+        None => (None, BTreeMap::new()),
     };
     let armed: BTreeSet<&str> = modules
         .iter()
         .filter(|(_, module)| module.contains(super::data_arms::ARM_EXPORT))
         .map(|(route, _)| *route)
         .collect();
+    let async_open = modules.values().any(|m| m.contains("/*cold-adopt-yield*/"));
+    if async_open {
+        const YIELD_STMT: &str = "if(!r._viewportReveal)await (globalThis.scheduler?.yield?scheduler.yield():new Promise(t=>setTimeout(t,0)));if(!r.isConnected)return;";
+        for module in modules.values_mut() {
+            if module.contains("/*cold-adopt-yield*/") {
+                *module = module
+                    .replacen("export default function(", "export default async function(", 1)
+                    .replace("/*cold-adopt-yield*/", YIELD_STMT);
+            }
+        }
+    }
     let mut region_files = Files::new();
-    let mut templates = BTreeMap::new();
+    let mut templates: BTreeMap<&str, String> = BTreeMap::new();
     for (route, module) in &modules {
         templates.insert(*route, chunk(&mut region_files, module));
+    }
+    let mut route_groups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (group_key, module) in &group_modules {
+        templates.insert(group_key.as_str(), chunk(&mut region_files, module));
+        if let Some(members) = super::data_arms::group_members(group_key) {
+            for member in members {
+                route_groups.entry(member).or_default().push(group_key.as_str());
+            }
+        }
     }
     let manifest = serde_json::to_string(&templates).unwrap();
     let runtime = chunk(
         &mut region_files,
         &format!(
             "const regionPaths={manifest};{}",
-            runtime(library.as_deref())
+            runtime(library.as_deref(), &route_groups, async_open)
         ),
     );
     let integrity: BTreeMap<_, _> = region_files
@@ -305,7 +377,8 @@ pub(crate) fn split(
             );
             continue;
         };
-        // Its own module, and the module of each route below it that holds a view of its own.
+        // Its own module, any ancestor route holding a view of its own, and any shared
+        // route-group module this route belongs to.
         let mut routes: Vec<(&str, &str)> = vec![];
         for name in chain(plan, index) {
             let Some(path) = templates.get(name) else {
@@ -313,6 +386,15 @@ pub(crate) fn split(
             };
             if routes.is_empty() || armed.contains(name) {
                 routes.push((name, path));
+            }
+            if let Some(groups) = route_groups.get(name) {
+                for &group_key in groups {
+                    if !routes.iter().any(|(n, _)| *n == group_key) {
+                        if let Some(gpath) = templates.get(group_key) {
+                            routes.push((group_key, gpath));
+                        }
+                    }
+                }
             }
         }
         let boot = boot(&runtime, &routes);

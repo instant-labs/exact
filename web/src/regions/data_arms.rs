@@ -30,6 +30,10 @@ pub(super) const ARM_EXPORT: &str = "export function regionArm($a){";
 const VISIT: &str = "routeTop";
 /// The least view code worth a fetch of its own.
 pub(super) const ARM_BYTES: usize = 1_024;
+/// Prefix naming a shared multi-route arm chunk in `regionPaths`.
+pub(super) const GROUP_PREFIX: &str = "$group:";
+/// Minimum exclusive view bytes to justify a separate shared group chunk fetch.
+pub(super) const GROUP_ARM_BYTES: usize = 32_768;
 const HEAD: &str = "function regionLibrary($c){";
 /// The names the moved views add to the library and read from the runtime module.
 const NAMES: [&str; 8] = [
@@ -107,6 +111,344 @@ pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
     selects.then_some(name)
 }
 
+/// Member route names encoded in a `"$group:a+b"` target key.
+pub(super) fn group_members(target: &str) -> Option<impl Iterator<Item = &str>> {
+    target.strip_prefix(GROUP_PREFIX).map(|rest| rest.split('+'))
+}
+
+/// The route or route-group target a `when` region's test restricts its `yes` arm to.
+///
+/// Returns a single route name when only one route can enter the arm, or `"$group:r1+r2+..."`
+/// when a strict subset (at most half of the app's routes) can enter it. Uses a sound
+/// three-valued abstract interpreter over `top(nav).name` so derived route helpers (such as
+/// `tool == "research"`) and conjunctions (`(tool == "a" || tool == "b") && flag`) split cleanly.
+pub(crate) fn route_target(plan: &Plan, region: usize) -> Option<String> {
+    if let Some(route) = route_test(plan, region) {
+        return Some(route.to_owned());
+    }
+    let router = u64::from(plan.router?.0);
+    let row = &plan.regions[region];
+    if row.kind != RegionKind::When || plan.routes.len() < 2 {
+        return None;
+    }
+    let route_names: Vec<&str> = plan
+        .routes
+        .iter()
+        .map(|r| plan.str(r.name))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if route_names.len() < 2 {
+        return None;
+    }
+    let mut allowed = Vec::new();
+    for &route_name in &route_names {
+        let mut budget = 256usize;
+        if eval_route_code(plan, row.subject, router, route_name, 0, &mut budget)
+            != RouteVal::Bool(false)
+        {
+            allowed.push(route_name);
+        }
+    }
+    if allowed.is_empty() || allowed.len() >= route_names.len() {
+        return None;
+    }
+    if allowed.len() == 1 {
+        return Some(allowed[0].to_owned());
+    }
+    if allowed.len() * 2 <= route_names.len() {
+        return Some(format!("{GROUP_PREFIX}{}", allowed.join("+")));
+    }
+    None
+}
+
+#[derive(Clone, PartialEq)]
+enum RouteVal {
+    Str(String),
+    Bool(bool),
+    Num(f64),
+    Router,
+    TopEntry,
+    Unknown,
+}
+
+fn slice_str(s: &str, start: f64, end: f64) -> Option<String> {
+    if !start.is_finite() || !end.is_finite() {
+        return None;
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let len = chars.len() as isize;
+    let clamp = |n: f64| -> usize {
+        let i = n.trunc() as isize;
+        let resolved = if i < 0 { len + i } else { i };
+        resolved.clamp(0, len) as usize
+    };
+    let a = clamp(start);
+    let b = clamp(end);
+    if a >= b {
+        Some(String::new())
+    } else {
+        Some(chars[a..b].iter().collect())
+    }
+}
+
+fn eval_route_code(
+    plan: &Plan,
+    code: exact_plan::Code,
+    router: u64,
+    route_name: &str,
+    depth: u8,
+    budget: &mut usize,
+) -> RouteVal {
+    if depth >= 6 || *budget == 0 {
+        return RouteVal::Unknown;
+    }
+    let Ok(ops) = exact_plan::bytecode::instructions(plan.code(code)).collect::<Result<Vec<_>, _>>()
+    else {
+        return RouteVal::Unknown;
+    };
+    eval_route_from(
+        plan,
+        &ops,
+        0,
+        Vec::new(),
+        Vec::new(),
+        router,
+        route_name,
+        depth,
+        budget,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_route_from(
+    plan: &Plan,
+    ops: &[exact_plan::bytecode::Instruction],
+    mut idx: usize,
+    mut stack: Vec<RouteVal>,
+    mut locals: Vec<RouteVal>,
+    router: u64,
+    route_name: &str,
+    depth: u8,
+    budget: &mut usize,
+) -> RouteVal {
+    let jump_to = |pc: usize| ops.binary_search_by_key(&pc, |i| i.pc).ok();
+    while idx < ops.len() {
+        if *budget == 0 {
+            return RouteVal::Unknown;
+        }
+        *budget -= 1;
+        let inst = ops[idx];
+        idx += 1;
+        match inst.op {
+            O::Str => stack.push(RouteVal::Str(plan.str(StrId(inst.args[0] as u32)).to_owned())),
+            O::Bool => stack.push(RouteVal::Bool(inst.args[0] != 0)),
+            O::Number => stack.push(RouteVal::Num(inst.number)),
+            O::Unit | O::None | O::LoadResource | O::PendingResource | O::FailedResource
+            | O::FailureResource | O::PendingMutation | O::FailedMutation | O::FailureMutation
+            | O::HasMoreResource | O::CappedResource | O::FailedMoreResource
+            | O::PendingMoreResource | O::FailureMoreResource | O::CurrentResource
+            | O::LoadItem | O::LoadIndex | O::LoadBound | O::LoadParam => {
+                stack.push(RouteVal::Unknown);
+            }
+            O::Some | O::Unwrap => {
+                let Some(_) = stack.pop() else {
+                    return RouteVal::Unknown;
+                };
+                stack.push(RouteVal::Unknown);
+            }
+            O::LoadSlot => {
+                if inst.args[0] == router {
+                    stack.push(RouteVal::Router);
+                } else {
+                    stack.push(RouteVal::Unknown);
+                }
+            }
+            O::LoadDerive => {
+                let d_idx = inst.args[0] as usize;
+                let val = plan
+                    .derives
+                    .get(d_idx)
+                    .filter(|d| d.owner.is_none())
+                    .map(|d| eval_route_code(plan, d.body, router, route_name, depth + 1, budget))
+                    .unwrap_or(RouteVal::Unknown);
+                stack.push(val);
+            }
+            O::Field => {
+                let Some(rec) = stack.pop() else {
+                    return RouteVal::Unknown;
+                };
+                match (rec, inst.args[0]) {
+                    (RouteVal::TopEntry, 1) => stack.push(RouteVal::Str(route_name.to_owned())),
+                    _ => stack.push(RouteVal::Unknown),
+                }
+            }
+            O::Not => {
+                let Some(v) = stack.pop() else {
+                    return RouteVal::Unknown;
+                };
+                match v {
+                    RouteVal::Bool(b) => stack.push(RouteVal::Bool(!b)),
+                    _ => stack.push(RouteVal::Unknown),
+                }
+            }
+            O::Neg => {
+                let Some(v) = stack.pop() else {
+                    return RouteVal::Unknown;
+                };
+                match v {
+                    RouteVal::Num(n) => stack.push(RouteVal::Num(-n)),
+                    _ => stack.push(RouteVal::Unknown),
+                }
+            }
+            O::Eq | O::Ne => {
+                let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
+                    return RouteVal::Unknown;
+                };
+                let eq = match (&a, &b) {
+                    (RouteVal::Str(x), RouteVal::Str(y)) => Some(x == y),
+                    (RouteVal::Bool(x), RouteVal::Bool(y)) => Some(x == y),
+                    (RouteVal::Num(x), RouteVal::Num(y)) => Some(x == y),
+                    _ => None,
+                };
+                stack.push(match eq {
+                    Some(v) => RouteVal::Bool(if inst.op == O::Eq { v } else { !v }),
+                    None => RouteVal::Unknown,
+                });
+            }
+            O::Add | O::Sub | O::Mul | O::Div | O::Rem | O::Lt | O::Le | O::Gt | O::Ge
+            | O::Concat => {
+                if stack.len() < 2 {
+                    return RouteVal::Unknown;
+                }
+                stack.pop();
+                stack.pop();
+                stack.push(RouteVal::Unknown);
+            }
+            O::List => {
+                let n = inst.args[0] as usize;
+                if stack.len() < n {
+                    return RouteVal::Unknown;
+                }
+                stack.truncate(stack.len() - n);
+                stack.push(RouteVal::Unknown);
+            }
+            O::Record => {
+                let n = plan.type_(exact_plan::TypesId(inst.args[0] as u32)).fields.len as usize;
+                if stack.len() < n {
+                    return RouteVal::Unknown;
+                }
+                stack.truncate(stack.len() - n);
+                stack.push(RouteVal::Unknown);
+            }
+            O::Pop => {
+                if stack.pop().is_none() {
+                    return RouteVal::Unknown;
+                }
+            }
+            O::BindLocal => {
+                let Some(v) = stack.pop() else {
+                    return RouteVal::Unknown;
+                };
+                locals.push(v);
+            }
+            O::LoadLocal => {
+                let Some(v) = locals.get(inst.args[0] as usize) else {
+                    return RouteVal::Unknown;
+                };
+                stack.push(v.clone());
+            }
+            O::DropLocal => {
+                if locals.pop().is_none() {
+                    return RouteVal::Unknown;
+                }
+            }
+            O::Jump => {
+                let Some(target) = jump_to(inst.args[0] as usize) else {
+                    return RouteVal::Unknown;
+                };
+                idx = target;
+            }
+            O::JumpIfFalse => {
+                let Some(cond) = stack.pop() else {
+                    return RouteVal::Unknown;
+                };
+                let Some(target) = jump_to(inst.args[0] as usize) else {
+                    return RouteVal::Unknown;
+                };
+                match cond {
+                    RouteVal::Bool(true) => {}
+                    RouteVal::Bool(false) => idx = target,
+                    _ => {
+                        let a = eval_route_from(
+                            plan,
+                            ops,
+                            idx,
+                            stack.clone(),
+                            locals.clone(),
+                            router,
+                            route_name,
+                            depth,
+                            budget,
+                        );
+                        let b = eval_route_from(
+                            plan,
+                            ops,
+                            target,
+                            stack,
+                            locals,
+                            router,
+                            route_name,
+                            depth,
+                            budget,
+                        );
+                        return if a == b { a } else { RouteVal::Unknown };
+                    }
+                }
+            }
+            O::Call => {
+                let Some(f) = Stdlib::from_wire(inst.args[0] as u8) else {
+                    return RouteVal::Unknown;
+                };
+                let arity = f.arity();
+                if stack.len() < arity {
+                    return RouteVal::Unknown;
+                }
+                let args = stack.split_off(stack.len() - arity);
+                let out = match (f, args.as_slice()) {
+                    (Stdlib::Top, [RouteVal::Router]) => RouteVal::TopEntry,
+                    (Stdlib::EndsWith, [RouteVal::Str(s), RouteVal::Str(suf)]) => {
+                        RouteVal::Bool(s.ends_with(suf.as_str()))
+                    }
+                    (Stdlib::StartsWith, [RouteVal::Str(s), RouteVal::Str(pre)]) => {
+                        RouteVal::Bool(s.starts_with(pre.as_str()))
+                    }
+                    (Stdlib::Includes, [RouteVal::Str(s), RouteVal::Str(sub)]) => {
+                        RouteVal::Bool(s.contains(sub.as_str()))
+                    }
+                    (Stdlib::ToLowerCase, [RouteVal::Str(s)]) => {
+                        RouteVal::Str(s.to_lowercase())
+                    }
+                    (Stdlib::ToUpperCase, [RouteVal::Str(s)]) => {
+                        RouteVal::Str(s.to_uppercase())
+                    }
+                    (
+                        Stdlib::Slice,
+                        [RouteVal::Str(s), RouteVal::Num(start), RouteVal::Num(end)],
+                    ) => slice_str(s, *start, *end)
+                        .map(RouteVal::Str)
+                        .unwrap_or(RouteVal::Unknown),
+                    _ => RouteVal::Unknown,
+                };
+                stack.push(out);
+            }
+            O::Return => return stack.pop().unwrap_or(RouteVal::Unknown),
+            _ => return RouteVal::Unknown,
+        }
+    }
+    RouteVal::Unknown
+}
+
 /// The arm `depth` frames out from what stands at `(parent, arm)`: each arm it stands in, by
 /// way of the nodes between, is a frame. The `notfound` screen the compiler writes puts an
 /// author's route branches in an arm of its own, one frame inside the `each` (LLP 1116.009 D2).
@@ -158,15 +500,16 @@ fn parses(source: &str) -> Result<(), String> {
     }
 }
 
-/// Moves each route's view into its module, given each routed module by route name and the
-/// conditionals the view emitted that select a route, and returns the library that remains.
+/// Moves each route's (or route-group's) view into its module, given each routed module by
+/// route name and the conditionals the view emitted that select a route or route group, and
+/// returns the remaining library together with any shared multi-route group modules.
 /// Nothing moves when the library declares no `turn` to refuse with, or binds a name the move
 /// needs.
 pub(super) fn split(
     library: &str,
     modules: &mut BTreeMap<&str, String>,
     selectors: &BTreeMap<(String, String), String>,
-) -> Result<String, String> {
+) -> Result<(String, BTreeMap<String, String>), String> {
     let body = library
         .strip_prefix(HEAD)
         .and_then(|rest| rest.strip_suffix('}'))
@@ -182,7 +525,7 @@ pub(super) fn split(
             && a.statements.iter().any(|s| s.names == [VISIT])
             && !NAMES.iter().chain([&ARMS]).any(|n| taken(n))
     }) else {
-        return Ok(library.to_owned());
+        return Ok((library.to_owned(), BTreeMap::new()));
     };
     let declares: BTreeMap<_, _> = a.declarations().collect();
     let references = a.references();
@@ -194,23 +537,33 @@ pub(super) fn split(
                 .collect()
         })
         .collect();
-    // A route's arms are the top-level functions its recorded conditionals call, each called
-    // nowhere else and selected for no other route.
+    // A route's (or route-group's) arms are the top-level functions its recorded conditionals
+    // call, each called nowhere else and selected for no other target.
     let mut callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     let mut selected: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     let mut sites: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
     for d in &a.dispatches {
-        let Some(route) = selectors.get(&(d.test.clone(), d.callee.clone())) else {
+        let Some(target) = selectors
+            .get(&(d.test.clone(), d.callee.clone()))
+            .or_else(|| selectors.get(&(d.test.replace("$c.", ""), d.callee.clone())))
+        else {
             continue;
         };
-        callees.entry(route).or_default().insert(&d.callee);
-        selected.entry(&d.callee).or_default().insert(route);
+        callees.entry(target.as_str()).or_default().insert(&d.callee);
+        selected.entry(&d.callee).or_default().insert(target.as_str());
         sites.entry(&d.callee).or_default().insert(d.at);
     }
+    let target_ok = |target: &str| -> bool {
+        if let Some(mut members) = group_members(target) {
+            members.all(|r| modules.contains_key(r))
+        } else {
+            modules.contains_key(target)
+        }
+    };
     let roots: BTreeMap<&str, Vec<usize>> = callees
         .iter()
-        .filter(|(route, _)| modules.contains_key::<str>(route))
-        .map(|(route, callees)| {
+        .filter(|(target, _)| target_ok(target))
+        .map(|(target, callees)| {
             let arms = callees.iter().filter_map(|callee| {
                 let at = *declares.get(callee)?;
                 let only = a.bound[*callee]
@@ -219,7 +572,7 @@ pub(super) fn split(
                 (only && selected[callee].len() == 1 && a.statements[at].hoisted && at != turn)
                     .then_some(at)
             });
-            (*route, arms.collect())
+            (*target, arms.collect())
         })
         .filter(|(_, arms): &(&str, Vec<usize>)| !arms.is_empty())
         .collect();
@@ -230,22 +583,25 @@ pub(super) fn split(
     let base = reach(&edges, &entries, |i| arms.contains(&i));
     let reached: BTreeMap<&str, BTreeSet<usize>> = roots
         .iter()
-        .map(|(route, at)| (*route, reach(&edges, at, |i| arms.contains(&i))))
+        .map(|(target, at)| (*target, reach(&edges, at, |i| arms.contains(&i))))
         .collect();
     let (mut moved, mut stubs, mut context) = (BTreeSet::new(), BTreeMap::new(), BTreeMap::new());
-    'routes: for (route, at) in &roots {
-        let own: BTreeSet<usize> = reached[route]
+    let mut group_modules: BTreeMap<String, String> = BTreeMap::new();
+    'routes: for (target, at) in &roots {
+        let is_group = target.starts_with(GROUP_PREFIX);
+        let own: BTreeSet<usize> = reached[target]
             .iter()
             .copied()
             .filter(|i| !base.contains(i))
-            .filter(|i| !reached.iter().any(|(r, set)| r != route && set.contains(i)))
+            .filter(|i| !reached.iter().any(|(r, set)| r != target && set.contains(i)))
             .filter(|&i| a.statements[i].hoisted || !a.statements[i].live)
             .collect();
         let bytes: usize = own
             .iter()
             .map(|&i| a.statements[i].end - a.statements[i].start)
             .sum();
-        if bytes < ARM_BYTES {
+        let min_bytes = if is_group { GROUP_ARM_BYTES } else { ARM_BYTES };
+        if bytes < min_bytes {
             continue;
         }
         let mut reads = BTreeMap::new();
@@ -273,19 +629,24 @@ pub(super) fn split(
             .map(|&i| a.statements[i].names[0].as_str())
             .collect();
         text.push_str(&format!("return{{{}}}}}", names.join(",")));
-        let module = modules
-            .get_mut::<str>(route)
-            .expect("a route with an arm has a module");
-        module.push_str(&text);
-        parses(module)?;
+        if is_group {
+            parses(&text)?;
+            group_modules.insert((*target).to_owned(), text);
+        } else {
+            let module = modules
+                .get_mut::<str>(target)
+                .expect("a route with an arm has a module");
+            module.push_str(&text);
+            parses(module)?;
+        }
         for (name, written) in reads {
             *context.entry(name).or_insert(false) |= written;
         }
         moved.extend(own);
-        stubs.extend(at.iter().map(|&i| (i, *route)));
+        stubs.extend(at.iter().map(|&i| (i, *target)));
     }
     if stubs.is_empty() {
-        return Ok(library.to_owned());
+        return Ok((library.to_owned(), BTreeMap::new()));
     }
     let fields: Vec<String> = context
         .iter()
@@ -344,7 +705,7 @@ pub(super) fn split(
     }
     out.push('}');
     parses(&out)?;
-    Ok(out)
+    Ok((out, group_modules))
 }
 
 /// The routes whose module holds their view, in a publication's runtime.
