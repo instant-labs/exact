@@ -1379,6 +1379,18 @@ fn multi_route_group_arms_split_only_for_matching_routes() {
         runtime.contains("const regionGroups="),
         "runtime must carry regionGroups for history restoration"
     );
+    assert!(
+        runtime.contains("if(routeTop()[1]!==o[1])regionVisit++;"),
+        "deferred turns must only cancel on actual route changes, not same-route updates"
+    );
+    assert!(
+        runtime.contains("t===regionVisit&&(tr!==true||u===location.href)"),
+        "non-traversal deferred turns must not drop when a same-route timer updates location.href"
+    );
+    assert!(
+        runtime.contains("if(tr===true)routeRestore();"),
+        "deferred link navigations (tr==='link') must not call routeRestore()"
+    );
 }
 
 #[test]
@@ -1454,6 +1466,10 @@ fn cooperative_cold_adopt_yields_across_boot_phases_with_boot_queue() {
     assert!(
         home.contains("if(!r._viewportReveal)await "),
         "yields must stay synchronous when a paint guard owns _viewportReveal"
+    );
+    assert!(
+        home.contains("new MessageChannel()"),
+        "cooperative yield fallback must use MessageChannel before setTimeout so fake clocks do not stall WebKit"
     );
     assert!(
         runtime.contains("await m.default(regionScript") && runtime.contains("door.held=null;"),

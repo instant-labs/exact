@@ -677,8 +677,8 @@ pub(super) fn split(
         if i + 1 == a.statements.len() {
             out.push_str(concat!(
                 "function turn(...a){const o=routeTop(),v=regionTurn(...a),p=v==='CommitRefused'&&turn.error?.regionPending;",
-                "if(routeTop()!==o)regionVisit++;if(!p)return v;const t=++regionVisit,u=location.href,tr=traversing;regionEntry=historyEntry().key;",
-                "p.then(()=>t===regionVisit&&u===location.href&&(tr?(traversing=tr,(()=>{try{turn(...a);}finally{traversing=false;}routeRestore();})()):turn(...a)),e=>console.error(e));return 'Deferred'}",
+                "if(routeTop()[1]!==o[1])regionVisit++;if(!p)return v;const t=++regionVisit,u=location.href,tr=traversing;regionEntry=historyEntry().key;",
+                "p.then(()=>t===regionVisit&&(tr!==true||u===location.href)&&(tr?(traversing=tr,(()=>{try{turn(...a);}finally{traversing=false;}if(tr===true)routeRestore();})()):turn(...a)),e=>console.error(e));return 'Deferred'}",
                 "let regionScope,regionVisit=0,regionEntry;addEventListener('popstate',()=>{const k=historyEntry().key;if(!globalThis.navigation||k!==regionEntry){regionEntry=k;regionVisit++;}});",
                 "const regionArms=new Map();",
                 "function regionArm(name){let f=regionArms.get(name);if(!f){const m=regionLoaded.get(name);",

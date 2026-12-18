@@ -1427,8 +1427,13 @@ pub(crate) fn script(
                     "function platformSample(first=false){platformFrame=null;if(!r.isConnected)platformRetire();if(hidden||!first&&$bootQueue)return;",
                     1,
                 );
+                let refresh_refs = if js.contains("mountedReferences([]);") {
+                    "mountedReferences([]);"
+                } else {
+                    ""
+                };
                 js.push_str(&format!(
-                    "let _bq=null;if({}){{$bootQueue=[];try{{/*cold-adopt-yield*/const _cv=view();/*cold-adopt-yield*/coldAdopt=true;try{{patch(r,_cv);}}finally{{coldAdopt=false;}}}}finally{{_bq=$bootQueue;$bootQueue=null;}}}}else {}",
+                    "let _bq=null;if({}){{$bootQueue=[];try{{/*cold-adopt-yield*/const _cv=view();/*cold-adopt-yield*/coldAdopt=true;try{{patch(r,_cv);}}finally{{coldAdopt=false;}}{refresh_refs}}}finally{{_bq=$bootQueue;$bootQueue=null;}}}}else {}",
                     cond.join("&&"),
                     crate::routes::requests::adopt(plan),
                 ));
