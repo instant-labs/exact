@@ -116,7 +116,24 @@ pub(crate) fn instances(
     } else {
         runtime
     };
-    let runtime = if framed_slots {
+    let fast_route_key = !census.development
+        && (plan.facts.tx_split || (!visit_state(plan) && plan.nodes.len() >= 48))
+        && runtime.contains("function routeLocal(slot,key){");
+    let runtime = if fast_route_key {
+        checked_route_hooks(
+            runtime,
+            &[
+                (
+                    "function routeLocal(slot,key){",
+                    "const routeKeys=new Map();function routeKey(slot,key){const d=routeDepth[slot];if(!key||d===0)return '['+slot+',[]]';if(d<0)return '['+slot+','+key+']';let m=routeKeys.get(key);if(!m){if(routeKeys.size>2048)routeKeys.clear();routeKeys.set(key,m=[]);}let p=m[d];if(p===undefined)m[d]=p=JSON.stringify(JSON.parse(key).slice(0,d));return '['+slot+','+p+']';}\nfunction routeLocal(slot,key){",
+                ),
+                (
+                    "JSON.stringify([slot,JSON.parse(key||'[]').slice(0,routeDepth[slot])])",
+                    "routeKey(slot,key)",
+                ),
+            ],
+        )?
+    } else if framed_slots {
         checked_route_hooks(
             runtime,
             &[(
