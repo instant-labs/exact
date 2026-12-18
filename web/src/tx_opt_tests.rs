@@ -635,3 +635,41 @@ component Detail(line: Entry, previous: Entry?):
         "the keyed child must read its named index frame"
     );
 }
+
+#[test]
+fn release_single_session_optimizes_large_apps_with_platform_resources() {
+    let mut source = String::from(
+        r#"type Clock = {
+  epochAtZero: number,
+}
+component App:
+  state count = 0
+  resource clock = exactTime() as shape Clock
+  derive fixedLabel = "Static constant label"
+  derive clockLabel = `${clock.epochAtZero}`
+  action inc:
+    count = count + 1
+  view:
+    column:
+      button "Inc" press=inc
+      text fixedLabel
+      text clockLabel
+      text `${count}`
+"#,
+    );
+    for i in 0..50 {
+        source.push_str(&format!("      text \"Row {i}\"\n"));
+    }
+    let manifest = r#"{"name":"Clocked","app":{"id":"test.clocked","name":"Clocked"}}"#;
+    let (dir, built) = build_app(manifest, &source, false);
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let (_, js) = doc_script(dir.path(), "index.html");
+    assert!(
+        js.contains("resources[0]"),
+        "platform resource read must stay dynamic and not fold to a build constant"
+    );
+    assert!(
+        !js.contains("derived(0,k,[],()=>finite(\"Static constant label\"))"),
+        "pure constant derive should fold under release_single_session even when exactTime() is present"
+    );
+}

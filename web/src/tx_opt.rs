@@ -16,7 +16,6 @@ pub(crate) fn release_single_session(
         && !census.edit_only
         && !census.split_regions
         && !crate::routes::visit_state(plan)
-        && !crate::resource::sources::platforms(plan)
         && !crate::window_mode::enabled(plan)
         && (tx_split || plan.nodes.len() >= 48)
 }
