@@ -567,16 +567,9 @@ fn painted_viewport_reads(
         }
     }
     let mut codes = Vec::new();
-    let mut handlers = Vec::new();
     for site in &sites {
         let node = plan.node(*site);
         codes.extend(node.bindings.iter().map(|id| plan.binding(id).expr));
-        for id in node.handlers.iter() {
-            handlers.push(id);
-            let handler = plan.handler(id);
-            codes.push(plan.action(handler.action).body);
-            codes.extend(handler.args.iter().map(|id| plan.arg(id).expr));
-        }
     }
     // The subject still decides membership for an empty list at a mounted site.
     for region in &plan.regions {
@@ -590,8 +583,13 @@ fn painted_viewport_reads(
         }
     }
     viewport_inputs(plan, &mut codes);
+    // Event handlers never run during initial paint, so only mounted view bindings, active region
+    // membership, and their reachable resource gates can diverge from the baked SSR snapshot.
+    // Runtime viewport subscriptions still walk all handlers through `plan.viewport_reads()`.
     Ok(exact_plan_analysis::viewport_reads::Reads::of_codes(
-        plan, &codes, &handlers,
+        plan,
+        &codes,
+        &[],
     ))
 }
 

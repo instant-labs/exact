@@ -923,3 +923,49 @@ component App
     assert!(!html.contains("min-height:unset;"));
     assert!(!html.contains("text-align:unset;"));
 }
+
+#[test]
+fn viewport_handler_only_read_omits_paint_guard() {
+    let handler_only = r#"type Device = {
+  width: number,
+  pointer: string,
+}
+
+component App:
+  resource device = exactViewport() as shape Device
+  state submitted = false
+  derive enterSubmits = device.pointer == "coarse" || device.width < 640
+  action onKey:
+    if enterSubmits:
+      submitted = true
+  view:
+    column:
+      button "Submit" press=onKey
+      text (submitted ? "Submitted" : "Idle")
+"#;
+    let (temp, result) = publish("handler-only", handler_only, false, false);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(temp.path().join("handler-only/index.html")).unwrap();
+    assert!(
+        !html.contains("exactViewportPending"),
+        "viewport read used only inside an event handler must not emit a first-paint hiding guard"
+    );
+    assert!(
+        html.contains("matchMedia('(pointer: coarse)')") || html.contains("innerWidth"),
+        "runtime must still wire live viewport observation for the handler"
+    );
+
+    // Negative control: when the initial painted view reads the same derive, the paint guard stays.
+    let painted = handler_only.replace(
+        r#"text (submitted ? "Submitted" : "Idle")"#,
+        r#"text (enterSubmits ? "Phone" : "Desktop")"#,
+    );
+    let (temp_painted, result_painted) = publish("painted", &painted, false, false);
+    assert_eq!(result_painted.exit_code, 0, "{:?}", result_painted.findings);
+    let html_painted =
+        std::fs::read_to_string(temp_painted.path().join("painted/index.html")).unwrap();
+    assert!(
+        html_painted.contains("exactViewportPending"),
+        "viewport read that changes the initial painted view must still emit the paint guard"
+    );
+}
