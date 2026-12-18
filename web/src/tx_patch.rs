@@ -260,9 +260,16 @@ pub(crate) fn wire_fast_patch(
     let loop_close_abs = place_pos + loop_close_pos;
 
     let head_filter = if has_head {
-        "const flat=[];for(const item of viewportFlatten(rows))if(item.attrs?.['data-head']===undefined)flat.push(item);"
+        "const flat=[];for(const item of viewportFlatten(rows))if(item.attrs?.['data-head']!==undefined)(coldHeads??=[]).push([flat.length,item]);else flat.push(item);"
     } else {
         "const flat=viewportFlatten(rows);"
+    };
+    // Insert `<template data-head ...>` markers during positional cold adoption so `documentHead()`
+    // sees the route's head metadata even when `platformFirst()` skips unchanged parent subtrees.
+    let head_append = if has_head {
+        "if(coldHeads){const anchors=coldHeads.map(([i])=>coldKids[i]||null);for(let i=0;i<coldHeads.length;i++){const row=coldHeads[i][1],node=document.createElement('template');node.dataset.k=row.key;for(const name in row.attrs)node.setAttribute(name,row.attrs[name]);node._row=row;parent.insertBefore(node,anchors[i]);}}"
+    } else {
+        ""
     };
     let route_keys = if routed_rows {
         "if(row.key.includes('['))node.dataset.k=row.key;\
@@ -308,7 +315,7 @@ pub(crate) fn wire_fast_patch(
     let old_vals_block = dom[old_vals_pos..old_vals_end].to_owned();
     dom.replace_range(
         old_vals_pos..old_vals_end,
-        &format!("if(coldKids)return coldOk;else{{{old_vals_block}}}"),
+        &format!("if(coldKids){{{head_append}return coldOk;}}else{{{old_vals_block}}}"),
     );
 
     // b) Guard placement with `if(!coldKids){...}` (keeping trailing fresh-only hooks untouched).
@@ -352,7 +359,7 @@ pub(crate) fn wire_fast_patch(
 
     // f) Replace preamble with coldAdopt positional detection + fallback to adopt().
     let preamble_to = format!(
-        "let coldAdopt=false;function patch(parent,rows){{if(!coldAdopt&&parent._rows===rows)return;if(!coldAdopt)parent._rows=rows;let coldKids=null,coldIdx=0,coldOk=true,old,next,cursor;if(coldAdopt){{const k=parent===r?Array.from(parent.children).filter(n=>n.dataset?.k!==undefined):parent.children;{head_filter}if(k.length===flat.length&&flat.every((row,i)=>k[i].localName===row.tag)){{if(!flat.length)return true;coldKids=k;rows=flat;}}else{{adopt(parent,rows);return false;}}}}if(!coldKids){{old=viewportOld(parent);next=new Map();parent._slots=next;"
+        "let coldAdopt=false;function patch(parent,rows){{if(!coldAdopt&&parent._rows===rows)return;if(!coldAdopt)parent._rows=rows;let coldKids=null,coldHeads=null,coldIdx=0,coldOk=true,old,next,cursor;if(coldAdopt){{const k=parent===r?Array.from(parent.children).filter(n=>n.dataset?.k!==undefined):parent.children;{head_filter}if(k.length===flat.length&&flat.every((row,i)=>k[i].localName===row.tag)){{coldKids=k;rows=flat;if(!flat.length){{{head_append}return true;}}}}else{{adopt(parent,rows);return false;}}}}if(!coldKids){{old=viewportOld(parent);next=new Map();parent._slots=next;"
     );
     dom = dom.replacen(preamble_from, &preamble_to, 1);
 
@@ -498,6 +505,46 @@ mod tests {
             html.matches("platformFirst();").count(),
             1,
             "platformFirst() must remain a single anchor"
+        );
+    }
+
+    #[test]
+    fn fast_cold_adopt_preserves_head_markers_for_document_head() {
+        let src = concat!(
+            "type Device = { width: number, pointer: string }\n",
+            "component App:\n",
+            "  resource device = exactViewport() as shape Device\n",
+            "  state items: string[] = [\"alpha\", \"beta\"]\n",
+            "  state note: string = \"\"\n",
+            "  action pick:\n",
+            "    note = device.width < 640 ? \"phone\" : \"desktop\"\n",
+            "  view:\n",
+            "    column:\n",
+            "      head title=\"Guides\" description=\"Read the guides\"\n",
+            "      button \"Pick\" press=pick\n",
+            "      text note\n",
+            "      for item in items key=item:\n",
+            "        text item\n",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::write(
+            dir.path().join("app.json"),
+            r#"{"name":"HeadAdopt","app":{"id":"test.headadopt","name":"HeadAdopt"}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("app.contract"), src).unwrap();
+        let built = crate::build(&crate::Build {
+            app: dir.path().into(),
+            out: out.clone(),
+            development: false,
+            fragment: None,
+        });
+        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(
+            html.contains("coldHeads") && html.contains("document.createElement('template')"),
+            "coldAdopt must insert <template data-head> markers so documentHead() keeps SSR title and meta"
         );
     }
 }
