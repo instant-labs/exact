@@ -936,7 +936,7 @@ pub(crate) fn cold_nav_intercept(plan: &Plan) -> Result<String, String> {
 function regionRunLink(event,url,anchor){{{owner_expr}const guess=regionUrlMap[url.pathname];return (async()=>{{const seq=++regionNavSeq;traversing='link';try{{const [nm]=await Promise.all([loadNav(),guess?regionLoad(guess):null]);event.signal.throwIfAborted();if(seq!==regionNavSeq)return;await nm.handleLink(event,url,owner,seq);}}catch(error){{if(!event.signal.aborted)location.assign(event.destination.url);}}finally{{traversing=false;routeScrollRestore?.(false);}}}})();}}\
 function regionEntryChange(e){{if(navMod)return navMod.onEntryChange(e);if(writing){{writing=false;return;}}record=null;if(e.navigationType!=='traverse')return;const seq=++regionNavSeq,guess=regionUrlMap[location.pathname];Promise.all([loadNav(),guess?regionLoad(guess):null]).then(([nm])=>{{if(seq===regionNavSeq&&!hidden)nm.onEntryChange(e);}},()=>{{if(seq===regionNavSeq&&!hidden)location.reload();}});}}\
 navigation.addEventListener('navigate',event=>{{if(publishing||!r.isConnected||!event.canIntercept||event.hashChange||event.downloadRequest!==null||!['push','replace'].includes(event.navigationType))return;\
-const anchor=event.sourceElement?.closest('a');if(anchor&&(anchor.hasAttribute('target')||anchor.hasAttribute('download')))return;\
+const anchor=event.sourceElement?.closest('a');if(anchor&&(anchor.target&&anchor.target!=='_self'||anchor.hasAttribute('download')))return;\
 const url=new URL(event.destination.url);if(url.origin!==location.origin)return;\
 event.intercept({{focusReset:'manual',scroll:'manual',handler:()=>regionRunLink(event,url,anchor)}});\
 }});\

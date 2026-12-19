@@ -390,11 +390,11 @@ pub(crate) fn focused_blur(plan: &Plan) -> String {
     if multiple(plan) {
         let row = admit_for(EventKind::Blur, true).expect("blur is admitted");
         format!(
-            "||document.activeElement._events?.['{}:{:?}']",
+            "||published.stack.at(-1)[1]!==routeTop()[1]&&document.activeElement._events?.['{}:{:?}']",
             row.dom, row.attachment
         )
     } else {
-        "||document.activeElement._retireBlur".into()
+        "||published.stack.at(-1)[1]!==routeTop()[1]&&document.activeElement._retireBlur".into()
     }
 }
 pub(crate) fn runtime(plan: &Plan, input: bool) -> String {

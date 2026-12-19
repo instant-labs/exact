@@ -79,7 +79,7 @@ function focusById(id,key/*control.target-arg*/){
   const nodes=focusRowTargets(group.rows,key)||/*control.targets*/;
   if(nodes.size!==1){/*control.focus-ambiguous*/}
   const node=nodes.values().next().value;
-  for(let parent=node;;parent=parent.parentElement){
+  /*control.target-check*/for(let parent=node;;parent=parent.parentElement){
     if(parent.hasAttribute('inert')){/*control.focus-inert*/}
     if(parent.getAttribute('aria-hidden')==='true'){/*control.focus-hidden*/}
     if(parent===r)break;

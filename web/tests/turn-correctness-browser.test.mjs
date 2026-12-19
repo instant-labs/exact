@@ -129,7 +129,7 @@ test('native blur during history publication stays inside the nested commit dept
 test('non-reentrant publication is refused by the same native blur check',async()=>{
  const mutate=s=>{
   s=once(once(once(s,',publishing=0',',publishing=false'),'publishing++;try{if(publishing>1)return;','publishing=true;try{'),'published=nav;}finally{publishing--;}','published=nav;}finally{publishing=false;}');
-  s=once(s,`if(published&&published.stack.at(-1)!==routeTop()&&(traversing===true||nav.stack.length<published.stack.length&&nav.tab===published.tab||document.activeElement._retireBlur))routeFocus();`,'');
+  s=once(s,`if(published&&published.stack.at(-1)!==routeTop()&&(traversing===true||nav.stack.length<published.stack.length&&nav.tab===published.tab||published.stack.at(-1)[1]!==routeTop()[1]&&document.activeElement._retireBlur))routeFocus();`,'');
   const hold = 'if(target||pending&&!traversing&&!changed&&prev===top){';
   return once(s,hold,'if(changed)routeFocus();'+hold);
  };

@@ -756,3 +756,9 @@ test('turn defers re-entrant calls triggered synchronously during commitView', a
   await Promise.resolve();
   expect(order).toEqual(['outer-turn', 'patch-start', 'patch-end', 'reentrant-turn', 'patch-start', 'patch-end']);
 });
+
+test('route-links.js intercepts empty and _self target links while skipping _blank', () => {
+  const src = readFileSync(new URL('../src/route-links.js', import.meta.url), 'utf8');
+  expect(src).toContain("anchor.target&&anchor.target!=='_self'");
+  expect(src).not.toContain("anchor.hasAttribute('target')");
+});
