@@ -320,7 +320,7 @@ pub(crate) fn paint_guard(
     };
     let condition = differences.join("||");
     let guard = format!(
-        "<script>(()=>{{const root=document.currentScript.parentElement,guard=document.createElement('style');guard.dataset.exactViewportPending='';guard.textContent='@media screen{{body,body *{{visibility:hidden!important}}}}';const check=()=>{{{sample}if({condition})document.head.append(guard);else guard.remove();}},reveal=()=>{{guard.remove();clearTimeout(timer);{close}removeEventListener('error',reveal);delete root._viewportReveal;}},timer=setTimeout(reveal,1000);root._viewportReveal=reveal;addEventListener('error',reveal);{install}check();document.currentScript.remove();}})();</script>"
+        "<script>(()=>{{const root=document.currentScript.parentElement,guard=document.createElement('style');guard.dataset.exactViewportPending='';guard.textContent='@media screen{{body,body *{{visibility:hidden!important}}}}';const check=()=>{{{sample}if({condition})document.head.append(guard);else guard.remove();}},reveal=()=>{{const h=guard.isConnected;guard.remove();clearTimeout(timer);{close}removeEventListener('error',reveal);delete root._viewportReveal;if(h&&(!document.activeElement||document.activeElement===document.body)){{const f=Array.from(root.querySelectorAll('[autofocus]:not([disabled]):not([inert])')).find(e=>!e.closest('[inert],[aria-hidden=\"true\"],dialog:not([open]),[popover]:not(:popover-open)')&&e.getClientRects().length);if(f)f.focus();}}}},timer=setTimeout(reveal,1000);root._viewportReveal=reveal;addEventListener('error',reveal);{install}check();document.currentScript.remove();}})();</script>"
     );
     Ok(guard)
 }
