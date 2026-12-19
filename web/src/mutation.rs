@@ -1134,6 +1134,36 @@ pub(crate) fn script(
             "previewText(node._text,value);",
         )?;
     }
+    let mut fast_cold_adopt = false;
+    if !cold_patch
+        && !ordered
+        && !development
+        && !plan.facts.range_selection.get()
+        && (viewport_lists || plan.nodes.len() >= 48)
+    {
+        let want_cold_adopt = viewport_lists
+            && crate::resource::sources::platforms(plan)
+            && !startup
+            && !census.list_windows.enabled()
+            && !plan.facts.worlds.enabled()
+            && !crate::tx_opt::has_virtualized_list(plan)
+            && !census.mode_children
+            && !split
+            && !mode_sheet
+            && !plan.facts.drawings.enabled()
+            && !plan.facts.media.enabled()
+            && !crate::resource::sources::has_platform_initializers(plan);
+        let (patched, wired) = crate::tx_patch::wire_fast_patch(
+            dom,
+            want_cold_adopt,
+            crate::head::enabled(authored.unwrap_or(plan)),
+            routed && !omit_dead_each,
+            row_hooks.mount,
+            row_hooks.placement(),
+        );
+        dom = patched;
+        fast_cold_adopt = wired;
+    }
     js.push_str(&dom);
     js.push_str(&row_hooks.listeners);
     if census.list_windows.enabled() {
@@ -1366,6 +1396,61 @@ pub(crate) fn script(
         }
         if cold_patch {
             crate::tx_opt::emit_cold_boot(&mut js, &controls, page.cold.actions(), has_kept);
+        } else if fast_cold_adopt {
+            let mut cond = vec!["!location.search", "!location.hash"];
+            if routed {
+                cond.push("!(globalThis.navigation?navigation.currentEntry?.getState():history.state)?.router");
+            }
+            if crate::web_persist::has_persisted_slots(plan) {
+                cond.push("!$persistDiff");
+            }
+            let cooperative = routed
+                && plan.facts.cold_region.is_none()
+                && js.contains("function turn(body){")
+                && js.contains("if(patching){queueMicrotask(()=>turn(body));return;}")
+                && js.contains(
+                    "function platformSample(first=false){platformFrame=null;if(!r.isConnected)platformRetire();if(hidden)return;",
+                );
+            if cooperative {
+                js = js.replacen(
+                    "function turn(body){",
+                    "let $bootQueue=null;function turn(body){",
+                    1,
+                );
+                js = js.replacen(
+                    "if(patching){queueMicrotask(()=>turn(body));return;}",
+                    "if($bootQueue){$bootQueue.push(body);return 'Deferred';}if(patching){queueMicrotask(()=>turn(body));return;}",
+                    1,
+                );
+                js = js.replacen(
+                    "function platformSample(first=false){platformFrame=null;if(!r.isConnected)platformRetire();if(hidden)return;",
+                    "function platformSample(first=false){platformFrame=null;if(!r.isConnected)platformRetire();if(hidden||!first&&$bootQueue)return;",
+                    1,
+                );
+                let refresh_refs = if js.contains("mountedReferences([]);") {
+                    "mountedReferences([]);"
+                } else {
+                    ""
+                };
+                js.push_str(&format!(
+                    "let _bq=null;if({}){{$bootQueue=[];try{{/*cold-adopt-yield*/const _cv=view();/*cold-adopt-yield*/coldAdopt=true;try{{patch(r,_cv);}}finally{{coldAdopt=false;}}{refresh_refs}}}finally{{_bq=$bootQueue;$bootQueue=null;}}}}else {}",
+                    cond.join("&&"),
+                    crate::routes::requests::adopt(plan),
+                ));
+            } else {
+                js.push_str(&format!(
+                    "if({}){{const _cv=view();coldAdopt=true;try{{patch(r,_cv);}}finally{{coldAdopt=false;}}}}else {}",
+                    cond.join("&&"),
+                    crate::routes::requests::adopt(plan),
+                ));
+            }
+            if plan.facts.worlds.enabled() {
+                js.push_str("worldStart();");
+            }
+            controls.boot_turn(&mut js, development, platform, page.cold.actions());
+            if cooperative {
+                js.push_str("if(_bq)for(const _f of _bq)turn(_f);");
+            }
         } else {
             js.push_str(crate::routes::requests::adopt(plan));
             if plan.facts.worlds.enabled() {

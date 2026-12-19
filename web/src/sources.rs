@@ -16,6 +16,7 @@ pub(crate) use pages::{order_gates, row as paginated_row};
 pub(crate) use topology::paint_guard;
 #[path = "viewport_rows.rs"]
 mod viewport_rows;
+pub(crate) use viewport_rows::has_initializers as has_platform_initializers;
 use viewport_rows::platform_wire;
 pub(crate) use viewport_rows::{platform_row, preserve_viewport_rows, viewport_admit};
 

@@ -1393,3 +1393,90 @@ fn multi_route_group_arms_split_only_for_matching_routes() {
     );
 }
 
+#[test]
+fn cooperative_cold_adopt_yields_across_boot_phases_with_boot_queue() {
+    let source = concat!(
+        "type Device = { width: number, pointer: string }\n",
+        "routes nav:\n",
+        "  home \"/\" render=build\n",
+        "  about \"/about\" render=build\n",
+        "  notfound render=build\n",
+        "component App:\n",
+        "  resource device = exactViewport() as shape Device\n",
+        "  state query = \"\"\n",
+        "  state note = \"\"\n",
+        "  state items: string[] = [\"alpha\", \"beta\"]\n",
+        "  action setQuery(v: string):\n",
+        "    query = v\n",
+        "  action pick:\n",
+        "    if device.width < 640:\n",
+        "      note = \"phone\"\n",
+        "    else:\n",
+        "      note = \"desktop\"\n",
+        "  action follow(url: string):\n",
+        "    nav = go(nav, url)\n",
+        "  view:\n",
+        "    column navigationKey=`${top(nav).id}` navigate=follow:\n",
+        "      input type=\"search\" value=query input=setQuery aria-label=\"Search\"\n",
+        "      button \"Pick\" press=pick\n",
+        "      text note\n",
+        "      if top(nav).name == \"home\":\n",
+        "        column:\n",
+        "          for item in items key=item:\n",
+        "            text item\n",
+        "      if top(nav).name == \"about\":\n",
+        "        text \"About page\"\n",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        r#"{"name":"Yield","app":{"id":"test.yield","name":"Yield"},"web_routes":{"external_script":true}}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
+    let (result, out) = publish_at(
+        dir.path(),
+        ColdEntries::Automatic,
+        PublicationWork::default(),
+    );
+    let site = out.path().join("site");
+    let continuation_path = result.result["regions"]["continuation"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches('/');
+    let runtime = std::fs::read_to_string(site.join(continuation_path)).unwrap();
+    let templates = result.result["regions"]["templates"]
+        .as_object()
+        .unwrap();
+    let home_path = templates["home"].as_str().unwrap().trim_start_matches('/');
+    let home = std::fs::read_to_string(site.join(home_path)).unwrap();
+    assert!(
+        home.contains("export default async function("),
+        "routed coldAdopt module must export an async default activator"
+    );
+    assert_eq!(
+        home.matches("scheduler?.postTask").count(),
+        2,
+        "routed coldAdopt module must yield at background priority between init, view(), and coldAdopt patch"
+    );
+    assert!(
+        !home.contains("/*cold-adopt-yield*/"),
+        "internal yield placeholder must not remain in emitted JS"
+    );
+    assert!(
+        home.contains("if(!r._viewportReveal)await "),
+        "yields must stay synchronous when a paint guard owns _viewportReveal"
+    );
+    assert!(
+        home.contains("new MessageChannel()"),
+        "cooperative yield fallback must use MessageChannel before setTimeout so fake clocks do not stall WebKit"
+    );
+    assert!(
+        runtime.contains("await m.default(regionScript") && runtime.contains("door.held=null;"),
+        "runtime must keep the click door attached until async activation finishes"
+    );
+    assert!(
+        runtime.contains("$bootQueue") && home.contains("$bootQueue"),
+        "cooperative boot must guard turn() and platformSample(false) with $bootQueue across yields"
+    );
+}

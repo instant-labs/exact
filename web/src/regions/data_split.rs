@@ -33,6 +33,7 @@ const SCRIPT_END: &str = "})();</script>";
 fn runtime(
     library: Option<&str>,
     route_groups: &BTreeMap<&str, Vec<&str>>,
+    async_open: bool,
 ) -> String {
     let groups_decl = if route_groups.is_empty() {
         String::new()
@@ -52,22 +53,43 @@ fn runtime(
     } else {
         ""
     };
-    let open_body = format!(
-        concat!(
-            "return regionOpening??=Promise.all(routes.map(regionModule)).then(([m])=>{{",
-            "const r=regionScript.parentElement,held=door.held,map=regionScript.previousElementSibling,",
-            "now=door.values(),put=(values,was)=>{{for(const[i,[n,value,checked]]of values.entries())",
-            "if(n.isConnected&&(n.value!==value||n.checked!==checked)&&!(was?.[i]?.[1]===value&&was[i][2]===checked)){{",
-            "n.value=value;n.checked=checked;",
-            "for(const type of['input','change'])n.dispatchEvent(new Event(type,{{bubbles:true}}));}}}};",
-            "r.removeEventListener('click',door,true);door.held=null;",
-            "if(map?.type==='importmap')map.remove();r.exactLaunchScript?.remove();",
-            "m.default(regionScript{argument});",
-            "let last;for(const[n,values]of held){{put(values,last);last=values;if(n.isConnected&&r.contains(n))n.click();}}",
-            "if(last)put(now,last);}},error=>{{regionOpening=null;throw error;}});}}"
-        ),
-        argument = argument,
-    );
+    let open_body = if async_open {
+        format!(
+            concat!(
+                "return regionOpening??=Promise.all(routes.map(regionModule)).then(async([m])=>{{",
+                "const r=regionScript.parentElement,map=regionScript.previousElementSibling,",
+                "put=(values,was)=>{{for(const[i,[n,value,checked]]of values.entries())",
+                "if(n.isConnected&&(n.value!==value||n.checked!==checked)&&!(was?.[i]?.[1]===value&&was[i][2]===checked)){{",
+                "n.value=value;n.checked=checked;",
+                "for(const type of['input','change'])n.dispatchEvent(new Event(type,{{bubbles:true}}));}}}};",
+                "if(map?.type==='importmap')map.remove();r.exactLaunchScript?.remove();",
+                "await m.default(regionScript{argument});",
+                "if(!r.isConnected)return;",
+                "const held=door.held,now=door.values();",
+                "r.removeEventListener('click',door,true);door.held=null;",
+                "let last;for(const[n,values]of held){{put(values,last);last=values;if(n.isConnected&&r.contains(n))n.click();}}",
+                "if(last)put(now,last);}},error=>{{regionOpening=null;throw error;}});}}"
+            ),
+            argument = argument,
+        )
+    } else {
+        format!(
+            concat!(
+                "return regionOpening??=Promise.all(routes.map(regionModule)).then(([m])=>{{",
+                "const r=regionScript.parentElement,held=door.held,map=regionScript.previousElementSibling,",
+                "now=door.values(),put=(values,was)=>{{for(const[i,[n,value,checked]]of values.entries())",
+                "if(n.isConnected&&(n.value!==value||n.checked!==checked)&&!(was?.[i]?.[1]===value&&was[i][2]===checked)){{",
+                "n.value=value;n.checked=checked;",
+                "for(const type of['input','change'])n.dispatchEvent(new Event(type,{{bubbles:true}}));}}}};",
+                "r.removeEventListener('click',door,true);door.held=null;",
+                "if(map?.type==='importmap')map.remove();r.exactLaunchScript?.remove();",
+                "m.default(regionScript{argument});",
+                "let last;for(const[n,values]of held){{put(values,last);last=values;if(n.isConnected&&r.contains(n))n.click();}}",
+                "if(last)put(now,last);}},error=>{{regionOpening=null;throw error;}});}}"
+            ),
+            argument = argument,
+        )
+    };
     format!(
         concat!(
             "{library}const regionLoaded=globalThis.__exactLoaded=new Map(),regionLoads=new Map();",
@@ -293,6 +315,20 @@ pub(crate) fn split(
         .filter(|(_, module)| module.contains(super::data_arms::ARM_EXPORT))
         .map(|(route, _)| *route)
         .collect();
+    let async_open = modules.values().any(|m| m.contains("/*cold-adopt-yield*/"));
+    if async_open {
+        // Yield at background priority so pending user input (including touchstart..touchend..click)
+        // and paint frames complete before the next boot phase runs; fall back to MessageChannel on
+        // WebKit/Safari where `scheduler.postTask` is absent so fake-clock tests never stall.
+        const YIELD_STMT: &str = "if(!r._viewportReveal)await (globalThis.scheduler?.postTask?scheduler.postTask(()=>{},{priority:'background'}):typeof MessageChannel!=='undefined'?new Promise(t=>{const c=new MessageChannel();c.port1.onmessage=t;c.port2.postMessage(0);}):new Promise(t=>setTimeout(t,0)));if(!r.isConnected)return;";
+        for module in modules.values_mut() {
+            if module.contains("/*cold-adopt-yield*/") {
+                *module = module
+                    .replacen("export default function(", "export default async function(", 1)
+                    .replace("/*cold-adopt-yield*/", YIELD_STMT);
+            }
+        }
+    }
     let mut region_files = Files::new();
     let mut templates: BTreeMap<&str, String> = BTreeMap::new();
     for (route, module) in &modules {
@@ -312,7 +348,7 @@ pub(crate) fn split(
         &mut region_files,
         &format!(
             "const regionPaths={manifest};{}",
-            runtime(library.as_deref(), &route_groups)
+            runtime(library.as_deref(), &route_groups, async_open)
         ),
     );
     let integrity: BTreeMap<_, _> = region_files

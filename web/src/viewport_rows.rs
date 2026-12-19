@@ -7,6 +7,15 @@ use super::{
 use exact_plan::TypeKind;
 use exact_plan_analysis::viewport_reads::Reads;
 
+/// True when any slot initializer reads a sampled platform field, requiring
+/// `platformBeforeAdoption` rollback before `platformSample(true)`.
+pub(crate) fn has_initializers(plan: &Plan) -> bool {
+    let initializers = plan.slots.iter().map(|slot| slot.init).collect::<Vec<_>>();
+    sampled_fields(&Reads::of_codes(plan, &initializers, &[]))
+        .next()
+        .is_some()
+}
+
 pub(crate) fn viewport_admit(
     plan: &Plan,
     embedded: bool,
