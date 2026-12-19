@@ -182,9 +182,15 @@ fn data_split_failures(result: &Envelope, out: &Path) -> Result<Reading, Vec<Str
                 .into_iter()
                 .filter(|statement| statement.len() >= 64)
                 .collect();
-            for url in templates.values() {
+            for (route, url) in &templates {
                 let module = String::from_utf8(read(url)).unwrap();
-                if !module.starts_with("export default function(regionScript,regionLibrary){") {
+                let is_group = route.starts_with(super::super::data_arms::GROUP_PREFIX);
+                if is_group {
+                    if !module.starts_with(super::super::data_arms::ARM_EXPORT) {
+                        failures.push(format!("{url} is not a group arm module"));
+                    }
+                } else if !module.starts_with("export default function(regionScript,regionLibrary){")
+                {
                     failures.push(format!("{url} does not receive the shared library"));
                 }
                 if shared
@@ -1261,3 +1267,129 @@ fn external_script_uniform_css_hoisting_shares_activation_across_parameterized_p
         "both parameterized pages must share the data_split item route module despite different HTML style counts"
     );
 }
+
+#[test]
+fn multi_route_group_arms_split_only_for_matching_routes() {
+    let mut research_body = String::new();
+    for i in 0..220 {
+        research_body.push_str(&format!(
+            "          text \"Research card entry number {i} with distinct copy for shared multi-route group splitting across research routes\"\n"
+        ));
+    }
+    let mut tld_body = String::new();
+    for i in 0..30 {
+        tld_body.push_str(&format!(
+            "          text \"TLD section entry number {i} for single-route derived tool splitting\"\n"
+        ));
+    }
+    let source = format!(
+        concat!(
+            "routes nav:\n",
+            "  home \"/\" render=build\n",
+            "  homeResults \"/_product/home\" render=build\n",
+            "  research \"/research\" render=build\n",
+            "  researchResults \"/_product/research\" render=build\n",
+            "  tld \"/tld\" render=build\n",
+            "  notfound render=build\n",
+            "component App:\n",
+            "  state open = false\n",
+            "  derive tool = top(nav).name.endsWith(\"Results\") ? top(nav).name.slice(0, -7) : top(nav).name\n",
+            "  action follow(url: string):\n",
+            "    nav = go(nav, url)\n",
+            "  action toggle:\n",
+            "    open = !open\n",
+            "    focus(\"toggle-btn\")\n",
+            "  view:\n",
+            "    column navigationKey=`${{top(nav).id}}` navigate=follow:\n",
+            "      button \"Toggle\" id=\"toggle-btn\" press=toggle\n",
+            "      if tool == \"research\" && open:\n",
+            "        column:\n",
+            "{research_body}",
+            "      if tool == \"tld\":\n",
+            "        column:\n",
+            "{tld_body}",
+            "      if tool != \"notfound\":\n",
+            "        text \"Shared chrome\"\n",
+        ),
+        research_body = research_body,
+        tld_body = tld_body,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        r#"{"name":"Groups","app":{"id":"test.groups","name":"Groups"},"web_routes":{"external_script":true}}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
+    let (result, out) = publish_at(
+        dir.path(),
+        ColdEntries::Automatic,
+        PublicationWork::default(),
+    );
+    let site = out.path().join("site");
+    let reading = data_split_failures(&result, &site).unwrap();
+    assert!(
+        reading.views.contains("tld"),
+        "derived single-route tool == \"tld\" must split into tld module: {reading:?}"
+    );
+    assert!(
+        reading.views.contains("$group:research+researchResults"),
+        "derived two-route conjunction tool == \"research\" && open must split into group chunk: {reading:?}"
+    );
+    assert!(
+        !reading
+            .views
+            .iter()
+            .any(|v| v.contains("home") && v.contains("tld")),
+        "near-universal tool != \"notfound\" (5/6 routes) must stay in shared library: {reading:?}"
+    );
+    let templates = result.result["regions"]["templates"]
+        .as_object()
+        .unwrap();
+    let group_url = templates["$group:research+researchResults"]
+        .as_str()
+        .unwrap();
+    let home_html = std::fs::read_to_string(site.join("index.html")).unwrap();
+    let research_html = std::fs::read_to_string(site.join("research/index.html")).unwrap();
+    let research_results_html =
+        std::fs::read_to_string(site.join("_product/research/index.html")).unwrap();
+    let group_preload = format!(r#"<link rel="modulepreload" href="{group_url}""#);
+    assert!(
+        !home_html.contains(&group_preload),
+        "home document must not preload the research group chunk"
+    );
+    assert!(
+        research_html.contains(&group_preload) && research_results_html.contains(&group_preload),
+        "both research and researchResults documents must preload the shared research group chunk"
+    );
+    let continuation_path = result.result["regions"]["continuation"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches('/');
+    let runtime = std::fs::read_to_string(site.join(continuation_path)).unwrap();
+    assert!(
+        !runtime.contains("Research card entry number 0"),
+        "research group body must move out of shared runtime library"
+    );
+    assert!(
+        !runtime.contains("TLD section entry number 0"),
+        "tld body must move out of shared runtime library"
+    );
+    assert!(
+        runtime.contains("const regionGroups="),
+        "runtime must carry regionGroups for history restoration"
+    );
+    assert!(
+        runtime.contains("if(routeTop()[1]!==o[1])regionVisit++;"),
+        "deferred turns must only cancel on actual route changes, not same-route updates"
+    );
+    assert!(
+        runtime.contains("t===regionVisit&&(tr!==true||u===location.href)"),
+        "non-traversal deferred turns must not drop when a same-route timer updates location.href"
+    );
+    assert!(
+        runtime.contains("if(tr===true)routeRestore();"),
+        "deferred link navigations (tr==='link') must not call routeRestore()"
+    );
+}
+

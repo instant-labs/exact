@@ -771,9 +771,13 @@ fn nested(
             if routed_input {
                 body = crate::control_emission::routed_payload(h.args.len, &body);
             }
+            let defer_link = tag == "a"
+                && plan.router.is_some()
+                && h.event == exact_plan::EventKind::Press
+                && !plan.facts.route_options.client_shell;
             let mode_arg = crate::window_mode::argument(plan);
             press = if let Some((shapes, _)) = shape {
-                mounted_action = Some(shapes.action(&h, &body, mode_arg));
+                mounted_action = Some(shapes.action(&h, &body, mode_arg, defer_link));
                 "shapeDoor".into()
             } else {
                 body = crate::expr::event_arguments(plan, census, &action_scope, &h, &site, body);
@@ -786,7 +790,13 @@ fn nested(
                             && crate::routes::wrap_direct_handlers(plan, census.development)
                     {
                         // The control writer settles a field whose edit this turn refuses.
-                        format!("e=>{{e.stopPropagation();turn(({mode_arg})=>{{{body}}})}}")
+                        if defer_link {
+                            format!(
+                                "e=>{{e.stopPropagation();if(turn(({mode_arg})=>{{{body}}})==='Deferred'&&!e.button&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey)e.preventDefault();}}"
+                            )
+                        } else {
+                            format!("e=>{{e.stopPropagation();turn(({mode_arg})=>{{{body}}})}}")
+                        }
                     } else {
                         format!("e=>{{e.stopPropagation();{}gates();render()}}", body)
                     }
@@ -805,21 +815,27 @@ fn nested(
                     } else {
                         "e.stopPropagation();"
                     };
-                    format!(
-                        "e=>{{{stop}{}{turn}}}",
-                        if control_result
-                            || matches!(
-                                h.event,
-                                exact_plan::EventKind::Reachstart
-                                    | exact_plan::EventKind::Reachend
-                                    | exact_plan::EventKind::Hover
-                            )
-                        {
-                            "return "
-                        } else {
-                            ""
-                        }
-                    )
+                    if defer_link {
+                        format!(
+                            "e=>{{{stop}if({turn}==='Deferred'&&!e.button&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey)e.preventDefault();}}"
+                        )
+                    } else {
+                        format!(
+                            "e=>{{{stop}{}{turn}}}",
+                            if control_result
+                                || matches!(
+                                    h.event,
+                                    exact_plan::EventKind::Reachstart
+                                        | exact_plan::EventKind::Reachend
+                                        | exact_plan::EventKind::Hover
+                                )
+                            {
+                                "return "
+                            } else {
+                                ""
+                            }
+                        )
+                    }
                 }
             };
             if captures_row {

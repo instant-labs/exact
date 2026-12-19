@@ -68,10 +68,10 @@ pub(super) fn emit(
         if !census.data_regions {
             return;
         }
-        let route = crate::regions::route_test(plan, id);
+        let route = crate::regions::route_target(plan, id);
         if let (Some(route), Some((arm, _))) = (route, yes.split_once('(')) {
             let test = (subject.to_owned(), arm.to_owned());
-            census.route_selectors.insert(test, route.to_owned());
+            census.route_selectors.insert(test, route);
         }
     };
     let got = match (kind, arms) {
