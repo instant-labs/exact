@@ -232,7 +232,7 @@ pub(crate) fn arguments(
         Carried::Control => &[crate::control_emission::CONTROL, INPUT_DETAIL],
         Carried::Key => &[
             "e.key",
-            "[e.key,e.shiftKey,e.ctrlKey,e.altKey,e.metaKey,e.code,e.repeat,e.isComposing]",
+            "[e.key,e.shiftKey,e.ctrlKey,e.altKey,e.metaKey,e.code,e.repeat,!!(e.isComposing||e.keyCode===229)]",
         ],
         Carried::Hover => &["e.type==='pointerenter'"],
         Carried::Intersection => &["[e.isIntersecting,e.intersectionRatio]"],
@@ -714,6 +714,11 @@ fn runtime_for(
             "if(row.event[1]==='Gesture'){const k=row.event[0];const h=(...a)=>run({stopPropagation(){},detail:a,target:a[0],velocity:a[1],height:a[0]});if(k==='swiperight')n.$swipe=h;else if(k==='swipeleft')n.$swipeleft=h;else if(k==='detentrelease')n.$detentrelease=h;else if(k==='transformrelease')n.$trelease=h;else if(k==='transformgeometry')n.$tgeometry=h;else if(k==='dblclick')n.$dblclick=h;else if(k==='longpress')n.$longpress=h;else if(k==='heightrelease')n.$heightrelease=h;return;}if(row.event[1]==='Reorder'){n.$reorderdrop=(item,before,ev)=>run({stopPropagation(){},item,before,from:ev?.from??'',to:ev?.to??''});return;}",
         );
     }
+    if rows.iter().any(|r| r.attachment == Attachment::Capture) {
+        out.push_str(
+            "if(row.event[1]==='Capture'){document.addEventListener(row.event[0],e=>{if(r.isConnected&&n.parentElement===r&&(e.target===document.body||e.target===document.documentElement))run(e);},true);}",
+        );
+    }
     out.push_str(if hooks.text_input {
         "n.addEventListener(row.event[0],run,row.event[1]==='Capture');}"
     } else {
@@ -809,4 +814,35 @@ pub(crate) fn row_wire(
         attachment(multi, &click, rows.retain_events, rows.native_views)
     };
     Ok((helper, rows.runtime("", &click, inert)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_event_treats_webkit_ime_keycode_229_as_composing() {
+        let row = admit(EventKind::Key).expect("Key event is admitted");
+        let args = arguments(row, 2, false).expect("Key carries key and KeyboardEvent record");
+        assert_eq!(
+            args[1],
+            "[e.key,e.shiftKey,e.ctrlKey,e.altKey,e.metaKey,e.code,e.repeat,!!(e.isComposing||e.keyCode===229)]"
+        );
+    }
+
+    #[test]
+    fn root_capture_event_receives_document_body_keys() {
+        let rt = runtime_for(
+            &[EventKind::Keycapture],
+            false,
+            false,
+            false,
+            false,
+            &crate::control_emission::RowHooks::default(),
+        );
+        assert!(
+            rt.contains("document.addEventListener(row.event[0],e=>{if(r.isConnected&&n.parentElement===r&&(e.target===document.body||e.target===document.documentElement))run(e);},true);"),
+            "{rt}"
+        );
+    }
 }
