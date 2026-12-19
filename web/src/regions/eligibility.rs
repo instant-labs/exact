@@ -174,6 +174,12 @@ pub(crate) fn stack_views(plan: &Plan) -> BTreeSet<usize> {
 pub(crate) fn admit_stack_entry(plan: &mut Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
     let views = stack_views(plan);
     if views.is_empty() {
+        if crate::routes::stateful(plan) {
+            let codes = node_codes(plan, true, &views);
+            if reads_entry_fragment(plan, codes) {
+                plan.facts.route_options.stack_hash = true;
+            }
+        }
         return Ok(());
     }
     let codes = node_codes(plan, true, &views);

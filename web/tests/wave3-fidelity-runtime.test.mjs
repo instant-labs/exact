@@ -622,6 +622,12 @@ test('hover.js delivers nested hover listeners in order and tolerates turn reset
   expect(delivered).toEqual([['nav', 'pointerenter'], ['item', 'pointerenter'], ['item', 'pointerleave']]);
 });
 
+test('route-links.js intercepts empty and _self target links while skipping _blank', () => {
+  const src = readFileSync(new URL('../src/route-links.js', import.meta.url), 'utf8');
+  expect(src).toContain("anchor.target&&anchor.target!=='_self'");
+  expect(src).not.toContain("anchor.hasAttribute('target')");
+});
+
 test('tooltip.js dismisses on another popover opening and prevents Escape only when open', () => {
   const src = readFileSync(new URL('../src/tooltip.js', import.meta.url), 'utf8');
   const handlers = new Map();
@@ -693,6 +699,11 @@ test('tooltip.js dismisses on another popover opening and prevents Escape only w
   expect(prevented).toBe(false);
 });
 
+test('route_scroll.rs cancels pending scroll restore on pointerdown and keydown', () => {
+  const src = readFileSync(new URL('../src/route_scroll.rs', import.meta.url), 'utf8');
+  expect(src).toContain("for(const type of ['wheel','touchmove','pointerdown','keydown'])addEventListener(type,");
+});
+
 test('head.js skips no-op document.title and meta description mutations', () => {
   const src = readFileSync(new URL('../src/head.js', import.meta.url), 'utf8')
     .replace(/\/\*split-top\{\*\/[\s\S]*?\/\*\}else\{\*\//g, '')
@@ -757,8 +768,7 @@ test('turn defers re-entrant calls triggered synchronously during commitView', a
   expect(order).toEqual(['outer-turn', 'patch-start', 'patch-end', 'reentrant-turn', 'patch-start', 'patch-end']);
 });
 
-test('route-links.js intercepts empty and _self target links while skipping _blank', () => {
-  const src = readFileSync(new URL('../src/route-links.js', import.meta.url), 'utf8');
-  expect(src).toContain("anchor.target&&anchor.target!=='_self'");
-  expect(src).not.toContain("anchor.hasAttribute('target')");
+test('route-receipt.js arms routeJump for link clicks (traversing==="link") while skipping history traversals (traversing===true)', () => {
+  const src = readFileSync(new URL('../src/route-receipt.js', import.meta.url), 'utf8');
+  expect(src).toContain('(!published||traversing!==true&&now.length>=old.length)&&top[5]');
 });
