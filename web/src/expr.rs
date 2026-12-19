@@ -185,6 +185,7 @@ pub(crate) struct Scope {
     pub(crate) instances: bool,
     pub(crate) qualified_keys: bool,
     pub alternatives: bool,
+    pub(crate) discard_js: bool,
     pub(crate) lazy_conditions: bool,
     pub(crate) string_choices: bool,
     pub(crate) optional_style: bool,
@@ -517,7 +518,7 @@ fn lower_checked(
                         format!("l{}_", i.pc),
                     )
                 });
-                merge_entries(&mut locals, join.locals, &test, local_arms)?;
+                merge_entries(&mut locals, join.locals, &test, local_arms, scope.discard_js)?;
                 let stack_arms = staged.then(|| {
                     (
                         &mut yes_statements,
@@ -525,7 +526,7 @@ fn lower_checked(
                         format!("b{}_", i.pc),
                     )
                 });
-                merge_entries(&mut stack[..base], join.stack, &test, stack_arms)?;
+                merge_entries(&mut stack[..base], join.stack, &test, stack_arms, scope.discard_js)?;
                 let statement_branch = join.value.is_none();
                 match join.value {
                     Some(mut yes) => {
@@ -534,7 +535,9 @@ fn lower_checked(
                         }
                         let mut no = pop(&mut stack)?;
                         let pure = yes_statements.is_empty() && no_statements.is_empty();
-                        let js = if staged {
+                        let js = if scope.discard_js {
+                            format!("$c{}", i.pc)
+                        } else if staged {
                             let name = format!("b{}", i.pc);
                             materialize(name.clone(), &mut yes, &mut yes_statements);
                             materialize(name.clone(), &mut no, &mut no_statements);
@@ -638,7 +641,11 @@ fn lower_checked(
                 Opcode::Unit => Some(entry("undefined".into(), true)),
                 Opcode::BindLocal => {
                     let mut value = pop(&mut stack)?;
-                    if !scope.alternatives
+                    if scope.discard_js {
+                        if value.js.len() > 32 {
+                            value.js = format!("$a{}_{}", locals.len(), i.pc);
+                        }
+                    } else if !scope.alternatives
                         && value.value.is_none()
                         && !value
                             .js

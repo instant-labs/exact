@@ -1357,3 +1357,39 @@ fn seeded_nested_text_uses_the_enclosing_rows_cache() {
         assert!(caches(&changed), "a read outside the cell lost its cache");
     }
 }
+
+#[test]
+fn deep_nested_functions_stay_linear_under_constant_and_alternatives_analysis() {
+    // Each composed fn binds its argument once in bytecode (linear instructions) and references
+    // that local 4 times. Across 18 layers, substituting `value.js` in BindLocal without
+    // discard_js would grow as 4^18 bytes during analysis-only passes.
+    let mut source = String::from(
+        "fn step(s: string) -> string = s.startsWith(\"x\") ? s.slice(1) : s.endsWith(\"y\") ? s.trim() : s\nfn f0(s: string) -> string = step(s)\n",
+    );
+    for i in 1..=18 {
+        source.push_str(&format!(
+            "fn f{i}(s: string) -> string = step(f{prev}(s))\n",
+            prev = i - 1
+        ));
+    }
+    source.push_str(
+        "component App:\n  state q = \"hello\"\n  action set(v: string):\n    q = v\n  view:\n    column:\n      input value=q input=set aria-label=\"Query\"\n      link href=`/s?q=${encodeURIComponent(f18(q))}`:\n        text f18(q)\n",
+    );
+    let compiled = contract::compile(&source).expect("compiles");
+    let plan = crate::plan::Plan::new(&compiled);
+    let href = plan
+        .bindings
+        .iter()
+        .find(|b| b.kind == BindingKind::Prop && b.id == PropId::Href as u16)
+        .expect("href binding");
+    assert_eq!(
+        crate::expr::constant(&plan, href.expr, &crate::expr::Scope::default()),
+        None
+    );
+    assert!(!crate::expr::any_finite_alternative(
+        &plan,
+        href.expr,
+        &crate::expr::Scope::default(),
+        |s| s.contains("secret")
+    ));
+}

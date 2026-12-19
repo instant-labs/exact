@@ -71,6 +71,7 @@ pub(crate) fn navigation_hints(
 ) -> bool {
     let scope = Scope {
         alternatives: true,
+        discard_js: true,
         ..Scope::default()
     };
     let mut navigation = Navigation {
@@ -126,6 +127,7 @@ pub(super) fn reused(ops: &[exact_plan::bytecode::Instruction], id: usize) -> bo
 pub(crate) fn constant(plan: &Plan, code: Code, scope: &Scope) -> Option<Value> {
     let mut scope = scope.clone();
     scope.alternatives = true;
+    scope.discard_js = true;
     scope.finite_items = true;
     let lowered = lower_checked(plan, code, &scope, None, &mut false, None).ok()?;
     lowered.value
@@ -134,6 +136,7 @@ pub(crate) fn constant(plan: &Plan, code: Code, scope: &Scope) -> Option<Value> 
 pub(crate) fn id_text(plan: &Plan, code: Code, scope: &Scope) -> Option<super::IdText> {
     let mut scope = scope.clone();
     scope.alternatives = true;
+    scope.discard_js = true;
     scope.prove_id_text = true;
     scope.string_choices = false;
     scope.finite_items = false;
