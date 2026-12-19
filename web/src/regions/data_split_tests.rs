@@ -1089,3 +1089,175 @@ component App
         "an ordinary list shows every visit"
     );
 }
+
+#[test]
+fn external_script_splits_derived_route_name_arms_with_modulepreload() {
+    let mut heavy = String::new();
+    for i in 0..25 {
+        heavy.push_str(&format!(
+            "          text \"Archive payload entry number {i} with distinct content for arm splitting\"\n"
+        ));
+    }
+    let source = format!(
+        concat!(
+            "routes nav:\n",
+            "  home \"/\" render=build\n",
+            "  archive \"/archive\" render=build\n",
+            "  notfound render=build\n",
+            "component App:\n",
+            "  state count = 0\n",
+            "  derive drawn = top(nav).name\n",
+            "  action follow(url: string):\n",
+            "    nav = go(nav, url)\n",
+            "  action bump:\n",
+            "    count = count + 1\n",
+            "    focus(\"bump-btn\")\n",
+            "  view:\n",
+            "    column navigationKey=`${{top(nav).id}}` navigate=follow:\n",
+            "      button \"Bump\" id=\"bump-btn\" press=bump\n",
+            "      text `${{count}}`\n",
+            "      if drawn == \"archive\":\n",
+            "        column:\n",
+            "{heavy}",
+            "      else:\n",
+            "        link href=path(\"archive\"):\n",
+            "          text \"Open archive\"\n",
+        ),
+        heavy = heavy
+    );
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        r#"{"name":"Split","app":{"id":"test.split","name":"Split"},"web_routes":{"external_script":true}}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
+    let (result, out) = publish_at(
+        dir.path(),
+        ColdEntries::Automatic,
+        PublicationWork::default(),
+    );
+    let reading = data_split_failures(&result, &out.path().join("site")).unwrap();
+    assert!(
+        reading.views.contains("archive"),
+        "derive drawn = top(nav).name must split the archive arm into its route module: {reading:?}"
+    );
+    let home_html = std::fs::read_to_string(out.path().join("site/index.html")).unwrap();
+    assert!(
+        home_html.contains(r#"<link rel="modulepreload" href="/regions/"#),
+        "split documents must emit modulepreload links in <head>"
+    );
+    assert!(
+        home_html.contains("[popovertarget]"),
+        "cold door must not swallow native popover/input controls"
+    );
+}
+
+#[test]
+fn external_script_defers_single_route_large_activation_to_cached_asset() {
+    let mut rows = String::new();
+    for i in 0..40 {
+        rows.push_str(&format!(
+            "      text \"Static single-route line {i} padding out the compiled activation script\"\n"
+        ));
+    }
+    let source = format!(
+        concat!(
+            "routes nav:\n",
+            "  home \"/\" render=build\n",
+            "component App:\n",
+            "  state count = 0\n",
+            "  action follow(url: string):\n",
+            "    nav = go(nav, url)\n",
+            "  action bump:\n",
+            "    count = count + 1\n",
+            "  view:\n",
+            "    column navigationKey=`${{top(nav).id}}` navigate=follow:\n",
+            "      button \"Bump\" press=bump\n",
+            "      text `${{count}}`\n",
+            "{rows}",
+        ),
+        rows = rows
+    );
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        r#"{"name":"Single","app":{"id":"test.single","name":"Single"},"web_routes":{"external_script":true}}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
+    let (_, out) = publish_at(
+        dir.path(),
+        ColdEntries::Automatic,
+        PublicationWork::default(),
+    );
+    let html = std::fs::read_to_string(out.path().join("site/index.html")).unwrap();
+    assert!(
+        html.contains(r#"<link rel="preload" as="script" href="/assets/session."#),
+        "single-route external_script build must preload its external session script"
+    );
+    assert!(
+        html.contains(r#"<script defer src="/assets/session."#),
+        "single-route external_script build must load its session via <script defer>"
+    );
+    assert!(
+        !html.contains("<script>(()=>{"),
+        "single-route external_script build must not leave large activation inline"
+    );
+}
+
+#[test]
+fn external_script_uniform_css_hoisting_shares_activation_across_parameterized_pages() {
+    let source = concat!(
+        "data slugs: string[] = [\"alpha\", \"beta\"]\n",
+        "routes nav:\n",
+        "  home \"/\" render=build\n",
+        "  item \"/items/:slug\" render=build pages=slugs\n",
+        "component App:\n",
+        "  state count = 0\n",
+        "  action follow(url: string):\n",
+        "    nav = go(nav, url)\n",
+        "  action bump:\n",
+        "    count = count + 1\n",
+        "  view:\n",
+        "    column navigationKey=`${top(nav).id}` navigate=follow:\n",
+        "      button \"Bump\" press=bump\n",
+        "      text `${count}`\n",
+        "      if top(nav).name == \"item\":\n",
+        "        column padding=\"12px\" border-radius=\"8px\" background-color=\"#f4f4f5\":\n",
+        "          text top(nav).params.slug\n",
+        "        if top(nav).params.slug == \"alpha\":\n",
+        "          column padding=\"12px\" border-radius=\"8px\" background-color=\"#f4f4f5\":\n",
+        "            text \"repeat 1\"\n",
+        "          column padding=\"12px\" border-radius=\"8px\" background-color=\"#f4f4f5\":\n",
+        "            text \"repeat 2\"\n",
+        "          column padding=\"12px\" border-radius=\"8px\" background-color=\"#f4f4f5\":\n",
+        "            text \"repeat 3\"\n",
+        "      else:\n",
+        "        text \"Home\"\n",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        r#"{"name":"Uniform","app":{"id":"test.uniform","name":"Uniform"},"web_routes":{"external_script":true}}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
+    let (result, out) = publish_at(
+        dir.path(),
+        ColdEntries::Automatic,
+        PublicationWork::default(),
+    );
+    let reading = data_split_failures(&result, &out.path().join("site")).unwrap();
+    assert!(
+        reading.documents >= 3,
+        "expected home and both parameterized item documents to be split, got {reading:?}"
+    );
+    let alpha = std::fs::read_to_string(out.path().join("site/items/alpha/index.html")).unwrap();
+    let beta = std::fs::read_to_string(out.path().join("site/items/beta/index.html")).unwrap();
+    assert!(
+        alpha.contains(r#"<link rel="modulepreload" href="/regions/"#)
+            && beta.contains(r#"<link rel="modulepreload" href="/regions/"#),
+        "both parameterized pages must share the data_split item route module despite different HTML style counts"
+    );
+}

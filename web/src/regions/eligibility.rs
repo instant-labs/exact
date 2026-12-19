@@ -111,9 +111,13 @@ pub(crate) fn data_eligible(plan: &Plan) -> bool {
     let local_state_share = plan.resources.is_empty()
         && !has_request_render
         && (authored_routes >= 8 || crate::static_pages::has_static_pages(plan));
+    let force_external = plan.facts.route_options.external_script && !has_request_render;
     plan.router.is_some()
-        && (!plan.mutations.is_empty() || route_addressed(plan) || local_state_share)
-        && !crate::commands::requires_sync_activation(plan)
+        && (force_external
+            || !plan.mutations.is_empty()
+            || route_addressed(plan)
+            || local_state_share)
+        && (force_external || !crate::commands::requires_sync_activation(plan))
         && !crate::window_mode::enabled(plan)
         && !crate::height_drag::releases(plan)
 }

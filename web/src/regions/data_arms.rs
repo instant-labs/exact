@@ -78,6 +78,17 @@ pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
             let d = &plan.derives[*d as usize];
             d.owner.is_none() && ops(d.body) == read(Stdlib::Top)
         }
+        [(O::LoadDerive, d)] => {
+            let d = &plan.derives[*d as usize];
+            d.owner.is_none()
+                && ops(d.body)
+                    == [
+                        (O::LoadSlot, router),
+                        (O::Call, Stdlib::Top as u64),
+                        (O::Field, 1),
+                        (O::Return, 0),
+                    ]
+        }
         [(O::LoadItem, depth), (O::Field, 1)] => {
             #[cfg(test)]
             if plan.facts.publication_work.item_frame_zero && *depth != 0 {

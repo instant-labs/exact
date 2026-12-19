@@ -107,7 +107,7 @@ fn boot(runtime: &str, routes: &[(&str, &str)]) -> String {
             "<script>{{const s=document.currentScript,r=s.parentElement,",
             "open=()=>Promise.all([import({runtime}){imports}]).then(([m])=>m.default(s,{names},door))",
             ".catch(e=>{{door.held?.splice(0);console.error(e)}}),",
-            "door=e=>{{if(!door.held||e.target.closest('a[href]'))return;",
+            "door=e=>{{if(!door.held||e.target.closest('a[href],input,textarea,select,label,[popovertarget],[commandfor],[data-theme-toggle]'))return;",
             "e.preventDefault();e.stopImmediatePropagation();door.held.push([e.target,door.values()]);open();}};",
             "door.values=()=>Array.from(r.querySelectorAll('input:not([type=file]),select,textarea'),",
             "n=>[n,n.value,n.checked]);",
@@ -316,8 +316,21 @@ pub(crate) fn split(
             }
         }
         let boot = boot(&runtime, &routes);
-        map.attach(import_map, &file, range.start);
-        html.splice(range, map.markup.bytes().chain(boot.bytes()));
+        let mut preloads = format!(
+            r#"<link rel="modulepreload" href="/{runtime}" integrity="{}">"#,
+            cold::sri(&runtime),
+        );
+        for (_, path) in &routes {
+            preloads.push_str(&format!(
+                r#"<link rel="modulepreload" href="/{path}" integrity="{}">"#,
+                cold::sri(path),
+            ));
+        }
+        let head_shift = insert_before_head_close(html, &preloads);
+        let map_start = range.start + head_shift;
+        let map_end = range.end + head_shift;
+        map.attach(import_map, &file, map_start);
+        html.splice(map_start..map_end, map.markup.bytes().chain(boot.bytes()));
         entries.insert(
             file.clone(),
             serde_json::json!({"template": format!("/{template}"), "press": false, "route": route}),
@@ -347,6 +360,19 @@ pub(crate) fn split(
     }));
     files.append(&mut region_files);
     Ok(outcome)
+}
+
+/// Inserts `snippet` right before the document's `</head>`, returning the number of bytes inserted.
+fn insert_before_head_close(html: &mut Vec<u8>, snippet: &str) -> usize {
+    if snippet.is_empty() {
+        return 0;
+    }
+    let needle = b"</head>";
+    let Some(at) = html.windows(needle.len()).position(|w| w == needle) else {
+        return 0;
+    };
+    html.splice(at..at, snippet.bytes());
+    snippet.len()
 }
 
 /// The selectors as a seed leaves them: none when every view stays in the library, or only

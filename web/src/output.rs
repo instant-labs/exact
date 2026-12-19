@@ -77,6 +77,60 @@ pub(crate) fn cache_session(page: &mut Page, files: &mut BTreeMap<String, Vec<u8
     page.html.push_str(&page.activation);
 }
 
+/// Extracts large unsplit inline activation scripts (`web_routes.external_script`) into
+/// deduplicated, content-addressed `<script defer src="/assets/session.<hash>.js">` files
+/// with a `<link rel="preload" as="script">` in `<head>`, keeping HTML small and non-blocking.
+pub(crate) fn defer_external_sessions(
+    document_files: &BTreeSet<String>,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) {
+    const MIN_EXTERNAL_BYTES: usize = 4_096;
+    const SCRIPT_OPEN: &str = "<script>";
+    const SCRIPT_CLOSE: &str = "})();</script>";
+    let mut extracted: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for file in document_files {
+        let Some(bytes) = files.get_mut(file) else {
+            continue;
+        };
+        let Ok(html) = std::str::from_utf8(bytes) else {
+            continue;
+        };
+        let Some(start) = html.rfind(crate::expr::SCRIPT_START) else {
+            continue;
+        };
+        let Some(rel_end) = html[start..].find(SCRIPT_CLOSE) else {
+            continue;
+        };
+        let close_end = start + rel_end + SCRIPT_CLOSE.len();
+        let body_start = start + SCRIPT_OPEN.len();
+        let body_end = close_end - "</script>".len();
+        let body = &html[body_start..body_end];
+        if body.len() < MIN_EXTERNAL_BYTES || body.contains("</script>") {
+            continue;
+        }
+        let digest = format!("{:x}", Sha256::digest(body.as_bytes()));
+        let asset = format!("assets/session.{}.js", &digest[..12]);
+        extracted
+            .entry(asset.clone())
+            .or_insert_with(|| body.as_bytes().to_vec());
+        let tag = format!(r#"<script defer src="/{asset}"></script>"#);
+        let preload = format!(r#"<link rel="preload" as="script" href="/{asset}">"#);
+        let mut updated =
+            String::with_capacity(html.len() - (close_end - start) + tag.len() + preload.len());
+        if let Some(head_end) = html[..start].find("</head>") {
+            updated.push_str(&html[..head_end]);
+            updated.push_str(&preload);
+            updated.push_str(&html[head_end..start]);
+        } else {
+            updated.push_str(&html[..start]);
+        }
+        updated.push_str(&tag);
+        updated.push_str(&html[close_end..]);
+        *bytes = updated.into_bytes();
+    }
+    files.extend(extracted);
+}
+
 pub(crate) fn open_document(
     title: &str,
     lang: &str,
