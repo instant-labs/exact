@@ -1317,6 +1317,9 @@ pub(crate) fn script(
             "finishDraw();};",
         ));
     }
+    // Re-entrant synchronous DOM events fired during patch() (for example focusout
+    // when insertBefore moves a focused node) must run against the settled DOM.
+    js.push_str("const patchCommit=commitView;commitView=(...args)=>{patching++;try{return patchCommit(...args);}finally{patching--;}};");
     let platform = crate::resource::sources::platforms(plan);
     if platform && (controls.ordinary || !remove_script) {
         js.push_str(remove);

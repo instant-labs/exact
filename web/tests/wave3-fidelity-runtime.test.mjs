@@ -692,3 +692,67 @@ test('tooltip.js dismisses on another popover opening and prevents Escape only w
   handlers.get('keydown')({ key: 'Escape', preventDefault() { prevented = true; } });
   expect(prevented).toBe(false);
 });
+
+test('head.js skips no-op document.title and meta description mutations', () => {
+  const src = readFileSync(new URL('../src/head.js', import.meta.url), 'utf8')
+    .replace(/\/\*split-top\{\*\/[\s\S]*?\/\*\}else\{\*\//g, '')
+    .replace(/\/\*}split-top\*\//g, '');
+  let titleWrites = 0, titleVal = 'Same Title';
+  let descWrites = 0, descVal = 'Same Desc';
+  const meta = {
+    name: 'description',
+    get content() { return descVal; },
+    set content(v) { descWrites++; descVal = v; },
+  };
+  const tpl = {
+    parentElement: null,
+    closest: () => null,
+    hasAttribute: (k) => k === 'data-head-title' || k === 'data-head-description',
+    getAttribute: (k) => (k === 'data-head-title' ? 'Same Title' : 'Same Desc'),
+  };
+  const r = { querySelectorAll: () => [tpl] };
+  const doc = {
+    get title() { return titleVal; },
+    set title(v) { titleWrites++; titleVal = v; },
+    head: { querySelector: () => meta, append() {} },
+  };
+  const fn = new Function('r', 'document', 'headDefault', `${src}\nreturn documentHead;`)(r, doc, 'Default');
+  fn();
+  expect(titleWrites).toBe(0);
+  expect(descWrites).toBe(0);
+  titleVal = 'Other';
+  fn();
+  expect(titleWrites).toBe(1);
+  expect(titleVal).toBe('Same Title');
+  expect(descWrites).toBe(0);
+});
+
+test('turn defers re-entrant calls triggered synchronously during commitView', async () => {
+  const mutJs = readFileSync(new URL('../src/mutation.js', import.meta.url), 'utf8');
+  expect(mutJs).toContain('if(patching){queueMicrotask(()=>turn(body));return;}');
+  let patching = 0;
+  const order = [];
+  let reentered = false;
+  function commitView() {
+    patching++;
+    try {
+      order.push('patch-start');
+      if (!reentered) {
+        reentered = true;
+        turn(() => order.push('reentrant-turn'));
+      }
+      order.push('patch-end');
+    } finally {
+      patching--;
+    }
+  }
+  function turn(body) {
+    if (patching) { queueMicrotask(() => turn(body)); return; }
+    body();
+    commitView();
+  }
+  turn(() => order.push('outer-turn'));
+  expect(order).toEqual(['outer-turn', 'patch-start', 'patch-end']);
+  await Promise.resolve();
+  expect(order).toEqual(['outer-turn', 'patch-start', 'patch-end', 'reentrant-turn', 'patch-start', 'patch-end']);
+});
