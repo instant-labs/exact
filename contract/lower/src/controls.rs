@@ -257,10 +257,11 @@ fn search_tab_words(tag: &str, attrs: &[contract_syntax::Attr]) -> Result<(), Lo
         );
     }
     if let Some(a) = attrs.iter().find(|a| a.name == "rel") {
-        if !matches!(tag, "link" | "form") && role != Some("tab") {
+        let inline_link = tag == "text" && attrs.iter().any(|attr| attr.name == "href");
+        if !matches!(tag, "link" | "form") && !inline_link && role != Some("tab") {
             return err(
                 "lower-attr-tag",
-                "`rel` belongs to `link` and `form` (HTML's link types), or to a `role=\"tab\"` of the root tablist, where `rel=\"search\"` makes it the app's search tab",
+                "`rel` belongs to `link`, inline `text` with `href`, and `form` (HTML's link types), or to a `role=\"tab\"` of the root tablist, where `rel=\"search\"` makes it the app's search tab",
                 a.span,
             );
         }
@@ -1430,4 +1431,30 @@ pub(crate) fn check_zero_size(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod rel_tests {
+    #[test]
+    fn inline_text_link_allows_rel_while_plain_text_rejects_it() {
+        let lower = |src: &str| {
+            let parsed = contract_syntax::parse(src).expect("parses");
+            let checked = contract_types::check(&parsed, |_| false).expect("checks");
+            let analysis = contract_analyze::check(&checked).expect("analyzes");
+            crate::lower(&checked, &analysis, None)
+        };
+        let ok = r#"component App:
+  view:
+    text:
+      text "Partner" href="https://example.com" rel="noopener noreferrer"
+"#;
+        lower(ok).expect("inline text with href allows rel");
+
+        let bad = r#"component App:
+  view:
+    text "Plain" rel="noopener"
+"#;
+        let err = lower(bad).expect_err("plain text without href rejects rel");
+        assert_eq!(err.id, "lower-attr-tag", "{err:?}");
+    }
 }
