@@ -1131,9 +1131,11 @@ fn emit_checked(
                         unsupported(format!("Unreachable link {raw}: {why}")).range(range.clone())
                     })?;
                     let target = href.split('#').next().unwrap();
-                    if href.starts_with('/')
+                    let matches_route = runner.route_matches(target);
+                    if !plan.facts.route_options.external_paths
+                        && href.starts_with('/')
                         && !href.starts_with("//")
-                        && (!runner.route_matches(target)
+                        && (!matches_route
                             || (!*live
                                 && !census.native
                                 && !routes.iter().any(|(url, _)| url == target)))
@@ -1147,7 +1149,12 @@ fn emit_checked(
                     } else {
                         attrs.push_str(&format!(" href=\"{}\"", escape(&href)));
                     }
-                    if collect_links {
+                    if collect_links
+                        && (!plan.facts.route_options.external_paths
+                            || !href.starts_with('/')
+                            || href.starts_with("//")
+                            || matches_route)
+                    {
                         region_link = Some(href);
                     }
                 }

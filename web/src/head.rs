@@ -249,7 +249,11 @@ pub(crate) fn cold_documents(
                 .ok_or("A cold document lost its node")?;
             if let Some(raw) = node.props.str(PropId::Href) {
                 let target = raw.split('#').next().unwrap();
-                if target.starts_with('/') && !target.starts_with("//") {
+                if target.starts_with('/')
+                    && !target.starts_with("//")
+                    && !(plan.facts.route_options.skip_query_closure && target.contains('?'))
+                    && (!plan.facts.route_options.external_paths || runner.route_matches(target))
+                {
                     targets.insert(crate::routes::href(plan, target)?);
                 }
             }
@@ -508,5 +512,106 @@ fn seeded_closure_limit_default_512_and_override() {
     assert_eq!(
         parse_closure_limit(Some(&serde_json::json!(4096))).unwrap(),
         4096
+    );
+}
+
+#[test]
+fn external_paths_allows_sibling_links_and_keeps_default_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        "fn sibling(p: string) -> string = p\n\nroutes nav:\n  about \"/about\" render=build\n  notfound render=build\n\ncomponent App:\n  state count = 0\n  action inc:\n    count = count + 1\n  view:\n    column:\n      link href=sibling(\"/other-app\"):\n        text \"Sibling\"\n      link href=\"/about\":\n        text \"About\"\n      button press=inc:\n        text `${count}`\n",
+    )
+    .unwrap();
+
+    // Default refuses root-relative links outside the app's declared routes.
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.extpaths","name":"ExtPaths"},"host":{"web":{}}}"#,
+    )
+    .unwrap();
+    let refused = crate::build(&crate::Build {
+        app: app.clone(),
+        out: dir.path().join("refused"),
+        development: false,
+        fragment: None,
+    });
+    assert_ne!(refused.exit_code, 0);
+    assert!(
+        refused
+            .findings
+            .iter()
+            .any(|d| d.message.contains("Unreachable link")),
+        "{:?}",
+        refused.findings
+    );
+
+    // Opting in via web_routes.external_paths allows external same-origin links and
+    // lets the browser navigate normally instead of intercepting into notfound.
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.extpaths","name":"ExtPaths"},"host":{"web":{}},"web_routes":{"external_paths":true}}"#,
+    )
+    .unwrap();
+    let out_ok = dir.path().join("ok");
+    let ok = crate::build(&crate::Build {
+        app: app.clone(),
+        out: out_ok.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(ok.exit_code, 0, "{:?}", ok.findings);
+    let html = std::fs::read_to_string(out_ok.join("about/index.html")).unwrap();
+    assert!(html.contains(r#"href="/other-app""#));
+    assert!(html.contains("if(_m.row.notfound)return;"));
+}
+
+#[test]
+fn cold_query_urls_false_skips_query_string_closure() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        concat!(
+            "routes nav:\n",
+            "  home \"/\" render=build\n",
+            "  item \"/items/:id\" render=request\n",
+            "  notfound render=build\n",
+            "component App:\n",
+            "  view:\n",
+            "    column:\n",
+            "      head title=\"Catalog\"\n",
+            "      text searchParam(top(nav), \"q\")\n",
+            "      link href=\"/?q=alpha\":\n",
+            "        text \"Alpha\"\n",
+            "      link href=\"/items/one\":\n",
+            "        text \"One\"\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.noquery","name":"NoQuery"},"host":{"web":{}},"web_routes":{"cold_query_urls":false}}"#,
+    )
+    .unwrap();
+    let out = dir.path().join("out");
+    let ok = crate::build(&crate::Build {
+        app,
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(ok.exit_code, 0, "{:?}", ok.findings);
+    let table = std::fs::read_to_string(out.join("routes.json")).unwrap();
+    assert!(
+        table.contains("/items/one"),
+        "path cold closure must remain active: {table}"
+    );
+    assert!(
+        !table.contains("?q=alpha"),
+        "query-string cold closure must be skipped when cold_query_urls is false: {table}"
     );
 }

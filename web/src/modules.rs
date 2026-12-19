@@ -105,8 +105,9 @@ impl Modules {
         assets: &mut BTreeMap<String, Vec<u8>>,
         copy_text: bool,
     ) -> Result<Self, String> {
-        let sdk_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
+        let sdk_root = std::env::var_os("EXACT_ROOT")
+            .map(PathBuf::from)
+            .or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf))
             .ok_or("cannot locate workspace root for modules/packages")?;
         let reached_slices = contract::reached_module_slices(plan);
         let mut slices_by_pkg: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();

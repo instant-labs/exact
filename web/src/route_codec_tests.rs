@@ -500,6 +500,7 @@ fn rich_codec_spec() -> CodecSpec {
         shared_queries: vec![],
         numbered_queries: vec![],
         preserve_query_order: false,
+        preserve_unknown_query: false,
         identity_queries: vec![],
         redirects: vec![StaticRedirect {
             from_pattern: "/legacy/:oldId".into(),
@@ -1162,4 +1163,34 @@ if(refused?.reason!=='UnknownRoute'||refused.detail!=='item')throw Error('shadow
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn preserve_unknown_query_keeps_external_and_internal_undeclared_parameters() {
+    let compiled = contract::compile(
+        r#"routes nav:
+  home "/"
+  search "/search"
+component App:
+  view:
+    text top(nav).name
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    read_options(
+        &mut plan,
+        &json!({"web_routes":{"preserve_unknown_query":true,"preserve_query_order":true}}),
+    )
+    .unwrap();
+    let js = emit_for_plan(&plan);
+    let cases = [
+        ("/?gclid=123&utm_source=test", true),
+        ("/search?sort=cheapestPrice%3Aasc&tlds=com", false),
+        ("/search?bare&utm_source=keep", true),
+    ];
+    let result = eval_js_codec(&js, &cases);
+    assert_eq!(result[0]["url"], "/?gclid=123&utm_source=test");
+    assert_eq!(result[1]["url"], "/search?sort=cheapestPrice%3Aasc&tlds=com");
+    assert_eq!(result[2]["url"], "/search?utm_source=keep");
 }

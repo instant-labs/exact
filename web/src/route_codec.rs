@@ -85,6 +85,7 @@ pub(crate) struct CodecSpec {
     pub shared_queries: Vec<String>,
     pub numbered_queries: Vec<String>,
     pub preserve_query_order: bool,
+    pub preserve_unknown_query: bool,
     pub reserve_literals: bool,
     pub identity_queries: Vec<String>,
     pub redirects: Vec<StaticRedirect>,
@@ -96,7 +97,10 @@ pub(crate) struct CodecSpec {
 #[derive(Clone, Default)]
 pub(crate) struct Options {
     pub(crate) client_shell: bool,
+    pub(crate) external_paths: bool,
+    pub(crate) skip_query_closure: bool,
     preserve_query_order: bool,
+    pub(crate) preserve_unknown_query: bool,
     pub(crate) reserve_literals: bool,
     pub(crate) stack_hash: bool,
     numbered_queries: Vec<String>,
@@ -105,7 +109,10 @@ pub(crate) struct Options {
 pub(crate) fn read_options(plan: &mut Plan, manifest: &Json) -> Result<(), String> {
     let opts = &manifest["web_routes"];
     plan.facts.route_options.preserve_query_order = opts["preserve_query_order"] == true;
+    plan.facts.route_options.preserve_unknown_query = opts["preserve_unknown_query"] == true;
     plan.facts.route_options.client_shell = opts["client_shell"] == true;
+    plan.facts.route_options.external_paths = opts["external_paths"] == true;
+    plan.facts.route_options.skip_query_closure = opts["cold_query_urls"] == false;
     if plan.facts.route_options.client_shell && plan.router.is_none() {
         return Err("web_routes.client_shell requires a router at /".into());
     }
@@ -263,6 +270,7 @@ impl CodecSpec {
             routes,
             shared_queries,
             preserve_query_order: plan.facts.route_options.preserve_query_order,
+            preserve_unknown_query: plan.facts.route_options.preserve_unknown_query,
             reserve_literals: plan.facts.route_options.reserve_literals,
             numbered_queries: plan.facts.route_options.numbered_queries.clone(),
             identity_queries,
@@ -313,7 +321,8 @@ impl CodecSpec {
     }
 
     pub(crate) fn needs_encoder(&self) -> bool {
-        !self.all_query_names().is_empty()
+        self.preserve_unknown_query
+            || !self.all_query_names().is_empty()
             || !self.identity_queries.is_empty()
             || !self.redirects.is_empty()
             || !self.guards.is_empty()
@@ -327,7 +336,8 @@ impl CodecSpec {
 }
 
 pub(crate) fn plan_needs_encoder(plan: &Plan) -> bool {
-    !plan.query_params.is_empty()
+    plan.facts.route_options.preserve_unknown_query
+        || !plan.query_params.is_empty()
         || plan.route_params.iter().any(|p| p.is_query && p.identity)
         || !plan.redirects.is_empty()
         || !plan.route_guards.is_empty()
@@ -828,14 +838,19 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
         "const equal=pair.indexOf('='),name=equal<0?pair:pair.slice(0,equal);let key,keyError;",
     );
     js.push_str("try{key=urlDecode(name);}catch(error){if(external)continue;keyError=error;}");
-    if has_queries {
-        js.push_str(
-            &format!("if(external&&(!key||!key.startsWith('_')&&!queryNames.includes(key){key_check}))continue;"),
-        );
+    if spec.preserve_unknown_query {
+        js.push_str("if(external&&!key)continue;");
+        js.push_str("if(equal<0){if(external)continue;urlRefuse('Syntax',pair,'write each query parameter as name=value');}");
     } else {
-        js.push_str("if(external&&(!key||!key.startsWith('_')))continue;");
+        if has_queries {
+            js.push_str(
+                &format!("if(external&&(!key||!key.startsWith('_')&&!queryNames.includes(key){key_check}))continue;"),
+            );
+        } else {
+            js.push_str("if(external&&(!key||!key.startsWith('_')))continue;");
+        }
+        js.push_str("if(equal<0)urlRefuse('Syntax',pair,'write each query parameter as name=value');");
     }
-    js.push_str("if(equal<0)urlRefuse('Syntax',pair,'write each query parameter as name=value');");
     js.push_str("if(keyError)throw keyError;const value=urlDecode(pair.slice(equal+1));");
     js.push_str("if(values.has(key))urlRefuse('Duplicate',key,'supply each parameter exactly once');values.set(key,value);}");
 
@@ -901,15 +916,19 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
         "const ordered=[...values].sort(([a],[b])=>a<b?-1:a>b?1:0);"
     });
     if has_scoped_queries {
-        let is_path = if has_path_params {
-            "row.parts.includes(':'+name)"
+        if spec.preserve_unknown_query {
+            js.push_str("const kept=ordered;");
         } else {
-            "false"
-        };
-        js.push_str(&format!(
-            "const allowed=row.queries||queryNames,kept=[];for(const [name,value]of ordered){{if({is_path}){{kept.push([name,value]);continue;}}if(!allowed.includes(name){name_check}){{if(external)continue;urlRefuse('UnknownParameter',name,'use a parameter declared on this destination');}}kept.push([name,value]);}}"
-        ));
-    } else {
+            let is_path = if has_path_params {
+                "row.parts.includes(':'+name)"
+            } else {
+                "false"
+            };
+            js.push_str(&format!(
+                "const allowed=row.queries||queryNames,kept=[];for(const [name,value]of ordered){{if({is_path}){{kept.push([name,value]);continue;}}if(!allowed.includes(name){name_check}){{if(external)continue;urlRefuse('UnknownParameter',name,'use a parameter declared on this destination');}}kept.push([name,value]);}}"
+            ));
+        }
+    } else if !spec.preserve_unknown_query {
         let query_ok = if has_queries {
             "!queryNames.includes(name)"
         } else {
@@ -954,9 +973,13 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
     } else {
         "routePathname(row,params)"
     };
-    let url_expr = if has_tab_contexts && !has_queries && spec.numbered_queries.is_empty() {
+    let url_expr = if has_tab_contexts
+        && !has_queries
+        && spec.numbered_queries.is_empty()
+        && !spec.preserve_unknown_query
+    {
         format!("({path_expr})+(ctxUrl===undefined?'':'?_context='+urlEncode(ctxUrl))")
-    } else if has_queries || has_tab_contexts {
+    } else if has_queries || has_tab_contexts || spec.preserve_unknown_query {
         let filter = if has_path_params {
             ".filter(([n])=>!row.parts.includes(':'+n))"
         } else {
