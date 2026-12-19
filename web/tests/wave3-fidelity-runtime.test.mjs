@@ -621,3 +621,74 @@ test('hover.js delivers nested hover listeners in order and tolerates turn reset
   while (frames.length) frames.shift()();
   expect(delivered).toEqual([['nav', 'pointerenter'], ['item', 'pointerenter'], ['item', 'pointerleave']]);
 });
+
+test('tooltip.js dismisses on another popover opening and prevents Escape only when open', () => {
+  const src = readFileSync(new URL('../src/tooltip.js', import.meta.url), 'utf8');
+  const handlers = new Map();
+  let open = false;
+  let hiddenCount = 0;
+  let pendingTimer = null;
+  const tip = {
+    id: 't1',
+    textContent: 'Save',
+    matches: (s) => (s === '[role=tooltip][popover=manual]' ? true : s === ':popover-open' ? open : false),
+    showPopover() { open = true; },
+    hidePopover() { open = false; hiddenCount++; },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 40, height: 20, bottom: 20 }),
+    style: {},
+    removeAttribute() {},
+    setAttribute() {},
+    querySelector: () => null,
+  };
+  const anchor = {
+    getAttribute: (a) => (a === 'aria-describedby' ? 't1' : null),
+    closest: (s) => (s === '[aria-controls],[aria-describedby]' ? anchor : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 40, height: 20, bottom: 20 }),
+    getClientRects: () => [1],
+    matches: () => false,
+    contains: (n) => n === anchor,
+    parentElement: null,
+  };
+  const manualToast = { id: 'toast', popover: 'manual' };
+  const autoPanel = { id: 'saved-domains-panel', popover: 'auto' };
+  const root = {
+    contains: (n) => n === anchor || n === tip || n === manualToast || n === autoPanel,
+    addEventListener: (type, fn) => { handlers.set(type, fn); },
+  };
+  const doc = {
+    currentScript: { parentElement: root },
+    documentElement: { clientWidth: 1000, clientHeight: 800, addEventListener: (type, fn) => { handlers.set(type, fn); } },
+    body: null,
+    getElementById: (id) => (id === 't1' ? tip : null),
+  };
+  const win = { addEventListener() {}, visualViewport: null };
+  // Strip template markers keeping the else branch (`keydown` off, `follow` off, `chord` off, `background` off, `drag` off).
+  const stripped = src
+    .replace(/\/\*[a-z]+\{\*\/[\s\S]*?\/\*\}else\{\*\//g, '')
+    .replace(/\/\*\}[a-z]+\*\//g, '');
+  new Function('document', 'window', 'MutationObserver', 'Node', 'navigator', 'setTimeout', 'clearTimeout', 'cancelAnimationFrame', stripped)(
+    doc, win, class { observe() {} disconnect() {} }, Object, { platform: 'Linux' }, (fn) => { pendingTimer = fn; return 1; }, () => { pendingTimer = null; }, () => {}
+  );
+  // Arm the tooltip via pointerover (not yet open): Escape cancels timer without preventing default.
+  handlers.get('pointerover')({ pointerType: 'mouse', clientX: 10, clientY: 10, buttons: 0, type: 'pointerover', target: anchor, relatedTarget: null });
+  let prevented = false;
+  handlers.get('keydown')({ key: 'Escape', preventDefault() { prevented = true; } });
+  expect(prevented).toBe(false);
+  expect(pendingTimer).toBe(null);
+
+  // Re-arm and open the tooltip: opening a manual popover (e.g. toast) keeps it open, while opening an auto popover dismisses it.
+  handlers.get('pointerover')({ pointerType: 'mouse', clientX: 11, clientY: 10, buttons: 0, type: 'pointerover', target: anchor, relatedTarget: null });
+  pendingTimer();
+  expect(open).toBe(true);
+  handlers.get('beforetoggle')({ newState: 'open', target: tip });
+  expect(open).toBe(true);
+  handlers.get('beforetoggle')({ newState: 'open', target: manualToast });
+  expect(open).toBe(true);
+  handlers.get('beforetoggle')({ newState: 'open', target: autoPanel });
+  expect(open).toBe(false);
+  expect(hiddenCount).toBe(1);
+  // Escape after dismissal must not be prevented.
+  prevented = false;
+  handlers.get('keydown')({ key: 'Escape', preventDefault() { prevented = true; } });
+  expect(prevented).toBe(false);
+});
