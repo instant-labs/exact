@@ -472,6 +472,7 @@ fn lower_checked(
         prefix: usize,
         stack: Vec<Entry>,
         locals: Vec<Entry>,
+        option_binding: Option<(String, String)>,
     }
     let mut joins: Vec<Join> = vec![];
     // Open callbacks remember the caller's stack and the start of their statements.
@@ -528,6 +529,7 @@ fn lower_checked(
                 });
                 merge_entries(&mut stack[..base], join.stack, &test, stack_arms, scope.discard_js)?;
                 let statement_branch = join.value.is_none();
+                let mut option_binding = join.option_binding;
                 match join.value {
                     Some(mut yes) => {
                         if stack.len() != base + 1 {
@@ -546,6 +548,13 @@ fn lower_checked(
                             Condition::select(condition, test.condition_taken, &yes.js, &no.js)
                         } else {
                             format!("(()=>{{if({condition}){{{yes_statements}return {};}}else{{{no_statements}return {};}}}})()",yes.js,no.js)
+                        };
+                        let js = match option_binding.take() {
+                            Some((name, init)) if !staged => format!("(({name})=>{js})({init})"),
+                            other => {
+                                option_binding = other;
+                                js
+                            }
                         };
                         let mut result = entry(js, yes.scalar && no.scalar);
                         result.needs_resource_projection =
@@ -581,9 +590,15 @@ fn lower_checked(
                     None => return Err("resource statement branch leaves a value".into()),
                 }
                 if staged || statement_branch {
-                    statements.push_str(&format!(
-                        "if({condition}){{{yes_statements}}}else{{{no_statements}}}"
-                    ));
+                    if let Some((name, init)) = option_binding {
+                        statements.push_str(&format!(
+                            "{{const {name}={init};if({condition}){{{yes_statements}}}else{{{no_statements}}}}}"
+                        ));
+                    } else {
+                        statements.push_str(&format!(
+                            "if({condition}){{{yes_statements}}}else{{{no_statements}}}"
+                        ));
+                    }
                 }
             } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
                 let (_, caller, call, start) = callbacks.pop().unwrap();
@@ -695,11 +710,31 @@ fn lower_checked(
                         stack.clone(),
                         statements.len(),
                         stack.len(),
+                        None,
                     ));
                     None
                 }
                 Opcode::JumpIfNone => {
-                    let top = stack.last().ok_or("option match")?;
+                    let top = stack.last_mut().ok_or("option match")?;
+                    let trivial = top
+                        .js
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "_.[]$".contains(c));
+                    let mut option_binding = None;
+                    if !trivial
+                        && !scope.discard_js
+                        && !scope.alternatives
+                        && !scope.string_choices
+                        && !scope.finite_items
+                    {
+                        let name = format!("$o{}", i.pc);
+                        if ordered {
+                            materialize(name, top, &mut statements);
+                        } else {
+                            let init = std::mem::replace(&mut top.js, name.clone());
+                            option_binding = Some((name, init));
+                        }
+                    }
                     let mut test = entry(format!("({}!==null)", top.js), true);
                     if scope.string_choices {
                         if *traps {
@@ -715,6 +750,7 @@ fn lower_checked(
                         stack.clone(),
                         statements.len(),
                         stack.len() - 1,
+                        option_binding,
                     ));
                     None
                 }
@@ -750,7 +786,7 @@ fn lower_checked(
                 }
                 Opcode::Pop => pop(&mut stack).map(|_| None)?,
                 Opcode::Jump => {
-                    let (condition, saved, saved_stack, prefix, base) =
+                    let (condition, saved, saved_stack, prefix, base, option_binding) =
                         choices.pop().ok_or("resource branch")?;
                     let yes = match stack.len().checked_sub(base) {
                         Some(0) => None,
@@ -767,6 +803,7 @@ fn lower_checked(
                         prefix,
                         stack: std::mem::replace(&mut stack, saved_stack),
                         locals: std::mem::replace(&mut locals, saved),
+                        option_binding,
                     });
                     None
                 }
