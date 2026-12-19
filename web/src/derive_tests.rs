@@ -294,3 +294,86 @@ verify([0,1,2,3],1,'1',0);
         assert!(error.contains(fault), "{fault}: {error}");
     }
 }
+
+#[test]
+fn direct_validation_skips_indirect_trapping_root_derives() {
+    let source = r#"component App:
+  state denom = 1
+  derive ratio = 10 / denom
+  derive label = ratio == 5 ? "five" : "other"
+  action zero:
+    denom = 0
+  view:
+    column:
+      button "Zero" press=zero
+      text label
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = Plan::new(&compiled);
+    let ratio_id = plan
+        .derives
+        .iter()
+        .position(|d| plan.str(d.name) == "ratio")
+        .unwrap() as u32;
+    let label_id = plan
+        .derives
+        .iter()
+        .position(|d| plan.str(d.name) == "label")
+        .unwrap() as u32;
+    assert!(
+        candidate(&plan, ratio_id),
+        "root derive with a direct division trap must remain a validation candidate"
+    );
+    assert!(
+        !candidate(&plan, label_id),
+        "root derive that only reads an already-validated settled root derive must not be eagerly re-validated"
+    );
+}
+
+#[test]
+fn release_hoists_literals_and_elides_trivial_forwarder_derives() {
+    let source = r#"type Device = { width: number }
+component App:
+  resource device = exactViewport() as shape Device
+  state title = "Instant"
+  derive heading = title == "Narrow" ? "N" : "W"
+  action update:
+    title = device.width < 640 ? "Narrow" : "Wide"
+  view:
+    column:
+      button "Update" press=update
+      Badge(label=heading, paths=["M0 0L1 1", "M2 2L3 3"])
+
+component Badge(label: string, paths: string[]):
+  view:
+    column:
+      text label
+      for p in paths key=p:
+        text p
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    std::fs::write(
+        dir.path().join("app.json"),
+        r#"{"name":"Forwarders","app":{"id":"test.forwarders","name":"Forwarders"}}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
+    let built = crate::build(&crate::Build {
+        app: dir.path().into(),
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(
+        html.contains("_v=[\"M0 0L1 1\",\"M2 2L3 3\"];"),
+        "constant @argument array literal must hoist to a module-level const in release builds"
+    );
+    assert_eq!(
+        html.matches("return derived(").count(),
+        1,
+        "only the non-trivial root derive (`heading`) should emit a derived() cache; literal and pass-through @argument forwarders must omit derived()"
+    );
+}

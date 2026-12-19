@@ -60,6 +60,16 @@ fn short_circuit_chains_print_each_operand_once() {
     assert_eq!(js.matches("&&").count(), 6);
 }
 
+#[test]
+fn huge_numbers_use_compact_scientific_notation() {
+    let max = literal(&Value::Number(f64::MAX)).unwrap();
+    assert_eq!(max, "1.7976931348623157e308");
+    let neg = literal(&Value::Number(-1e25)).unwrap();
+    assert_eq!(neg, "(-1e25)");
+    let ordinary = literal(&Value::Number(42.5)).unwrap();
+    assert_eq!(ordinary, "42.5");
+}
+
 pub(crate) fn primitive_arity(op: Opcode) -> Option<usize> {
     match op {
         Opcode::Neg | Opcode::Not => Some(1),
@@ -162,7 +172,17 @@ pub(super) fn resource_value(plan: &Plan, id: u32) -> Entry {
 /// A constant as script, where it has one.
 pub(super) fn literal(v: &Value) -> Option<String> {
     match v {
-        Value::Number(n) => js_number_literal(*n),
+        Value::Number(n) => {
+            if n.is_finite() && n.abs() >= 1e21 {
+                if n.is_sign_negative() {
+                    Some(format!("({n:e})"))
+                } else {
+                    Some(format!("{n:e}"))
+                }
+            } else {
+                js_number_literal(*n)
+            }
+        }
         Value::Bool(b) => Some(b.to_string()),
         Value::Option(None) => Some("null".into()),
         Value::Option(Some(v)) if !matches!(**v, Value::Option(_)) => literal(v),

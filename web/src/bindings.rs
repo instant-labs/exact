@@ -1283,9 +1283,59 @@ pub(crate) fn scope_runtime(
             membership = viewport_members(&membership)?;
         }
     }
+    let fast_scopes = slots.is_some()
+        && !plan.facts.development
+        && (plan.facts.tx_split || !crate::routes::visit_state(plan) && plan.nodes.len() >= 48);
     let scopes = scope_header(plan, slots.is_some())?;
     let (scopes, state) = if let Some(slots) = slots {
-        let runtime = hooks(runtime, SCOPE_INSTANCE_HOOKS)?;
+        let mut runtime = hooks(runtime, SCOPE_INSTANCE_HOOKS)?;
+        let mut scopes = scopes;
+        if fast_scopes {
+            scopes = hooks(
+                &scopes,
+                &[
+                    (
+                        "const scopeNew=()=>({locals:new Set(),entries:new Set(),children:new Map()})",
+                        "const scopeNew=()=>({locals:null,entries:null,children:null})",
+                    ),
+                    (
+                        "routeSeen.entries.add(kind+'|'+identity);",
+                        "(routeSeen.entries??=new Set()).add(kind+'|'+identity);",
+                    ),
+                    (
+                        "if(scope)routeSeen.children.set(identity,scope);",
+                        "if(scope&&(scope.locals||scope.entries||scope.children))(routeSeen.children??=new Map()).set(identity,scope);",
+                    ),
+                ],
+            )?;
+            runtime = runtime.replace(
+                "routeSeen.locals.add(identity)",
+                "(routeSeen.locals??=new Set()).add(identity)",
+            );
+            if covered {
+                membership = hooks(
+                    &membership,
+                    &[
+                        (
+                            "for(const key of old.locals)if(!locals.has(key)&&!within(owner(key),paths))next.locals.add(key);",
+                            "if(old.locals)for(const key of old.locals)if(!locals.has(key)&&!within(owner(key),paths))(next.locals??=new Set()).add(key);",
+                        ),
+                        (
+                            "for(const key of old.entries)if(!within(path(path(key)),cache))next.entries.add(key);",
+                            "if(old.entries)for(const key of old.entries)if(!within(path(path(key)),cache))(next.entries??=new Set()).add(key);",
+                        ),
+                        (
+                            "for(const [id,child]of old.children)if(!within(path(id),paths)){const kept=prune(child);next.children.set(id,kept);if(kept!==child){changed=true;if(id.startsWith('n'))next.entries.delete('b|'+id);else{const entry=regionCache.get(id);if(entry)regionCache.set(id,{...entry,scope:kept,invalid:true});}}}",
+                            "if(old.children)for(const [id,child]of old.children)if(!within(path(id),paths)){const kept=prune(child);(next.children??=new Map()).set(id,kept);if(kept!==child){changed=true;if(id.startsWith('n'))next.entries?.delete('b|'+id);else{const entry=regionCache.get(id);if(entry)regionCache.set(id,{...entry,scope:kept,invalid:true});}}}",
+                        ),
+                        (
+                            "next.locals.size!==old.locals.size||next.entries.size!==old.entries.size||next.children.size!==old.children.size",
+                            "(next.locals?.size||0)!==(old.locals?.size||0)||(next.entries?.size||0)!==(old.entries?.size||0)||(next.children?.size||0)!==(old.children?.size||0)",
+                        ),
+                    ],
+                )?;
+            }
+        }
         (
             scopes,
             format!("let bindingVersions=Array({slots}).fill(0);{runtime}"),

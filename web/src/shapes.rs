@@ -27,6 +27,7 @@ pub(crate) struct Shapes {
 #[derive(Default)]
 pub(crate) struct ViewFunctions {
     bodies: Vec<String>,
+    shared: BTreeMap<String, String>,
     retained: bool,
 }
 
@@ -47,6 +48,14 @@ impl ViewFunctions {
         self.bodies
             .push(format!("function {name}({params}){{{body}}}"));
         name
+    }
+
+    /// Declare a canonical shared helper once under a fixed name without affecting `j<N>` numbering.
+    pub fn declare_shared(&mut self, name: &str, params: &str, body: &str) -> String {
+        self.shared
+            .entry(name.to_owned())
+            .or_insert_with(|| format!("function {name}({params}){{{body}}}"));
+        name.to_owned()
     }
 
     pub fn declare_named(&mut self, name: &str, params: &str, body: &str) {
@@ -100,7 +109,10 @@ impl ViewFunctions {
     }
 
     pub fn take(&mut self) -> String {
-        std::mem::take(self).bodies.concat()
+        let taken = std::mem::take(self);
+        let mut out: String = taken.shared.into_values().collect();
+        out.push_str(&taken.bodies.concat());
+        out
     }
 }
 

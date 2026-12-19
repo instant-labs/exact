@@ -16,7 +16,6 @@ pub(crate) fn release_single_session(
         && !census.edit_only
         && !census.split_regions
         && !crate::routes::visit_state(plan)
-        && !crate::resource::sources::platforms(plan)
         && !crate::window_mode::enabled(plan)
         && (tx_split || plan.nodes.len() >= 48)
 }
@@ -93,10 +92,7 @@ pub(crate) fn prune_dead_mutation_runtime(
             && (plan.facts.tx_split
                 || (!crate::routes::visit_state(plan) && plan.nodes.len() >= 48))
         {
-            runtime = runtime.replace(
-                "function each(rows,key,emit,site){const counts=new Map();return rows.flatMap(v=>{const id=JSON.stringify(key(v,site)),ordinal=counts.get(id)||0;counts.set(id,ordinal+1);return emit(v,id+':'+ordinal,site);});}",
-                "function each(rows,key,emit,site){const counts=new Map(),out=[];for(let i=0;i<rows.length;i++){const v=rows[i],id=JSON.stringify(key(v,site)),o=counts.get(id)||0;counts.set(id,o+1);const r=emit(v,id+':'+o,site);for(let j=0;j<r.length;j++)out.push(r[j]);}return out;}",
-            );
+            runtime = fast_each(runtime);
         }
         return runtime;
     }
@@ -238,18 +234,27 @@ pub(crate) fn prune_dead_mutation_runtime(
         );
     }
 
-    // 4. Specialize `each` (flat loop without per-row flatMap closure) on release
-    // non-tabbed single-session builds.
+    // 4. Specialize `each` (flat loop without per-row flatMap closure or redundant JSON.stringify)
+    // on release non-tabbed single-session builds.
     if !development
         && (plan.facts.tx_split || (!crate::routes::visit_state(plan) && plan.nodes.len() >= 48))
     {
-        runtime = runtime.replace(
-            "function each(rows,key,emit,site){const counts=new Map();return rows.flatMap(v=>{const id=JSON.stringify(key(v,site)),ordinal=counts.get(id)||0;counts.set(id,ordinal+1);return emit(v,id+':'+ordinal,site);});}",
-            "function each(rows,key,emit,site){const counts=new Map(),out=[];for(let i=0;i<rows.length;i++){const v=rows[i],id=JSON.stringify(key(v,site)),o=counts.get(id)||0;counts.set(id,o+1);const r=emit(v,id+':'+o,site);for(let j=0;j<r.length;j++)out.push(r[j]);}return out;}",
-        );
+        runtime = fast_each(runtime);
     }
 
     runtime
+}
+
+fn fast_each(runtime: String) -> String {
+    const FAST_KEY: &str = "const $ek=x=>typeof x==='number'&&Number.isFinite(x)?''+x:typeof x==='string'&&!/[\"\\\\\\x00-\\x1f\\ud800-\\udfff]/.test(x)?'\"'+x+'\"':JSON.stringify(x);";
+    let runtime = runtime.replace(
+        "function each(rows,key,emit,site){const counts=new Map();return rows.flatMap(v=>{const id=JSON.stringify(key(v,site)),ordinal=counts.get(id)||0;counts.set(id,ordinal+1);return emit(v,id+':'+ordinal,site);});}",
+        &format!("{FAST_KEY}function each(rows,key,emit,site){{const counts=new Map(),out=[];for(let i=0;i<rows.length;i++){{const v=rows[i],id=$ek(key(v,site)),o=counts.get(id)||0;counts.set(id,o+1);const r=emit(v,id+':'+o,site);for(let j=0;j<r.length;j++)out.push(r[j]);}}return out;}}"),
+    );
+    runtime.replace(
+        "const $ids=[];function each(rows,key,emit,site){const counts=new Map();return rows.flatMap(v=>{const id=JSON.stringify(key(v,site)),ordinal=counts.get(id)||0;counts.set(id,ordinal+1);$ids.push(id+':'+ordinal);try{return emit(v,id+':'+ordinal,site);}finally{$ids.pop();}});}",
+        &format!("const $ids=[];{FAST_KEY}function each(rows,key,emit,site){{const counts=new Map(),out=[];for(let i=0;i<rows.length;i++){{const v=rows[i],id=$ek(key(v,site)),o=counts.get(id)||0;counts.set(id,o+1);const t=id+':'+o;$ids.push(t);let r;try{{r=emit(v,t,site);}}finally{{$ids.pop();}}for(let j=0;j<r.length;j++)out.push(r[j]);}}return out;}}"),
+    )
 }
 
 /// Remove the unused `function adopt(parent,rows){...}` declaration when `coldPatch`
