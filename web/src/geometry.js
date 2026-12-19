@@ -11,5 +11,5 @@ function elementGeometry(id,key,measure){
       if(height)style.setProperty('height',height,priority);
       else style.removeProperty('height');
     }
-  })??[0,0,0,0,false,true];
+  },true)??[0,0,0,0,false,true];
 }
