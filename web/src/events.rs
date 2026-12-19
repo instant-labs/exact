@@ -691,7 +691,7 @@ fn runtime_for(
         out.push_str("if(row.event[1]==='Intersection'){windowObserveIntersection(n,run);return;}");
     }
     if hover {
-        out.push_str(&format!("if(row.event[1]==='Hover'){{const deliver=e=>{call}?.call(n,e),sample=e=>{{if(e.pointerType!=='touch'||e.type==='pointerleave'&&hover.hot?.node===n)queueHover(n,deliver,e);}};n.addEventListener(row.event[0],sample);n.addEventListener('pointerleave',sample);return;}}"));
+        out.push_str(&format!("if(row.event[1]==='Hover'){{const deliver=e=>{call}?.call(n,e),sample=e=>{{if(e.pointerType!=='touch'||e.type==='pointerleave'&&(hover.active?.has(n)||hover.hot?.node===n))queueHover(n,deliver,e);}};n.addEventListener(row.event[0],sample);n.addEventListener('pointerleave',sample);return;}}"));
     }
     if hooks.layout_pan || kinds.contains(&EventKind::Heightrelease) {
         removal.push_str(include_str!("drag-velocity.js"));
