@@ -1071,7 +1071,11 @@ pub(crate) fn runtime(plan: &Plan) -> String {
     let local = module.local_imports;
     let (ready, before_import, before_call) =
         if plan.resource_pages.is_empty() && !has_provider && !owned && !local {
-            ("$appMod", "", "")
+            (
+                "$appMod",
+                "if(!prom&&(hidden||resources[i]?.seq!==seq))continue;",
+                "if(hidden||resources[i]?.seq!==seq)return;",
+            )
         } else {
             (
                 if owned {
@@ -1282,6 +1286,26 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
             "function release(){",
             "function release(){appEsmRelease();",
         )?;
+        if runtime.contains("forced=new Set();edits=[];")
+            && runtime.contains("verdict='Accepted';")
+            && runtime.contains("turn.error=error;}")
+        {
+            runtime = replace(
+                &runtime,
+                "forced=new Set();edits=[];",
+                "const $appOuter=$appPending;$appPending=[];forced=new Set();edits=[];",
+            )?;
+            runtime = runtime.replacen(
+                "verdict='Accepted';",
+                "$appPending=$appOuter;verdict='Accepted';",
+                1,
+            );
+            runtime = replace(
+                &runtime,
+                "turn.error=error;}",
+                "$appPending=$appOuter;turn.error=error;}",
+            )?;
+        }
         if runtime.contains("putBack(saved);") {
             runtime = runtime.replace("putBack(saved);", "$appPending=[];putBack(saved);");
         }
@@ -1436,4 +1460,90 @@ if(!observed?.aborted||calls.length!==1)throw Error("retired resource called a p
         panic!("expected the wrong argument type to fail")
     };
     assert!(why.contains("app.ts") && why.contains("number"), "{why}");
+}
+
+#[test]
+fn nested_turn_during_commit_preserves_outer_app_pending_jobs() {
+    let source = r#"
+component App:
+  state query = ""
+  state tick = 0
+  resource answer = read(query) as shape string else empty()
+  view:
+    text `${answer} ${tick}`
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.app_module.asset_path = "app.mjs".into();
+    plan.facts.app_module.exports.insert("read".into());
+    let wired = crate::resource::sources::wire(
+        &plan,
+        crate::mutation::full_transaction(),
+        &Default::default(),
+        false,
+        false,
+    )
+    .unwrap();
+    let wired = wire(&plan, wired, true).unwrap();
+    assert!(wired.contains("const $appOuter=$appPending;$appPending=[];forced=new Set();edits=[];"));
+    assert!(wired.contains("$appPending=$appOuter;verdict='Accepted';"));
+    assert!(wired.contains("$appPending=$appOuter;turn.error=error;}"));
+    assert!(wired.contains("turn.error=error;}return verdict;}"));
+    let wired = wired
+        .split("\nfunction adopt(")
+        .next()
+        .unwrap()
+        .replace("/*mode.body*/", "body();")
+        .replace("/*request.grant*/", ";");
+    let esm_rt = runtime(&plan);
+    let check = format!(
+        r#"
+globalThis.addEventListener ??= () => {{}};
+let query = "";
+let tick = 0;
+let nestedFired = false;
+const calls = [];
+const read = () => [query, tick];
+const restore = v => {{ [query, tick] = v; }};
+const applyWrite = (i, v) => {{ if (i === 0) query = v; else tick = v; }};
+const mutations = [];
+const r = {{ isConnected: true }};
+const resources = [{{
+  appEsm: 'read',
+  gate: () => query !== '',
+  args: () => [query],
+  decode: v => String(v),
+  enabled: false,
+  pending: false,
+  failed: false,
+  failure: null,
+  value: '',
+  lastKey: null,
+  seq: 0,
+}}];
+function view() {{ return [query, tick]; }}
+function patch() {{
+  if (query === 'coffee' && !nestedFired) {{
+    nestedFired = true;
+    turn(() => {{ write(1, 1); }});
+  }}
+}}
+{esm_rt}
+{wired}
+$appLoad = async () => ({{
+  read: async q => {{ calls.push(q); return 'ok:' + q; }},
+}});
+turn(() => {{ write(0, 'coffee'); }});
+await new Promise(resolve => setTimeout(resolve, 10));
+if (calls.length !== 1 || calls[0] !== 'coffee' || resources[0].pending || resources[0].value !== 'ok:coffee') {{
+  throw Error('outer appEsm job lost across nested turn: ' + JSON.stringify({{ calls, row: resources[0] }}));
+}}
+"#
+    );
+    let out = crate::tests::bun::run(&check);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
