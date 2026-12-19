@@ -146,3 +146,75 @@ impl Settings {
         Ok(Some(settings))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn storage_event_syncs_origin_settings_across_tabs() {
+        let compiled = contract::compile(
+            r#"component App:
+  state order = "default" persist
+  state tabOnly = "local" persist
+  view:
+    text `${order} ${tabOnly}`
+"#,
+        )
+        .unwrap();
+        let plan = Plan::new(&compiled);
+        let manifest = json!({
+            "app": { "id": "com.example.sync" },
+            "web_settings": {
+                "namespace": "sync",
+                "version": 1,
+                "slots": {
+                    "order": {},
+                    "tabOnly": { "scope": "window" }
+                }
+            }
+        });
+        let settings = Settings::read(&manifest, &plan).unwrap().unwrap();
+        let runtime = settings.runtime(&plan, &[(0, 0), (1, 1)]).unwrap();
+        let check = format!(
+            r#"
+const listeners = [];
+globalThis.addEventListener = (type, fn) => {{ if (type === 'storage') listeners.push(fn); }};
+const store = new Map();
+let sets = 0;
+globalThis.localStorage = {{
+  getItem: k => store.has(k) ? store.get(k) : null,
+  setItem: (k, v) => {{ sets++; store.set(k, v); }},
+}};
+globalThis.sessionStorage = {{ getItem: () => null, setItem: () => {{}} }};
+{runtime}
+let s0 = persistHydrate(0, 'default');
+let s1 = persistHydrate(1, 'local');
+const read = () => [s0, s1];
+const edits = [];
+const write = (i, v) => edits.push([i, v]);
+function turn(body) {{
+  edits.length = 0;
+  body();
+  for (const [i, v] of edits) {{ if (i === 0) s0 = v; else s1 = v; }}
+  persistSave();
+  return 'Accepted';
+}}
+const fire = e => listeners.forEach(fn => fn(e));
+fire({{ key: 'exact:settings:sync:1:order', newValue: JSON.stringify('custom'), storageArea: globalThis.localStorage }});
+if (s0 !== 'custom' || sets !== 0) throw Error('did not sync updated setting: ' + JSON.stringify({{ s0, sets }}));
+fire({{ key: 'exact:settings:sync:1:tabOnly', newValue: JSON.stringify('other'), storageArea: globalThis.localStorage }});
+if (s1 !== 'local') throw Error('window-scoped setting should ignore storage events');
+fire({{ key: 'exact:settings:sync:1:order', newValue: null, storageArea: globalThis.localStorage }});
+if (s0 !== 'default' || sets !== 0) throw Error('did not restore default on key removal: ' + JSON.stringify({{ s0, sets }}));
+"#
+        );
+        let output = crate::tests::bun::run(&check);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
