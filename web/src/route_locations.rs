@@ -17,10 +17,20 @@ pub(crate) fn location_params(plan: &exact_plan::Plan) -> LocationParams<'_> {
             if r.tab && !r.notfound && !pattern.contains(':') {
                 tabs.push(plan.str(r.name));
             }
-            pattern
+            let path_params: Vec<&str> = pattern
                 .split('/')
-                .filter_map(|s| s.strip_prefix(':').map(|n| (n, true)))
-                .chain(plan.query_params.iter().map(|q| (plan.str(q.name), false)))
+                .filter_map(|s| s.strip_prefix(':'))
+                .collect();
+            path_params
+                .iter()
+                .map(|&n| (n, true))
+                .chain(
+                    plan.query_params
+                        .iter()
+                        .map(|q| plan.str(q.name))
+                        .filter(|n| !path_params.contains(n))
+                        .map(|n| (n, false)),
+                )
                 .map(|(name, required)| Param {
                     name,
                     kind: Kind::Text,
@@ -193,4 +203,36 @@ pub(super) fn location_table<T>(
         count.set(count.get() + table.path_visits().1 - before);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_path_parameter_is_not_duplicated_by_shared_query_parameter() {
+        let compiled = contract::compile(
+            r#"routes nav:
+  home "/" ? tld = ""
+  ext "/extensions/:tld"
+
+component App:
+  view:
+    text (top(nav).name)
+"#,
+        )
+        .expect("contract compiles");
+        let params = location_params(&compiled);
+        let rows = location_rows(&compiled, &params);
+        let ext = rows.iter().find(|r| r.name == "ext").expect("ext route");
+        assert_eq!(ext.params.len(), 1, "ext params: {:?}", ext.params);
+        assert_eq!(ext.params[0].name, "tld");
+        assert!(ext.params[0].required);
+        let home = rows.iter().find(|r| r.name == "home").expect("home route");
+        assert_eq!(home.params.len(), 1);
+        assert_eq!(home.params[0].name, "tld");
+        assert!(!home.params[0].required);
+        exact_location::Routes::with_static_pages(&rows, std::iter::empty())
+            .expect("location table accepts deduplicated path/query parameter");
+    }
 }
