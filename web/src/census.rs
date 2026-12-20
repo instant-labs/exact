@@ -545,7 +545,10 @@ impl Census {
                 .count(),
             false => recorded,
         };
-        let planned = if plan.facts.route_arms.is_some() || !plan.baked_arms().is_empty() {
+        let planned = if plan.facts.route_arms.is_some()
+            || !plan.baked_arms().is_empty()
+            || !crate::regions::excluded_def_arms(plan).is_empty()
+        {
             crate::regions::handler_count(plan)
         } else {
             plan.handlers.len()
@@ -594,7 +597,9 @@ impl Census {
     }
     pub fn plan(&mut self, plan: &Plan) {
         for node in plan.nodes.iter() {
-            let dead = !plan.baked_site(&node) || crate::bindings::dead_length_site(plan, &node);
+            let dead = !plan.baked_site(&node)
+                || crate::bindings::dead_length_site(plan, &node)
+                || !crate::regions::included(plan, node.parent, node.arm);
             for key in node
                 .handlers
                 .iter()

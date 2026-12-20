@@ -631,18 +631,124 @@ fn false_reads(
     known.then_some(reads)
 }
 
+fn arm_included(plan: &Plan, arm: Option<exact_plan::ArmsId>) -> bool {
+    plan.arm_path(arm).all(|(id, region)| {
+        plan.baked_arm(id)
+            && plan
+                .route_arm(region.0)
+                .is_none_or(|n| plan.region(region).arms.iter().nth(n) == Some(id))
+    })
+}
+
+/// Carrier arms of compiled-once `component_defs` (and `component_use_frames` slots)
+/// whose uses all lie outside the active route/baked/live-length selection.
+pub(crate) fn excluded_def_arms<'a>(plan: &'a Plan<'_>) -> &'a BTreeSet<exact_plan::ArmsId> {
+    plan.facts.excluded_def_arms.get_or_init(|| {
+        let dead_length = crate::bindings::dead_length_arms(plan);
+        if plan.component_defs.is_empty()
+            || (plan.facts.route_arms.is_none()
+                && plan.baked_arms().is_empty()
+                && dead_length.is_empty())
+        {
+            return BTreeSet::new();
+        }
+        let live_arm = |arm: Option<exact_plan::ArmsId>| {
+            arm_included(plan, arm)
+                && (dead_length.is_empty()
+                    || plan.arm_path(arm).all(|(id, _)| !dead_length.contains(&id)))
+        };
+        let def_arms: BTreeMap<exact_plan::ArmsId, usize> = plan
+            .component_defs
+            .iter()
+            .enumerate()
+            .map(|(idx, def)| (def.arm, idx))
+            .collect();
+        let slot_arms: BTreeMap<exact_plan::ArmsId, usize> = plan
+            .component_use_frames
+            .iter()
+            .filter_map(|uf| uf.slot_arm.map(|arm| (arm, uf.use_id.0 as usize)))
+            .collect();
+        let mut active_defs = vec![false; plan.component_defs.len()];
+        let mut active_uses = vec![false; plan.component_uses.len()];
+        let use_deps: Vec<(bool, Vec<usize>, Vec<usize>)> = plan
+            .component_uses
+            .iter()
+            .map(|u| {
+                let ok = live_arm(u.arm)
+                    && u.parent.is_none_or(|id| {
+                        let outer = plan.node(id).arm;
+                        outer == u.arm || live_arm(outer)
+                    });
+                let mut req_defs = Vec::new();
+                let mut req_uses = Vec::new();
+                if ok {
+                    let mut collect = |arm: Option<exact_plan::ArmsId>| {
+                        for (id, _) in plan.arm_path(arm) {
+                            if let Some(&d) = def_arms.get(&id) {
+                                req_defs.push(d);
+                            }
+                            if let Some(&uid) = slot_arms.get(&id) {
+                                req_uses.push(uid);
+                            }
+                        }
+                    };
+                    collect(u.arm);
+                    if let Some(pid) = u.parent {
+                        let outer = plan.node(pid).arm;
+                        if outer != u.arm {
+                            collect(outer);
+                        }
+                    }
+                }
+                (ok, req_defs, req_uses)
+            })
+            .collect();
+        loop {
+            let mut changed = false;
+            for (idx, u) in plan.component_uses.iter().enumerate() {
+                if active_uses[idx] {
+                    continue;
+                }
+                let (ok, ref req_defs, ref req_uses) = use_deps[idx];
+                if ok
+                    && req_defs.iter().all(|&d| active_defs[d])
+                    && req_uses.iter().all(|&uid| active_uses[uid])
+                {
+                    active_uses[idx] = true;
+                    active_defs[u.def.0 as usize] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let mut excluded = BTreeSet::new();
+        for (idx, def) in plan.component_defs.iter().enumerate() {
+            if !active_defs[idx] {
+                excluded.insert(def.arm);
+            }
+        }
+        for uf in &plan.component_use_frames {
+            if let Some(arm) = uf.slot_arm {
+                if !active_uses[uf.use_id.0 as usize] {
+                    excluded.insert(arm);
+                }
+            }
+        }
+        excluded
+    })
+}
+
 pub(crate) fn included(
     plan: &Plan,
     parent: Option<exact_plan::NodesId>,
     arm: Option<exact_plan::ArmsId>,
 ) -> bool {
+    let excluded = excluded_def_arms(plan);
     let visible = |arm| {
-        plan.arm_path(arm).all(|(id, region)| {
-            plan.baked_arm(id)
-                && plan
-                    .route_arm(region.0)
-                    .is_none_or(|n| plan.region(region).arms.iter().nth(n) == Some(id))
-        })
+        arm_included(plan, arm)
+            && (excluded.is_empty() || plan.arm_path(arm).all(|(id, _)| !excluded.contains(&id)))
     };
     // A component use can also inherit its caller's arm.
     visible(arm)

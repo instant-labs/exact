@@ -263,6 +263,7 @@ pub(crate) struct Facts {
     pub(crate) publication_work: std::rc::Rc<crate::census::PublicationWork>,
     /// Guard membership is invariant across route documents.
     pub(crate) name_guards: std::rc::Rc<OnceCell<crate::regions::NameGuards>>,
+    pub(crate) excluded_def_arms: OnceCell<BTreeSet<exact_plan::ArmsId>>,
     pub(crate) route_handlers: OnceCell<usize>,
     /// A route-name-only guard's selected arm; URL parameters stay live.
     pub(crate) route_arms: Option<std::collections::BTreeMap<u32, usize>>,

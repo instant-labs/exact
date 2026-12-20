@@ -421,3 +421,81 @@ component App:
         d.fixes
     );
 }
+
+#[test]
+fn dead_length_pruned_component_def_passes_handler_census() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"name":"DeadDef","app":{"id":"dev.exact.deaddef","name":"DeadDef"}}"#,
+    )
+    .unwrap();
+    let build_with = |items_expr: &str, out_name: &str| {
+        let source = format!(
+            r#"routes nav:
+  home "/" render=build
+  other "/other" render=build
+
+type Item = {{
+  id: string,
+  label: string,
+}}
+
+fn seedItems() -> Item[] = {items_expr}
+
+component App:
+  derive items = seedItems()
+
+  view:
+    column:
+      text (top(nav).name)
+      if items.length > 0:
+        for item in items key=item.id:
+          ActionCard(label=item.label)
+      if items.length > 1:
+        for item in items key=item.id:
+          ActionCard(label=item.label)
+
+component ActionCard(label: string):
+  state picks = 0
+  action pick:
+    picks = picks + 1
+  view:
+    column:
+      row:
+        text label
+        text "a"
+        text "b"
+        text "c"
+        text "d"
+        text "e"
+      row:
+        text "f"
+        text "g"
+        text "h"
+        text "i"
+        text picks.toString()
+        button "Pick" press=pick
+"#
+        );
+        std::fs::write(app.join("app.contract"), &source).unwrap();
+        let compiled = contract::compile_path(&app.join("app.contract")).unwrap();
+        assert!(
+            !compiled.component_defs.is_empty(),
+            "test fixture must exercise compiled-once component_defs"
+        );
+        crate::build(&options(&app, &temp.path().join(out_name)))
+    };
+
+    // Every use of compiled-once ActionCard sits inside dead-length branches.
+    let dead = build_with("[]", "out-dead");
+    assert_eq!(dead.exit_code, 0, "{:?}", dead.findings);
+    assert!(dead.findings.is_empty(), "{:?}", dead.findings);
+
+    // When a branch is live, ActionCard and its handler stay included.
+    let live = build_with(r#"[Item(id="1", label="Alpha")]"#, "out-live");
+    assert_eq!(live.exit_code, 0, "{:?}", live.findings);
+    assert!(live.findings.is_empty(), "{:?}", live.findings);
+}
