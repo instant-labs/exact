@@ -1428,3 +1428,87 @@ component App:
         assert_eq!(publish().unwrap_err()[0].id, expected, "{href}");
     }
 }
+
+#[test]
+fn seeded_external_exact_cannot_claim_local_or_ambiguous_urls() {
+    let app = TempApp::new("external-exact");
+    let source = r#"routes nav:
+  about "/about" render=build
+  item "/items/:id"
+  guide "/guide/:slug" render=build pages=["one"]
+  notfound
+  redirect "/old/:id" -> item
+component App:
+  view:
+    column:
+      link href="/":
+        text "Home"
+      link href="/de?lang=1#top":
+        text "DE"
+      link href="/guide/stats":
+        text "Stats"
+"#;
+    let path = app.write("app.contract", source);
+    let declare = |prefixes: &[&str], exact: &[&str]| {
+        app.write(
+            "app.json",
+            &serde_json::json!({
+                "app":{"id":"dev.exact.exact","name":"Exact"},
+                "web_routes":{"external_paths": prefixes, "external_exact": exact}
+            })
+            .to_string(),
+        );
+    };
+    let publish = || contract::compile_path_mapped_with_omissions(&path, false).map(drop);
+    declare(&["/docs"], &["/", "/de", "/guide/stats"]);
+    assert!(contract::check_path(&path).ok);
+    publish().unwrap();
+    for invalid in [
+        "docs",
+        "//host",
+        "/exact?key",
+        "/exact#id",
+        "/a//b",
+        "/a/.",
+        "/a/..",
+        "/a:b",
+        "/d%65",
+        "/__exact_dev",
+        "/index.html",
+        "/routes.json",
+        "/assets/icon.png",
+        "/about",
+        "/about/index.html",
+        "/items/one",
+        "/old/1",
+        "/de",
+        "/docs",
+        "/docs/sub",
+    ] {
+        declare(&["/docs"], &["/", "/de", "/guide/stats", invalid]);
+        let report = contract::check_path(&path);
+        let error = report.diagnostics.into_iter().next().expect(invalid).error;
+        assert!(
+            error.message.contains("external_exact"),
+            "{invalid}: {error:?}"
+        );
+        let published = publish().unwrap_err();
+        assert!(error.message.ends_with(&published[0].message), "{invalid}");
+    }
+    declare(&["/docs"], &["/", "/de", "/guide/stats"]);
+    for (href, expected) in [
+        (r#""/de/sub""#, "type-link-href"),
+        (r#""/guide/stats/sub""#, "type-link-href"),
+        (r#""/d%65""#, "type-link-href"),
+        (r#""/de/../typo""#, "type-link-href"),
+        (r#""/unknown""#, "type-link-href"),
+    ] {
+        app.write("app.contract", &source.replace(r#""/guide/stats""#, href));
+        assert_eq!(
+            contract::check_path(&path).diagnostics[0].error.id,
+            expected,
+            "{href}"
+        );
+        assert_eq!(publish().unwrap_err()[0].id, expected, "{href}");
+    }
+}

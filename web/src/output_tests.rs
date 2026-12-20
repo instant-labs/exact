@@ -433,6 +433,127 @@ fn seeded_external_paths_agree_across_browser_and_publisher() {
 }
 
 #[test]
+fn seeded_external_exact_agrees_across_js_and_rust() {
+    use contract_types::routes::{external_exact_match, external_link};
+    let prefixes = ["/docs"].map(str::to_owned);
+    let exact = ["/", "/de", "/guide/stats"].map(str::to_owned);
+    let cases = [
+        ("/", true, true),
+        ("/?q=1#top", true, true),
+        ("/de", true, true),
+        ("/de?lang=de", true, true),
+        ("/de#footer", true, true),
+        ("/guide/stats", true, true),
+        ("/guide/stats?sort=asc", true, true),
+        ("/de/sub", false, false),
+        ("/guide/stats/extra", false, false),
+        ("/guide/one", false, false),
+        ("/d%65", false, false),
+        ("/de/../typo", false, false),
+        ("/docs/intro", false, true),
+        ("/docs", false, true),
+        ("https://other.example/", false, false),
+    ];
+    let exact_only_pairs: Vec<(&str, bool)> = cases
+        .iter()
+        .map(|&(raw, expected_exact, _)| {
+            assert_eq!(external_exact_match(&exact, raw), expected_exact, "{raw}");
+            (raw, expected_exact)
+        })
+        .collect();
+    let combined_pairs: Vec<(&str, bool)> = cases
+        .iter()
+        .map(|&(raw, _, expected_combined)| {
+            assert_eq!(
+                external_link(&prefixes, raw) || external_exact_match(&exact, raw),
+                expected_combined,
+                "{raw}"
+            );
+            (raw, expected_combined)
+        })
+        .collect();
+    let script = format!(
+        r#"
+const exactOnly = {};
+const combined = {};
+for (const [raw, want] of {}) {{
+  if (exactOnly(raw) !== want) throw Error('exactOnly ' + JSON.stringify([raw, want]));
+}}
+for (const [raw, want] of {}) {{
+  if (combined(raw) !== want) throw Error('combined ' + JSON.stringify([raw, want]));
+}}
+"#,
+        crate::routes::external_test(&[], &exact).unwrap(),
+        crate::routes::external_test(&prefixes, &exact).unwrap(),
+        serde_json::to_string(&exact_only_pairs).unwrap(),
+        serde_json::to_string(&combined_pairs).unwrap(),
+    );
+    let output = crate::tests::bun::run(&script);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn external_exact_allows_non_colliding_sibling_and_refuses_static_page_collision() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        r#"routes nav:
+  about "/about" render=build
+  guide "/guide/:slug" render=build pages=["one"]
+  notfound render=build
+
+component App:
+  view:
+    column:
+      link href="/":
+        text "Home"
+      link href="/guide/stats":
+        text "Stats"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"name":"Exact","app":{"id":"dev.exact.exact","name":"Exact"},"web_routes":{"external_exact":["/","/guide/stats"]}}"#,
+    )
+    .unwrap();
+    let ok = crate::build_unmeasured(&crate::Build {
+        app: app.clone(),
+        out: dir.path().join("out-ok"),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(ok.exit_code, 0, "{:?}", ok.findings);
+
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"name":"Exact","app":{"id":"dev.exact.exact","name":"Exact"},"web_routes":{"external_exact":["/","/guide/one"]}}"#,
+    )
+    .unwrap();
+    let collided = crate::build_unmeasured(&crate::Build {
+        app: app.clone(),
+        out: dir.path().join("out-collided"),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(collided.exit_code, 1, "{:?}", collided.findings);
+    assert!(
+        collided
+            .findings
+            .iter()
+            .any(|d| d.message.contains("web_routes.external_exact covers /guide/one/index.html")),
+        "{:?}",
+        collided.findings
+    );
+}
+
+#[test]
 #[ignore = "requires Chromium and Playwright"]
 fn seeded_external_paths_stay_on_origin_in_chromium() {
     external_cases(true);
@@ -519,7 +640,7 @@ if ({browser}) {{
   }} finally {{await host.browser.close()}}
 }} else console.log(check(pairs));
 "#,
-        crate::routes::external_test(&paths).unwrap(),
+        crate::routes::external_test(&paths, &[]).unwrap(),
         serde_json::json!(paths),
         serde_json::to_string(&cases).unwrap()
     );

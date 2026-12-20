@@ -12,7 +12,7 @@ mod guards;
 #[path = "routes_sheets.rs"]
 mod sheets;
 pub(super) use guards::check_route_guards;
-pub use guards::{external_link, under_prefix};
+pub use guards::{external_exact_match, external_link, under_prefix};
 #[path = "routes_pages.rs"]
 mod pages;
 pub(super) use pages::pages_source;

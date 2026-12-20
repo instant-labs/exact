@@ -168,6 +168,8 @@ pub struct VNextSyntax {
     pub route_static_pages: BTreeMap<String, Vec<String>>,
     /// Same-origin prefixes admitted after merging a web entry's source files.
     pub external_paths: Vec<String>,
+    /// Exact same-origin paths (including `"/"`) admitted after merging a web entry's source files.
+    pub external_exact: Vec<String>,
 }
 
 impl VNextSyntax {

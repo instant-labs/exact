@@ -11,7 +11,9 @@ mod schema;
 mod web_routes;
 mod widgets;
 pub(crate) use web_routes::admit_external_paths;
-pub use web_routes::{external_paths, reserved_literals_refusal, WEB_OUTPUT_DIRECTORIES};
+pub use web_routes::{
+    external_exact, external_paths, reserved_literals_refusal, WEB_OUTPUT_DIRECTORIES,
+};
 pub use widgets::{Configuration, Parameter, Widget};
 mod activities;
 pub use activities::Activity;

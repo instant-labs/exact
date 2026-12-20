@@ -93,6 +93,9 @@ fn check_link_attrs(file: &File, scope: &Scope, types: &Types, sink: &mut Sink) 
     let paths = file
         .vnext()
         .map_or(&[][..], |v| v.external_paths.as_slice());
+    let exact = file
+        .vnext()
+        .map_or(&[][..], |v| v.external_exact.as_slice());
     let redirects_table = file.routes.as_ref().map(|routes| exact_route::Table {
         routes: routes
             .redirects
@@ -155,7 +158,11 @@ fn check_link_attrs(file: &File, scope: &Scope, types: &Types, sink: &mut Sink) 
                     let matches_redirect = redirects_table
                         .as_ref()
                         .is_some_and(|rt| rt.matches_pattern(url).is_some());
-                    if !matches_route && !matches_redirect && !external_link(paths, url) {
+                    if !matches_route
+                        && !matches_redirect
+                        && !external_link(paths, url)
+                        && !external_exact_match(exact, url)
+                    {
                         sink.errors.push(TypeError::new(
                             "type-link-href",
                             format!("no route or redirect matches `{url}`"),
@@ -208,6 +215,19 @@ fn template_has_internal_path_interpolation(parts: &[TemplatePart]) -> bool {
 pub fn under_prefix(path: &str, prefix: &str) -> bool {
     path.strip_prefix(prefix)
         .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+}
+
+/// Test the authored spelling against exact same-origin external paths (including `"/"`).
+pub fn external_exact_match(exact: &[String], href: &str) -> bool {
+    if exact.is_empty() {
+        return false;
+    }
+    let path = href.split(['?', '#']).next().unwrap();
+    exact.iter().any(|p| path == p)
+        && !path
+            .bytes()
+            .any(|b| b <= b' ' || matches!(b, b'\\' | b'%' | 127))
+        && !path.split('/').any(|s| matches!(s, "." | ".."))
 }
 
 /// Test the authored spelling before any local URL formatting (LLP 1172.011 E6).

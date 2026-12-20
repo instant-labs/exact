@@ -1174,6 +1174,25 @@ fn prepare_inner(
             .into());
         }
     }
+    for exact in &plan.facts.route_options.external_exact {
+        let mut names = files
+            .keys()
+            .chain(collected.fingerprints.values().map(|fp| &fp.published_path));
+        let target_doc = if exact == "/" {
+            "index.html".to_string()
+        } else {
+            format!("{}/index.html", &exact[1..])
+        };
+        let exact_rel = exact.strip_prefix('/').unwrap_or(exact);
+        if let Some(file) = names.find(|f| f.as_str() == target_doc || (!exact_rel.is_empty() && f.as_str() == exact_rel)) {
+            return Err(refusal(
+                INPUT,
+                format!("web_routes.external_exact covers /{file}"),
+                "Remove the overlapping path from app.json",
+            )
+            .into());
+        }
+    }
     OpenStage::Publish.report(options, census)?;
     let lowering_witness = Some(witness::build_witness_for_files(&compiled, &files, &hash));
     Ok(Prepared {

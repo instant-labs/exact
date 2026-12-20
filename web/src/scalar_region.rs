@@ -184,7 +184,7 @@ pub(super) fn script(
         }
         js.push_str(&crate::routes::href_helper(plan)?);
         for (site, value) in urls {
-            if !plan.facts.route_options.external_paths.is_empty() {
+            if plan.facts.route_options.has_external() {
                 js.push_str(&format!(r#"{{const a=r.querySelector('[data-k="n{}"]'),s={value};a.setAttribute('href',routeHref(s));a.dataset.exactLocal=+(s!==a.getAttribute('href'));}}"#,site.0));
                 continue;
             }

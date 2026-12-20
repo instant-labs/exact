@@ -62,6 +62,7 @@ pub(crate) struct CodecSpec {
 #[derive(Clone, Default)]
 pub(crate) struct Options {
     pub(crate) external_paths: Vec<String>,
+    pub(crate) external_exact: Vec<String>,
     pub(crate) client_shell: bool,
     preserve_query_order: bool,
     pub(crate) reserve_literals: bool,
@@ -69,9 +70,16 @@ pub(crate) struct Options {
     numbered_queries: Vec<String>,
 }
 
+impl Options {
+    pub(crate) fn has_external(&self) -> bool {
+        !self.external_paths.is_empty() || !self.external_exact.is_empty()
+    }
+}
+
 pub(crate) fn read_options(plan: &mut Plan, manifest: &Json) -> Result<(), String> {
     let opts = &manifest["web_routes"];
     plan.facts.route_options.external_paths = contract::external_paths(manifest)?;
+    plan.facts.route_options.external_exact = contract::external_exact(manifest)?;
     plan.facts.route_options.preserve_query_order = opts["preserve_query_order"] == true;
     plan.facts.route_options.client_shell = opts["client_shell"] == true;
     if plan.facts.route_options.client_shell && plan.router.is_none() {

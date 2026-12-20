@@ -344,6 +344,12 @@
           "items": { "type": "string", "pattern": "^(/([.]{0,2}[A-Za-z0-9_~-]|[.]{3})[A-Za-z0-9._~-]*)+$" },
           "description": "List root-relative prefixes served by another site on this origin. Use nonempty ASCII segments of letters, digits, hyphen, dot, underscore or tilde. Exclude . and .. segments. Only root-relative links matching a whole prefix qualify. A percent sign, backslash, ASCII whitespace, control or dot segment in the path keeps the link local."
         },
+        "external_exact": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^(/|(/([.]{0,2}[A-Za-z0-9_~-]|[.]{3})[A-Za-z0-9._~-]*)+)$" },
+          "description": "List exact root-relative paths (including \"/\") served by another site on this origin. Only root-relative links whose path equals an entry qualify."
+        },
         "reserved_literals": { "type": "boolean", "description": "An earlier literal path reserves that URL. Two capture patterns may overlap if all literal segments in the table use only ASCII letters, digits, -, ., _ or ~. At the first position with a literal opposite a capture, the earlier row must have the literal. It owns every shared URL. Excludes typed parameters, redirects and static pages." },
         "preserve_query_order": { "type": "boolean", "description": "Retain the order of query keys in the browser." },
         "numbered_queries": {

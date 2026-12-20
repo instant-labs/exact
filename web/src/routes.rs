@@ -37,6 +37,10 @@ pub(crate) const NATIVE_LINK: &str = r#"[target]:not([target=""],[target=_self i
 
 pub(crate) fn external(plan: &Plan, raw: &str) -> bool {
     contract_types::routes::external_link(&plan.facts.route_options.external_paths, raw)
+        || contract_types::routes::external_exact_match(
+            &plan.facts.route_options.external_exact,
+            raw,
+        )
 }
 
 pub(crate) fn local_target<'a>(plan: &Plan, href: Option<&'a str>) -> Option<&'a str> {
@@ -45,17 +49,30 @@ pub(crate) fn local_target<'a>(plan: &Plan, href: Option<&'a str>) -> Option<&'a
         .then(|| raw.split('#').next().unwrap())
 }
 
-/// The prefix table contains only root-relative unreserved segments.
+/// The prefix and exact tables contain only root-relative unreserved segments.
 /// Compare the authored href before either host formats a local URL.
-pub(crate) fn external_test(paths: &[String]) -> Option<String> {
-    (!paths.is_empty()).then(|| format!(
-        r#"(s=>{{const p=s.split(/[?#]/,1)[0];return !/[\\%\x00-\x20\x7f]|\/\.\.?(?:\/|$)/.test(p)&&{}.some(x=>p===x||p.startsWith(x+'/'))}})"#,
-        json!(paths)
+pub(crate) fn external_test(paths: &[String], exact: &[String]) -> Option<String> {
+    let pred = match (paths.is_empty(), exact.is_empty()) {
+        (true, true) => return None,
+        (false, true) => format!("{}.some(x=>p===x||p.startsWith(x+'/'))", json!(paths)),
+        (true, false) => format!("{}.includes(p)", json!(exact)),
+        (false, false) => format!(
+            "({}.includes(p)||{}.some(x=>p===x||p.startsWith(x+'/')))",
+            json!(exact),
+            json!(paths)
+        ),
+    };
+    Some(format!(
+        r#"(s=>{{const p=s.split(/[?#]/,1)[0];return !/[\\%\x00-\x20\x7f]|\/\.\.?(?:\/|$)/.test(p)&&{pred}}})"#
     ))
 }
 
 fn external_anchor(plan: &Plan, anchor: &str) -> Option<String> {
-    external_test(&plan.facts.route_options.external_paths).map(|test| format!("(a=>a?.origin===location.origin&&a.dataset.exactLocal!=='1'&&{test}(a.getAttribute('href')||''))({anchor})"))
+    external_test(
+        &plan.facts.route_options.external_paths,
+        &plan.facts.route_options.external_exact,
+    )
+    .map(|test| format!("(a=>a?.origin===location.origin&&a.dataset.exactLocal!=='1'&&{test}(a.getAttribute('href')||''))({anchor})"))
 }
 
 pub(crate) fn external_guard(plan: &Plan, anchor: &str) -> String {
@@ -191,8 +208,11 @@ pub(crate) fn href_helper(plan: &Plan) -> Result<String, String> {
 }
 
 pub(crate) fn external_return(plan: &Plan) -> Option<String> {
-    external_test(&plan.facts.route_options.external_paths)
-        .map(|test| format!(r"if(typeof r==='string'&&!/\p{{Cc}}/u.test(r)&&{test}(r))return r;"))
+    external_test(
+        &plan.facts.route_options.external_paths,
+        &plan.facts.route_options.external_exact,
+    )
+    .map(|test| format!(r"if(typeof r==='string'&&!/\p{{Cc}}/u.test(r)&&{test}(r))return r;"))
 }
 
 fn navigation_helpers(
