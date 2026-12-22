@@ -414,7 +414,7 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
         "  ",
         if retained { "/*native-pop{*/if(!target)/*}else{*//*}native-pop*/routeScrollConfirm(tabChanged,top);" } else { "" },
         // A query edit within the same visit keeps the current reading position.
-        if shell_travel { "if(prev?.[0]!==top[0]||prev?.[5]!==top[5])" } else { "" },
+        "if(prev?.[0]!==top[0]||prev?.[5]!==top[5])",
         &select_template(commit, "tabs", crate::routes::expanded(plan)),
         include_str!("route-receipt.js"),
     ]

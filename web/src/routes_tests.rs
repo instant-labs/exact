@@ -54,6 +54,19 @@ fn seeded_only_a_single_permanent_scroller_can_stop_at_the_first_match() {
 }
 
 #[test]
+fn a_query_edit_within_its_visit_keeps_the_reading_position() {
+    let source = include_str!("../tests/workloads/routes.contract");
+    for (extra, place) in [
+        ("", "if(published&&changed&&!traversing"),
+        ("      scroll height=80\n", "if(changed"),
+    ] {
+        let page = crate::expr_tests::build(&format!("{source}{extra}")).unwrap();
+        let kept = format!("if(prev?.[0]!==top[0]||prev?.[5]!==top[5]){place}");
+        assert!(page.contains(&kept), "{extra:?}");
+    }
+}
+
+#[test]
 fn seeded_navigation_hooks_refuse_missing_and_duplicate_anchors() {
     let original = include_str!("route-links.js");
     for anchor in [
