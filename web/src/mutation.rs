@@ -17,6 +17,21 @@ pub(crate) const PREVIEW_ID: &str =
     "(crypto.randomUUID?.()??crypto.getRandomValues(new Uint32Array(4)).join('-'))";
 
 const COLD_TRANSPORT_MIN_VIEW_ROWS: usize = 1200;
+/// The end of an activation that its route loader resumes, from the pauses on. The loader owns
+/// them, before the descriptors are drawn and before they are adopted, and keeps capturing presses
+/// until it calls the last continuation.
+const RESUME: &str = "turn.boot=[];const prepare=";
+const RETURN: &str = "if(document.currentScript)prepare()();else return [coldMatch,prepare];";
+/// The end of an activation, which a listener goes before, as `RETURN` returns; and when a link's
+/// listener leaves the link to the browser, as the page has not started.
+pub(crate) fn tail(script: &str, startup: bool) -> (&str, &'static str) {
+    let end = "})();</script>";
+    let returns = script.strip_suffix(end).is_some_and(|body| body.ends_with(RETURN));
+    match script.rfind(RESUME).filter(|_| returns) {
+        Some(at) => (&script[at..], "turn.boot||"),
+        None => (end, pick(startup, "adoption||")),
+    }
+}
 pub(crate) const BIND_STYLE: &str =
     "if(name==='style'){hostBindStyle(node,row.attrs['data-site'],value);continue;}";
 
@@ -1309,14 +1324,10 @@ pub(crate) fn script(
             controls.boot_turn(&mut js, development, platform, page.cold.actions(), locals);
             js.push_if(locals, "publishedLocals=null;");
             if cooperative {
-                // The route loader owns the pauses, before the descriptors are drawn and
-                // before they are adopted, and keeps capturing presses until it calls the
-                // last continuation.
                 let view = if isolated { "publishedView" } else { "view" };
-                js.push_str("for(const body of queued)turn(body);}turn.boot=[];");
                 let refused = pick(guards, "r._refused?null:");
-                write!(js, "const prepare=()=>activate.bind(null,{refused}{view}());").unwrap();
-                js.push_str("if(document.currentScript)prepare()();else return [coldMatch,prepare];");
+                js.push_str("for(const body of queued)turn(body);}");
+                write!(js, "{RESUME}()=>activate.bind(null,{refused}{view}());{RETURN}").unwrap();
             }
         }
         js.push_str("})();</script>");

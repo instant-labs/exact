@@ -88,4 +88,5 @@
 # A session places the window for a page that scrolls the document, under its pinned header (+52 lines).
 # Loops over visits are found under any key, and parentless routes beside the first root (+24 lines).
 # Changes land side by side, so the limit keeps room for about thirty lines.
-lines = 6474
+# Drawn rows are adopted as they are, and a startup that pauses listens for links (+2 lines).
+lines = 6476

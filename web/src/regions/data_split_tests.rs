@@ -1299,4 +1299,8 @@ component App:
         .collect();
     assert!(modules.contains("return [coldMatch,$.prepare];"));
     assert!(modules.contains("await step();const resume=prepare?.();await step();"));
+    // Nothing after the return runs, so the page listens for links before it.
+    let listens = modules.find("addEventListener('navigate',event=>").unwrap();
+    assert!(listens < modules.find("return [coldMatch,$.prepare];").unwrap());
+    assert!(modules[listens..].contains("turn.boot||"));
 }

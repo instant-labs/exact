@@ -289,7 +289,7 @@ fn navigation_helpers(
     plan: &Plan,
     scroll: bool,
     deferred: bool,
-    startup: bool,
+    startup: &str,
     fragments: bool,
     literal_regions: bool,
 ) -> Result<String, String> {
@@ -305,7 +305,7 @@ fn navigation_helpers(
     let mut js = crate::bindings::hooks(
         include_str!("route-links.js"),
         &[
-            ("/*startup*/", if startup { "adoption||" } else { "" }),
+            ("/*startup*/", startup),
             ("/*native-link*/", NATIVE_LINK),
             ("/*external*/", &external),
             ("/*raw-hash*/", hash(fragments || stack_hash)),
@@ -791,23 +791,24 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
             page.shape_data.clear();
             return Ok(());
         }
-        let end = "})();</script>";
+        let (end, pending) = crate::mutation::tail(&script, page.boot.startup.is_some());
+        let end = end.to_owned();
         if split::has_route_modal(&selected) {
-            if let Some(body) = script.strip_suffix(end) {
+            if let Some(body) = script.strip_suffix(&end) {
                 let escape = split::modal_escape_js(plan);
                 page.boot.extend_tail(escape.len());
                 script = format!("{body}{escape}{end}");
             }
         }
         if input(plan) && plan.facts.cold_region.is_none() {
-            let body = script.strip_suffix(end).ok_or("route script wrapper")?;
+            let body = script.strip_suffix(&end).ok_or("route script wrapper")?;
             let scroll = !scroll_kinds(plan).is_empty();
             let links = |deferred: bool| {
                 navigation_helpers(
                     &selected,
                     scroll,
                     deferred,
-                    !deferred && page.boot.startup.is_some(),
+                    pick(!deferred, pending),
                     census.list_windows.fragments,
                     deferred && census.literal_regions,
                 )

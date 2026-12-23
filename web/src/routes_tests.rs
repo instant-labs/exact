@@ -169,8 +169,8 @@ fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
         .expect("live default link tint");
     let ink = &view[start..];
     let end = ink.find("})(").unwrap() + 2;
-    let links_script = navigation_helpers(&links, false, false, false, false, false).unwrap();
-    let navigate_script = navigation_helpers(&navigate, false, false, false, false, false).unwrap();
+    let links_script = navigation_helpers(&links, false, false, "", false, false).unwrap();
+    let navigate_script = navigation_helpers(&navigate, false, false, "", false, false).unwrap();
     let helpers = [
         ("routed_link_ink", ink[..end].to_owned()),
         ("routed_link_input", links_script),
