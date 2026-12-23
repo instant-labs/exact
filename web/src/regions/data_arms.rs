@@ -477,7 +477,9 @@ pub(super) fn split(
             } else {
                 out.push_str(concat!(
                     "function turn(...a){const o=routeTop(),v=regionTurn(...a),p=v==='CommitRefused'&&turn.error?.regionPending;",
-                    "if(routeTop()[0]!==o[0])regionVisit++;",
+                    // A move that edits only the query records what the page shows. It leaves a
+                    // press that waits for its view to run.
+                    "const n=routeTop(),at=e=>e[2].split('?',1)[0];if(n[0]!==o[0]&&at(n)!==at(o))regionVisit++;",
                     "if(!p)return v;",
                     "const t=++regionVisit,u=location.href,tr=traversing;regionEntry=historyEntry().key;",
                     "p.then(()=>{if(t!==regionVisit||tr===true&&u!==location.href)return;",

@@ -26,8 +26,14 @@ function regionWait(p,slot,token){
   }
   p.then(()=>resume(true),e=>{resume(false);console.error(e)});
 }
+// A move that edits only the query records what the page shows. It leaves a press that
+// waits for its view to run.
+turn.moved=(from,to)=>{
+  const path=url=>url?.split(/[?#]/,1)[0],action=path(from)===path(to)&&turn.waits?.action;
+  turn.waits=action?{action}:null;
+};
 if(globalThis.navigation)globalThis.navigation.addEventListener('currententrychange',e=>{
-  if(/*guards{*/published&&/*}else{*//*}guards*/e.navigationType&&!(e.navigationType==='replace'&&e.from?.key===historyEntry().key&&(publishing||e.from.url===location.href)))turn.waits=null;
+  if(/*guards{*/published&&/*}else{*//*}guards*/e.navigationType&&!(e.navigationType==='replace'&&e.from?.key===historyEntry().key&&(publishing||e.from.url===location.href)))turn.moved(e.navigationType==='traverse'?null:e.from?.url,location.href);
 },true);
 else addEventListener('popstate',()=>{/*guards{*/if(published)/*}else{*//*}guards*/turn.waits=null},true);
 addEventListener('pagehide',({persisted})=>{

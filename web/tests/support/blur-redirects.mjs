@@ -908,7 +908,7 @@ export function blurRedirectTests(page,once){
    const field=['modal-blur'],held=['/','/detail','0',['/detail'],[],field,[]];
    const settled=['/redirect','/redirect','1',['/detail','/redirect'],[['/redirect','redirect']],field,[]];
    expect(await run()).toEqual([held,[settled,true]]);
-   const lost=await run(s=>once(s,'if(prev?.[0]!==top[0])turn.waits=null;', 'if(prev!==top)turn.waits=null;'));
+   const lost=await run(s=>once(s,'if(prev?.[0]!==top[0])turn.moved(prev?.[2],top[2]);', 'if(prev!==top)turn.waits=null;'));
    expect(lost).toEqual([held,[held,true]]);
   });
   test(name+' keeps the arrived Back until one of two suspended redirects commits',async()=>{

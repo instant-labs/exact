@@ -1304,3 +1304,60 @@ component App:
     assert!(listens < modules.find("return [coldMatch,$.prepare];").unwrap());
     assert!(modules[listens..].contains("turn.boot||"));
 }
+
+#[test]
+fn a_move_that_edits_only_the_query_keeps_a_press_that_waits_for_its_view() {
+    let (split, temp) = publish(ROUTED, ColdEntries::Automatic, Default::default());
+    let reading = data_split_failures(&split, &site(&temp)).unwrap();
+    assert!(!reading.views.is_empty(), "a press can wait for a view");
+    let runtime = split.result["regions"]["continuation"].as_str().unwrap();
+    let runtime = read(&temp, runtime.trim_start_matches('/'));
+    assert!(
+        runtime.contains("at=e=>e[2].split('?',1)[0];if(n[0]!==o[0]&&at(n)!==at(o))regionVisit++;")
+    );
+}
+
+/// An app with a field that acts as it loses focus, or with a guarded route, holds the press itself.
+#[test]
+fn a_press_held_beside_a_field_or_a_guard_outlives_a_move_that_edits_only_the_query() {
+    let stubs = r#"
+let moved,ready,loading,ran=0,traversing=false,published=true,publishing=0;
+const routeBlur={steps:[],retry:null},historyEntry=()=>({key:'new'}),routeTop=()=>[1,'home','/'];
+globalThis.addEventListener=()=>{};
+globalThis.navigation={addEventListener:(_,listener)=>{moved=listener;}};
+globalThis.location={};
+function regionTurn(){
+  if(ready){ran++;return 'Accepted';}
+  turn.error={regionPending:loading.promise};
+  return 'CommitRefused';
+}
+"#;
+    let check = r#"
+const home='https://a.example/';
+for(const [navigationType,to,expected]of [
+  ['push',home+'?q=a',1],['replace',home+'?q=a',1],['push',home+'#a',1],['push',home+'b?q=a',0],['traverse',home+'?q=a',0],
+]){
+  ran=0;ready=false;loading=Promise.withResolvers();location.href=home;
+  if(turn()!=='Deferred')throw Error('the press did not wait');
+  location.href=to;
+  moved({navigationType,from:{key:'old',url:home}});
+  ready=true;loading.resolve();
+  await loading.promise;await 0;
+  if(ran!==expected)throw Error(navigationType+' to '+to+' ran '+ran);
+}
+"#;
+    for (field, guards) in [(true, false), (false, true)] {
+        let retry =
+            crate::routes::select_template(include_str!("blur-retry.js"), "field-retry", field);
+        let retry = crate::routes::select_template(&retry, "guards", guards);
+        let output = std::process::Command::new("bun")
+            .args(["-e", &format!("{stubs}{retry}{check}")])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "field {field}, guards {guards}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

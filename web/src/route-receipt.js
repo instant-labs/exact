@@ -2,7 +2,7 @@ if(published&&moved&&/*tabs{*//*tab-focus{*/!tabChanged&&traversing!==true&&/*}e
 /*stack-hash{*/routeJump(changed,(moved||prev[5]!==top[5])&&(!published||traversing!==true&&now.length>=old.length)&&top[5]);/*}else{*//*}stack-hash*/
 /*shell-travel{*/routeKeepControl(moved||prev[5]!==top[5]);/*}else{*//*}shell-travel*/
 /*timed-commit{*/if(published&&(changed||traversing))routeRevision++;
-/*}else{*//*}timed-commit*//*split-blur{*/if(prev?.[0]!==top[0])turn.waits=null;
+/*}else{*//*}timed-commit*//*split-blur{*/if(prev?.[0]!==top[0])turn.moved(prev?.[2],top[2]);
 /*}else{*//*}split-blur*//*commit-blur{*/if(routeBlur.arrival){routeBlur.arrival=null;traversing=false;}
 else if(changed)routeBlur.restore=null;
 /*}else{*//*}commit-blur*/published=nav;}finally{publishing--;}
