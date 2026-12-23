@@ -398,10 +398,11 @@ impl Sheet {
         }
         if let Some(mark) = Self::MARKS
             .chars()
-            .find(|&c| !plan.strings.iter().any(|s| s.contains(c)))
+            .map(|c| format!("&{c}"))
+            .find(|mark| !plan.strings.iter().any(|s| s.contains(mark.as_str())))
         {
             self.enabled = true;
-            self.mark = format!("&{mark}");
+            self.mark = mark;
             self.slot = format!("{}S{}", self.mark, self.mark);
         }
     }
@@ -947,8 +948,9 @@ mod tests {
         let key = "key\x1dS\x1d\x1dH0\x1d\u{e000}value";
         assert_eq!(publish(key), plain.replace("key|value", key));
         let all = format!("{key}{}", Sheet::MARKS);
-        let inline = publish(&all);
-        assert!(inline.contains(&all));
+        assert_eq!(publish(&all), plain.replace("key|value", &all));
+        let marks: String = Sheet::MARKS.chars().map(|c| format!("&{c}")).collect();
+        let inline = publish(&marks);
         assert_eq!(inline.matches("padding:12px;").count(), 8);
     }
 
