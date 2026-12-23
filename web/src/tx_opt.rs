@@ -347,7 +347,7 @@ pub(crate) fn cold_rows(plan: &Plan, census: &crate::census::Census) -> bool {
         && !census.mode_children
         && !plan.facts.drawings.enabled()
         && !plan.facts.worlds.enabled()
-        && !plan.facts.modules.enabled()
+        && !plan.facts.modules.has_views()
         && !plan.facts.motion.enabled()
         && !plan.facts.media.enabled()
 }

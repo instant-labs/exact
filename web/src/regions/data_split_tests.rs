@@ -1267,3 +1267,36 @@ component App:
         );
     }
 }
+
+#[test]
+fn a_startup_pauses_before_and_after_it_draws() {
+    let source = r#"type Device = { width: number }
+routes nav:
+  home "/" render=build
+  other "/other" render=build
+component App:
+  resource device = exactViewport() as shape Device
+  state items: string[] = ["alpha", "beta"]
+  action follow(url: string):
+    nav = go(nav, url)
+  action add:
+    items = items.concat(["gamma"])
+    focus("add")
+  view:
+    column navigationKey=`${top(nav).id}` navigate=follow:
+      button "Add" id="add" press=add
+      text (device.width < 640 ? "phone" : "desktop")
+      for item in items key=item:
+        text item
+      if top(nav).name == "other":
+        text "Other"
+"#;
+    let (result, temp) = external_script(source, true);
+    data_split_failures(&result, &site(&temp)).unwrap();
+    let modules: String = std::fs::read_dir(site(&temp).join("regions"))
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    assert!(modules.contains("return [coldMatch,$.prepare];"));
+    assert!(modules.contains("await step();const resume=prepare?.();await step();"));
+}

@@ -1309,13 +1309,14 @@ pub(crate) fn script(
             controls.boot_turn(&mut js, development, platform, page.cold.actions(), locals);
             js.push_if(locals, "publishedLocals=null;");
             if cooperative {
-                // The route loader owns both pauses and keeps capturing presses
-                // until it calls the continuation with the prepared descriptors.
+                // The route loader owns the pauses, before the descriptors are drawn and
+                // before they are adopted, and keeps capturing presses until it calls the
+                // last continuation.
                 let view = if isolated { "publishedView" } else { "view" };
                 js.push_str("for(const body of queued)turn(body);}turn.boot=[];");
                 let refused = pick(guards, "r._refused?null:");
-                write!(js, "const resume=activate.bind(null,{refused}{view}());").unwrap();
-                js.push_str("if(document.currentScript)resume();else return [coldMatch,resume];");
+                write!(js, "const prepare=()=>activate.bind(null,{refused}{view}());").unwrap();
+                js.push_str("if(document.currentScript)prepare()();else return [coldMatch,prepare];");
             }
         }
         js.push_str("})();</script>");

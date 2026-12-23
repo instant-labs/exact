@@ -81,7 +81,7 @@ fn runtime(
     let open = format!("m.default(r{argument})");
     // Keep the capture listener installed between tasks. Read the last draft
     // after the last yield, before activation can publish a new field value.
-    let prepare = format!("const [match,resume]={open}??[];if(background&&match)await pause();");
+    let prepare = format!("const [match,prepare]={open}??[],step=()=>background&&match&&pause();await step();const resume=prepare?.();await step();");
     // A large route can attach its listeners in a later task. Keep the door open until
     // then and take the final snapshot in the same task as the first turn.
     let (before, after, finish) = if deferred {
