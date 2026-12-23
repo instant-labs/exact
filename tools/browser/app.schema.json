@@ -366,6 +366,7 @@
           "items": { "type": "string", "pattern": "^(/|(/([.]{0,2}[A-Za-z0-9_~-]|[.]{3})[A-Za-z0-9._~-]*)+)$" },
           "description": "Root-relative paths served by another site on this origin. Use / or the same segments as external_paths. Match the entire path before a query or fragment. A trailing slash changes the path."
         },
+        "external_script": { "type": "boolean", "description": "Publish each route's activation as shared modules beside its document, even in an app whose presses use browser commands that need the press's own user activation. A press held while the modules load replays without it." },
         "reserved_literals": { "type": "boolean", "description": "An earlier literal path reserves that URL. Two capture patterns may overlap if all literal segments in the table use only ASCII letters, digits, -, ., _ or ~. At the first position with a literal opposite a capture, the earlier row must have the literal. It owns every shared URL. Excludes typed parameters, redirects and static pages." },
         "separate": {
           "type": "array",

@@ -158,7 +158,11 @@ impl Drawings {
     }
 
     pub(crate) fn can_share_data(plan: &Plan) -> bool {
-        !Self::has_other_surface(plan) && plan.facts.modules.can_share_data()
+        let asked = plan.facts.route_options.external_script;
+        let drawn = plan.facts.drawings.enabled()
+            || plan.facts.worlds.enabled()
+            || plan.facts.motion.enabled();
+        !drawn && (asked || !plan.facts.media.enabled() && plan.facts.modules.can_share_data())
     }
 
     fn has_other_surface(plan: &Plan) -> bool {

@@ -246,6 +246,18 @@ pub(crate) fn session_asset(activation: &str) -> Option<(String, String, &[u8])>
 }
 
 /// Hash the final script after CSS expansion.
+/// Writes `links` last in the document's head, and says how many bytes that adds before its body.
+pub(crate) fn link_in_head(html: &mut Vec<u8>, links: &str) -> usize {
+    const END: &[u8] = b"</head>";
+    let at = html
+        .windows(END.len())
+        .position(|bytes| bytes == END)
+        .expect("a published document has a head");
+    html.splice(at..at, links.bytes());
+    links.len()
+}
+
+/// Hash the final script after CSS expansion. Keep its position and execution order.
 pub(crate) fn cache_session(
     files: &mut BTreeMap<String, Vec<u8>>,
     activations: &BTreeMap<String, std::ops::Range<usize>>,

@@ -1109,6 +1109,7 @@ fn prepare_inner(
         }
     }
     census.css_sheet.finalize_files(
+        plan.facts.route_options.external_script,
         &document_files,
         &mut files,
         &mut region_scripts,

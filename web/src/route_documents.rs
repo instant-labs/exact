@@ -163,7 +163,10 @@ pub(crate) fn sheets(
         let selector = census.fragment.as_ref().map_or(":root", |_| ":scope");
         census.css_sheet.inline_direction |= local_insets(&mut layout_css, selector, insets, sheet);
     }
-    let cover = page.covered || census.embed.is_some() && routes::joined(plan);
+    // A sheet that an activation adds restyles the whole document, since it adds a layer.
+    let cover = page.covered
+        || (census.embed.is_some() || plan.facts.route_options.external_script)
+            && routes::joined(plan);
     let route_css = if cover && page.split_style.is_empty() {
         output::covering_css(plan)
     } else {
@@ -743,6 +746,7 @@ pub(crate) fn project_again(
             let mut out = Out::default();
             project(shared, plan, census, &docs, alone, &mut out)?;
             census.css_sheet.finalize_files(
+                plan.facts.route_options.external_script,
                 &out.document_files,
                 &mut out.files,
                 &mut out.region_scripts,

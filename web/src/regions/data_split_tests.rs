@@ -370,6 +370,7 @@ fn boot_samples_only_opening_field_types() {
             drawings,
             Default::default(),
             markup,
+            false,
         )
     };
     assert!(!boot(b"<p>text</p>").contains("querySelectorAll"));
@@ -1145,6 +1146,124 @@ component App:
             read(file).matches(&import).count(),
             usize::from(member),
             "{file}"
+        );
+    }
+}
+
+/// Publishes `source` with `web_routes.external_script` as `asked` says.
+fn external_script(source: &str, asked: bool) -> (Envelope, tempfile::TempDir) {
+    let app = tempfile::tempdir().unwrap();
+    let manifest = serde_json::json!({
+        "name": "Asked",
+        "app": {"id": "test.asked", "name": "Asked"},
+        "web_routes": {"external_script": asked},
+    });
+    std::fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    std::fs::write(app.path().join("app.contract"), source).unwrap();
+    publish_at(app.path(), ColdEntries::Automatic, Default::default())
+}
+
+fn read(temp: &tempfile::TempDir, file: &str) -> String {
+    std::fs::read_to_string(site(temp).join(file)).unwrap()
+}
+
+const FOCUSES: &str = r##"routes nav:
+  home "/" render=build
+  archive "/archive" render=build
+component App:
+  state count = 0
+  action follow(url: string):
+    nav = go(nav, url)
+  action bump:
+    count = count + 1
+    focus("bump")
+  view:
+    column navigationKey=`${top(nav).id}` navigate=follow:
+      button "Bump" id="bump" press=bump
+      text `${count}`
+      if top(nav).name == "archive":
+        column padding=12 background-color="#f4f4f5":
+          text "Archived one" padding=12 color="#1c1917"
+          text "Archived two" padding=12 color="#1c1917"
+          text "Archived three" padding=12 color="#1c1917"
+          text "Archived four" padding=12 color="#1c1917"
+      else:
+        column padding=12 background-color="#f4f4f5":
+          link href=path("archive"):
+            text "Open" padding=12 color="#1c1917"
+"##;
+
+#[test]
+fn an_app_that_moves_focus_shares_modules_only_when_it_asks() {
+    let (result, temp) = external_script(FOCUSES, false);
+    assert_eq!(result.result["regions"], Value::Null);
+    let whole = read(&temp, "index.html");
+    assert!(!whole.contains("modulepreload") && whole.contains("Bump"));
+
+    let (result, temp) = external_script(FOCUSES, true);
+    let out = site(&temp);
+    let reading = data_split_failures(&result, &out).unwrap();
+    assert_eq!((reading.documents, reading.modules), (2, 2), "{reading:?}");
+    let home = read(&temp, "index.html");
+    let head = &home[..home.find("</head>").unwrap()];
+    let hints: Vec<_> = head
+        .match_indices(r#"rel="modulepreload" href="/"#)
+        .collect();
+    assert!(
+        hints.len() >= 2,
+        "the runtime and the route's module: {head}"
+    );
+    for (at, hint) in hints {
+        let path = &head[at + hint.len()..];
+        let path = &path[..path.find('"').unwrap()];
+        assert!(out.join(path).is_file(), "{path}");
+        assert!(home[head.len()..].contains(path), "{path} is not imported");
+    }
+    // Presses on a field or on a popover's own button stay native before the activation.
+    assert!(home.contains("closest('a[href],input,textarea,select,label,[popovertarget],"));
+}
+
+#[test]
+fn documents_that_repeat_a_style_differently_share_one_module() {
+    // Only alpha repeats the card often enough for a class to pay for itself there.
+    let card = "column padding=12 border-radius=8 background-color=\"#f4f4f5\":";
+    let repeats = format!("          {card}\n            text \"again\"\n").repeat(6);
+    let source = format!(
+        r#"data slugs: string[] = ["alpha", "beta"]
+routes nav:
+  home "/" render=build
+  item "/items/:slug" render=build pages=slugs
+component App:
+  state count = 0
+  action follow(url: string):
+    nav = go(nav, url)
+  action bump:
+    count = count + 1
+    focus("bump")
+  view:
+    column navigationKey=`${{top(nav).id}}` navigate=follow:
+      button "Bump" id="bump" press=bump
+      text `${{count}}`
+      if top(nav).name == "item":
+        {card}
+          text top(nav).params.slug
+        if top(nav).params.slug == "alpha":
+{repeats}      else:
+        text "Home"
+"#
+    );
+    let (result, temp) = external_script(&source, true);
+    let reading = data_split_failures(&result, &site(&temp)).unwrap();
+    assert!(reading.documents >= 3, "{reading:?}");
+    for slug in ["alpha", "beta"] {
+        let html = read(&temp, &format!("items/{slug}/index.html"));
+        assert!(
+            html.contains(r#"class="e"#),
+            "{slug} draws its card with a class"
+        );
+        assert!(
+            html.contains("modulepreload"),
+            "{slug} loads the shared module"
         );
     }
 }

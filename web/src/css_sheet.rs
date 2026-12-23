@@ -822,10 +822,20 @@ impl Sheet {
         css
     }
 
+    /// Every entry the publication gives a class.
+    fn hoisted(&self) -> BTreeSet<usize> {
+        (0..self.entries.len())
+            .filter(|&id| self.entries[id].class_name.is_some())
+            .collect()
+    }
+
     /// Finalize the publication CSS table and resolve every document's tokens and
     /// inline `<style>` sheet slot while keeping `region_scripts` byte ranges exact.
+    /// `uniform` gives every document the same classes, so that the scripts they share
+    /// stay the same text; otherwise each keeps the classes that pay for themselves in it.
     pub(crate) fn finalize_files(
         &mut self,
+        uniform: bool,
         documents: &BTreeSet<String>,
         files: &mut BTreeMap<String, Vec<u8>>,
         region_scripts: &mut BTreeMap<String, crate::regions::Document>,
@@ -842,28 +852,36 @@ impl Sheet {
         let Some(control) = self.mark.as_bytes().last() else {
             return;
         };
+        let shared = (uniform && self.enabled).then(|| self.hoisted());
         for file in documents {
             let bytes = files.get_mut(file).expect("a published document exists");
             if !bytes.contains(control) {
                 continue;
             }
             let html = std::str::from_utf8(bytes).expect("generated document");
-            let allowed = self.doc_allowed(html);
+            let own;
+            let allowed = match &shared {
+                Some(shared) => shared,
+                None => {
+                    own = self.doc_allowed(html);
+                    &own
+                }
+            };
             let mut used = BTreeSet::new();
             let resolved = if let Some(doc) = region_scripts.get_mut(file) {
                 let act_start = doc.activation.start.min(html.len());
                 let act_end = doc.activation.end.min(html.len());
                 let shape_start = act_start.saturating_sub(doc.shape_bytes);
-                let head_and_markup = self.resolve(&html[..shape_start], &allowed, &mut used);
-                let shape = self.resolve(&html[shape_start..act_start], &allowed, &mut used);
+                let head_and_markup = self.resolve(&html[..shape_start], allowed, &mut used);
+                let shape = self.resolve(&html[shape_start..act_start], allowed, &mut used);
                 let (act, act_map) =
-                    self.resolve_mapped(&html[act_start..act_end], &allowed, &mut used, true);
-                let tail = self.resolve(&html[act_end..], &allowed, &mut used);
+                    self.resolve_mapped(&html[act_start..act_end], allowed, &mut used, true);
+                let tail = self.resolve(&html[act_end..], allowed, &mut used);
                 doc.remap_ranges(
                     |old| offset(&act_map, old),
                     |text| {
                         if text.contains(&self.mark) {
-                            *text = self.resolve(text, &allowed, &mut used);
+                            *text = self.resolve(text, allowed, &mut used);
                         }
                     },
                 );
@@ -876,15 +894,15 @@ impl Sheet {
             } else if let Some(range) = activations.get_mut(file) {
                 let act_start = range.start.min(html.len());
                 let act_end = range.end.min(html.len());
-                let head_and_markup = self.resolve(&html[..act_start], &allowed, &mut used);
-                let act = self.resolve(&html[act_start..act_end], &allowed, &mut used);
-                let tail = self.resolve(&html[act_end..], &allowed, &mut used);
+                let head_and_markup = self.resolve(&html[..act_start], allowed, &mut used);
+                let act = self.resolve(&html[act_start..act_end], allowed, &mut used);
+                let tail = self.resolve(&html[act_end..], allowed, &mut used);
                 let head_and_markup = self.install(head_and_markup, &used);
                 let new_act_start = head_and_markup.len();
                 *range = new_act_start..new_act_start + act.len();
                 format!("{head_and_markup}{act}{tail}")
             } else if let Some(boot) = boots.get_mut(file).filter(|b| b.cold) {
-                let (resolved, map) = self.resolve_mapped(html, &allowed, &mut used, true);
+                let (resolved, map) = self.resolve_mapped(html, allowed, &mut used, true);
                 if let Some((_, start, _, _)) = crate::tx_lazy::find_main_iife_span(html) {
                     let root = start + boot.root;
                     let remap = |n| offset(&map, root + n) - offset(&map, root);
@@ -894,7 +912,7 @@ impl Sheet {
                 }
                 self.install(resolved, &used)
             } else {
-                let resolved = self.resolve(html, &allowed, &mut used);
+                let resolved = self.resolve(html, allowed, &mut used);
                 self.install(resolved, &used)
             };
             *bytes = resolved.into_bytes();

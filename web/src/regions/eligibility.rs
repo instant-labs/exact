@@ -111,10 +111,12 @@ pub(crate) fn data_blockers(plan: &Plan) -> Vec<&'static str> {
     } else {
         "No resource's request reads the route"
     };
+    // The app accepts that a press held while its modules load replays without user activation.
+    let asked = plan.facts.route_options.external_script && !has_request_render;
     holding([
-        (!worthwhile, unshared),
+        (!asked && !worthwhile, unshared),
         (
-            crate::commands::requires_sync_activation(plan),
+            !asked && crate::commands::requires_sync_activation(plan),
             "A press runs a command the browser allows only during the press",
         ),
         (crate::window_mode::enabled(plan), WINDOW_MODE),

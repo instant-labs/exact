@@ -254,6 +254,7 @@ fn boot(
     drawings: Pressed,
     cold: ColdControls,
     markup: &[u8],
+    asked: bool,
 ) -> String {
     let imports: String = routes
         .iter()
@@ -264,12 +265,18 @@ fn boot(
     let runtime = resource::quote(runtime);
     let open =
         format!("Promise.all([import({runtime}){imports}]).then(([m])=>m.default(s,{names},d))");
-    capture("", &open, mouse, drawings, cold, markup)
+    // A field, and a button that names the popover or dialog it opens, need no activation.
+    let native = pick(
+        asked,
+        ",input,textarea,select,label,[popovertarget],[commandfor]",
+    );
+    capture("", &open, native, mouse, drawings, cold, markup)
 }
 
 fn capture(
     setup: &str,
     open: &str,
+    native: &str,
     mouse: Mouse,
     drawings: Pressed,
     cold: ColdControls,
@@ -296,7 +303,7 @@ fn capture(
     format!(
         concat!(
             "<script>{{{setup}const s=document.currentScript,r=s.parentNode,d=e=>{{",
-            "if(e){{if(e.target.closest('a[href]'))return;",
+            "if(e){{if(e.target.closest('a[href]{native}'))return;",
             "e.preventDefault();e.stopImmediatePropagation();{icon}{point}d.held.push([{pressed},d.values(){event}]);}}",
             "{open}.catch(e=>{{{refuse};console.error(e)}})}};",
             "d.values=()=>{snapshot}{values}{end};",
@@ -325,6 +332,7 @@ fn capture(
         },
         setup = setup,
         open = open,
+        native = native,
         values = values,
     )
 }
@@ -380,7 +388,7 @@ fn shell_boot(
         "return Promise.all([import(regionContinuation),...names.map(n=>import(regionPaths[n]))])",
         ".then(([m])=>m.default(s,names,d,regionPaths))})"
     );
-    capture(&setup, open, mouse, drawings, cold, markup)
+    capture(&setup, open, "", mouse, drawings, cold, markup)
 }
 
 /// The routes a cold entry of `route` stands on, itself first: its parents, and the root under
@@ -629,6 +637,7 @@ pub(crate) fn split(
         matches!(kind.as_deref(), Some("checkbox" | "switch"))
     });
     let cooperative = census.cooperative_boot;
+    let asked = plan.facts.route_options.external_script;
     let enabled = if drawings.in_control {
         "&&!n.closest(':disabled:not(fieldset),[inert]')"
     } else {
@@ -725,8 +734,22 @@ pub(crate) fn split(
                 plan, &runtime, &manifest, codec, mouse, drawings, cold, markup,
             )
         } else {
-            boot(&runtime, &routes, mouse, drawings, cold, markup)
+            boot(&runtime, &routes, mouse, drawings, cold, markup, asked)
         };
+        // The boot is the document's last script: without these its modules wait for the markup.
+        let hints = if asked {
+            let links: String = std::iter::once(runtime.as_str())
+                .chain(routes.iter().map(|(_, path)| *path))
+                .map(|path| {
+                    let digest = cold::sri(path);
+                    format!(r#"<link rel="modulepreload" href="/{path}" integrity="{digest}">"#)
+                })
+                .collect();
+            crate::output::link_in_head(html, &links)
+        } else {
+            0
+        };
+        let range = range.start + hints..range.end + hints;
         map.attach(import_map, &file, range.start);
         html.splice(range, map.markup.bytes().chain(boot.bytes()));
         entries.insert(
