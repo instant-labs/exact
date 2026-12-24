@@ -500,3 +500,77 @@ component Item:
     assert_eq!(script.keys, Some(Keys::Roving));
     assert!(script.fieldset);
 }
+
+#[test]
+fn recovery_measures_a_group_after_its_frame_and_before_a_key() {
+    let recovery = ["panels", "menus", "replace"].iter().fold(
+        include_str!("tab-recovery.js").to_owned(),
+        |script, part| crate::routes::select_template(&script, part, false),
+    );
+    let recovery = crate::control_emission::disabled_guard(&recovery, false);
+    let harness = r#"
+const listeners=new Map(),frames=[];
+let observed,reads=0;
+globalThis.requestAnimationFrame=fn=>frames.push(fn);
+globalThis.setTimeout=()=>{throw Error('a timer moves a test clock')};
+globalThis.getComputedStyle=n=>({display:n.boxless?'contents':'flex'});
+globalThis.MutationObserver=class{constructor(fn){observed=fn}observe(){}};
+const doc={activeElement:null,body:{}};
+class Node{
+    constructor(role,shows=true){Object.assign(this,{role,shows,nodeType:1,isConnected:true,parentNode:null,children:[],index:0,writes:0});}
+    get tabIndex(){return this.index}
+    set tabIndex(v){this.index=v;this.writes++}
+    get childElementCount(){return this.children.length}
+    get parentElement(){return this.parentNode?.nodeType===1?this.parentNode:null}
+    add(...nodes){for(const n of nodes){n.parentNode=this;this.children.push(n)}return this}
+    hasAttribute(){return false}
+    getAttribute(){return null}
+    matches(s){return s==='button,a[href]'||s==='[role=tab]'?this.role==='tab':s.includes('[role='+this.role+']')}
+    closest(s){for(let n=this;n;n=n.parentNode)if(n.role&&!s.startsWith(':disabled')&&n.matches(s))return n;return null}
+    contains(n){for(;n;n=n.parentNode)if(n===this)return true;return false}
+    all(){return this.children.flatMap(n=>[n,...n.all()])}
+    querySelectorAll(s){return this.all().filter(n=>n.matches(s))}
+    checkVisibility(){reads++;if(this.boxless)return false;for(let n=this;n;n=n.parentNode)if(!n.shows)return false;return true}
+    getClientRects(){reads++;return [{width:1,height:1}]}
+    focus(){doc.activeElement=this}
+}
+const tab=()=>new Node('tab');
+const shown=new Node('tablist').add(tab(),tab()),closed=new Node('tablist',false).add(tab(),tab());
+const boxless=()=>Object.assign(new Node('tablist').add(tab(),tab()),{boxless:true});
+const contents=boxless(),contentsClosed=boxless();
+const root=new Node('page').add(shown,closed,contents,new Node('page',false).add(contentsClosed));
+root.nodeType=9;
+root.getRootNode=()=>doc;
+root.addEventListener=(type,fn)=>listeners.set(type,fn);
+const rules={tablist:{selector:'[role=tab]',direct:false,axis:'horizontal',entry:'aria-selected'}};
+const stops=p=>p.children.map(n=>n.tabIndex).join();
+const same=(got,want,what)=>{if(got!==want)throw Error(what+': '+got+', not '+want)};
+"#;
+    let check = r#"
+same(reads,0,'layout reads as the page starts');
+frames.shift()();
+same(reads,0,'layout reads before the first frame is on screen');
+frames.shift()();
+same(stops(shown),'0,-1','the shown group has one stop');
+same(stops(closed),'0,0','the closed group keeps its own');
+same(stops(contents),'0,-1','a shown group with no box of its own has one stop');
+same(stops(contentsClosed),'0,0','and one in a closed panel keeps its own');
+same(closed.children[0].writes,0,'writes to the closed group');
+observed([{target:shown.children[1],addedNodes:[],attributeName:'tabindex'}]);
+same(frames.length,0,'its own write asks for no frame');
+closed.shows=true;
+listeners.get('toggle')({target:closed});
+same(stops(closed),'0,0','the opened group waits for its frame');
+listeners.get('keydown')();
+same(stops(closed),'0,-1','a key measures the opened group first');
+"#;
+    let output = std::process::Command::new("bun")
+        .args(["-e", &format!("{harness}\n{{{recovery}}}\n{check}")])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

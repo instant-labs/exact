@@ -530,6 +530,10 @@ fn install(script: Script, fragment: bool) -> String {
         let recovery = crate::routes::select_template(&recovery, "menus", menus);
         let recovery = crate::routes::select_template(&recovery, "replace", script.replace);
         let recovery = crate::control_emission::disabled_guard(&recovery, script.fieldset);
+        // Measuring a group lays the page out, which the frame on screen has done already: a group waits for the frame
+        // after the next one, unless it holds the focus, and a key, which moves the focus by what the groups say,
+        // measures the waiting ones first. A group that does not show yet has no stop to keep, so its controls keep
+        // their own until it shows, and a stop the script wrote itself says nothing new.
         out.extend(recovery.lines().map(str::trim));
     }
     let mut keys = include_str!("tab-keys.js").to_owned();
