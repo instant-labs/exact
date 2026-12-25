@@ -101,6 +101,7 @@ pub mod sanitize;
 pub mod sdui;
 mod shapes;
 pub(crate) mod snapshot;
+mod start_slices;
 mod static_pages;
 mod tab_keys;
 pub(crate) mod test_hooks;

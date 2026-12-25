@@ -1297,12 +1297,154 @@ component App:
         .unwrap()
         .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
         .collect();
-    assert!(modules.contains("return [coldMatch,$.prepare];"));
-    assert!(modules.contains("await step();const resume=prepare?.();await step();"));
+    assert!(modules.contains("throw SLICE_OVER"));
+    assert!(modules
+        .contains("while(!(resume=prepare(shown&&!held.length&&24)))await step();await step();"));
     // Nothing after the return runs, so the page listens for links before it.
     let listens = modules.find("addEventListener('navigate',event=>").unwrap();
-    assert!(listens < modules.find("return [coldMatch,$.prepare];").unwrap());
+    assert!(
+        listens
+            < modules
+                .find(")()();else return ")
+                .or(modules.find("prepare()();else return "))
+                .unwrap()
+    );
     assert!(modules[listens..].contains("turn.boot||"));
+}
+
+/// Runs the loader of an app whose pages start in slices, with `page` as the module of its route.
+fn start(setup: &str, check: &str, error: &str, (from, to): (&str, &str)) {
+    let none = BTreeMap::new();
+    let loader = super::runtime(
+        None,
+        "",
+        "",
+        Default::default(),
+        Default::default(),
+        false,
+        false,
+        &none,
+        true,
+        false,
+        false,
+    );
+    assert!(loader.contains(from), "missing seed {from}");
+    let loader = loader
+        .replace(from, to)
+        .replace("export default function(", "const load=function(")
+        .replace("import(regionPaths[name])", "Promise.resolve(page)");
+    let script = format!("let page;const regionPaths={{home:'home'}};globalThis.history={{state:null}};{setup}{loader}{check}");
+    let output = std::process::Command::new("bun")
+        .args(["-e", &script])
+        .output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.success(), error.is_empty(), "{message}");
+    assert!(message.contains(error), "{error}: {message}");
+}
+
+/// A page that hides its rows until its script runs has nothing to give way to, and a press has
+/// waited long enough.
+#[test]
+fn a_start_draws_in_slices_and_gives_way_to_what_a_person_can_see() {
+    let setup = r#"
+let hides;const log=[];
+globalThis.location={search:'',hash:''};
+globalThis.document={querySelector:()=>hides};
+globalThis.scheduler={postTask:(task,{priority})=>{log.push(priority);return Promise.resolve().then(task);}};
+"#;
+    let check = r#"
+async function want(search,hidden,stops,expected,held=[]){
+  regionOpening=null;delete regionLoads.home;log.length=0;location.search=search;hides=hidden?{}:null;
+  let slices=0;
+  page={default(){log.push('open');if(stops)return ms=>{log.push('draw '+ms);if(ms&&!slices++)return;return()=>{log.push('turn')};}}};
+  await load({parentElement:{isConnected:true,contains:()=>true,removeEventListener(){}},remove(){}},['home'],{held,values:()=>[]});
+  if(log.join()!==expected)throw Error('was '+log);
+}
+const steps=p=>[p,'open',p,'draw 24',p,'draw 24',p,'turn'].join();
+await want('',false,true,steps('background'));
+await want('?q=a',false,true,steps('user-visible'));
+await want('?q=a',true,true,'open,draw false,turn');
+await want('',false,false,'background,open');
+const button={isConnected:true,closest(){},click(){log.push('press')},dispatchEvent(){log.push('press')}};
+await want('',false,true,'open,draw false,turn,press',[[button,[],{}]]);
+"#;
+    for (error, seed) in [
+        ("", ("", "")),
+        (
+            "was background,open,background,draw 24,background,draw 24,turn",
+            ("await step();now=", "now="),
+        ),
+        (
+            "was open,draw false,turn",
+            ("shown=!document", "shown=!location.search&&!document"),
+        ),
+        (
+            "was background,open,background,draw 24,background,draw 24,background,turn",
+            ("&&!location.search", ""),
+        ),
+    ] {
+        start(setup, check, error, seed);
+    }
+}
+
+/// Runs the start of a page with a checkbox and a text field, one pause at a time, and makes
+/// every edit of a person in each of its pauses.
+#[test]
+fn a_press_that_waits_for_the_start_keeps_the_edits_around_it() {
+    let setup = r#"
+const settle=()=>new Promise(done=>setTimeout(done));
+globalThis.location={search:'',hash:''};globalThis.document={querySelector:()=>null};
+let paused;globalThis.scheduler={postTask:task=>new Promise(done=>{paused=()=>{task();done();};})};
+"#;
+    let check = r#"
+class Field{
+  constructor(checked){this.value='';this.checked=checked;this.isConnected=true;this.model={value:'',checked};}
+  dispatchEvent(){this.model={value:this.value,checked:this.checked};}
+  publish(){Object.assign(this,this.model);}
+  // A person's edit, which only a wired field hears.
+  edit(change){Object.assign(this,change);if(this.live)this.dispatchEvent();}
+}
+async function run(stops,gap,edit){
+  regionOpening=null;delete regionLoads.home;paused=null;
+  const box=new Field(false),text=new Field(false),late=new Field(false),seen=[];
+  let fields=[box,text];
+  const clear={isConnected:true,closest(){},dispatchEvent(){},click(){seen.push(box.model.checked+':'+text.model.value);text.model.value='';text.publish();}};
+  const door={held:[],values:()=>fields.map(n=>[n,n.value,n.checked])};
+  // The first turn publishes the checkbox, reads the text field and mounts a field ahead of both.
+  const turn=()=>{box.live=text.live=true;box.publish();text.dispatchEvent();fields=[late,box,text];late.value='late';};
+  let slices=0;
+  page={default(){if(!stops)return turn();return ms=>slices++?turn:undefined;}};
+  const r={isConnected:true,contains:()=>true,removeEventListener(){}};
+  const done=load({parentElement:r,remove(){}},['home'],door);
+  for(let at=0;;at++){
+    await settle();
+    if(at===gap){if(!paused)return null;edit({box,text,press:()=>door.held.push([clear,door.values()])});}
+    if(!paused)break;
+    const next=paused;paused=null;next();
+  }
+  await done;
+  return {box:box.model.checked,text:text.model.value,seen:seen.join()};
+}
+const same=(gap,got,want)=>{if(JSON.stringify(got)!==JSON.stringify(want))throw Error('pause '+gap+': '+JSON.stringify(got));};
+for(const [stops,pauses]of[[true,4],[false,1]]){
+  let gap=0;
+  for(;;gap++){
+    const cleared=await run(stops,gap,({box,text,press})=>{box.edit({checked:true});text.edit({value:'a'});press();});
+    if(!cleared)break;
+    same(gap,cleared,{box:true,text:'',seen:'true:a'});
+    same(gap,await run(stops,gap,({box,text,press})=>{text.edit({value:'a'});press();text.edit({value:'ab'});}),{box:false,text:'ab',seen:'false:a'});
+  }
+  if(gap!==pauses)throw Error('pauses: '+gap);
+}
+"#;
+    start(setup, check, "", ("", ""));
+    start(
+        setup,
+        check,
+        "pause ",
+        ("await step();now=door.values();}", "await step();}"),
+    );
 }
 
 #[test]

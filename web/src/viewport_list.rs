@@ -849,7 +849,7 @@ const viewportStyles=new WeakMap();
 function viewportStyleRows(rows,style){/*viewport.style*/return rows.map(row=>{if(!row.group)return {...row,attrs:{...row.attrs,style:(row.attrs.style||'')+style}};const old=viewportStyles.get(row);if(old?.style===style)return old.value;const value={...row,children:viewportStyleRows(row.children,style)};viewportStyles.set(row,{style,value});return value;});}
 "#;
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     fn contained_plan() -> exact_plan::Plan {
         let source = crate::events::replace_once(
@@ -918,7 +918,11 @@ component App:
         }
     }
 
-    fn check_edits(source: &str, script: impl Fn(&str) -> String, edits: &[(&str, &str, &str)]) {
+    pub(crate) fn check_edits(
+        source: &str,
+        script: impl Fn(&str) -> String,
+        edits: &[(&str, &str, &str)],
+    ) {
         check_script(&script(source), "");
         for &(error, from, to) in edits {
             let changed = source.replace(from, to);

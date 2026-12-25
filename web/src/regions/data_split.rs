@@ -81,14 +81,15 @@ fn runtime(
     let open = format!("m.default(r{argument})");
     // Keep the capture listener installed between tasks. Read the last draft
     // after the last yield, before activation can publish a new field value.
-    let prepare = format!("const [match,prepare]={open}??[],step=()=>background&&match&&pause();await step();const resume=prepare?.();await step();");
+    // A module that cannot stop activates the page as it opens.
+    let prepare = format!("let resume,now=door.values();const prepare={open},step=()=>shown&&!held.length&&pause();if(prepare){{await step();while(!(resume=prepare(shown&&!held.length&&{SLICE_MS})))await step();await step();now=door.values();}}");
     // A large route can attach its listeners in a later task. Keep the door open until
     // then and take the final snapshot in the same task as the first turn.
     let (before, after, finish) = if deferred {
         let pause = pick(cooperative, YIELD_BOOT);
-        let start = format!(";{pause}{remove}const deliver=activate=>{{const ");
+        let start = format!(";{pause}{remove}const deliver=(activate,now=door.values())=>{{const ");
         let immediate = if cooperative {
-            format!("{{{prepare}deliver(resume);}}")
+            format!("{{{prepare}deliver(resume,now);}}")
         } else {
             format!("deliver(()=>{open});")
         };
@@ -147,7 +148,7 @@ fn runtime(
             "add(rs?.stack);if(Array.isArray(rs?.tabs))for(const t of rs.tabs)if(t?.[0]===rs.tab)add(t?.[1]);",
             "{restore}return regionOpening??=Promise.all(routes.map(regionModule)).then({wait}([m])=>{{",
             "const r=regionScript.parentElement,held=door.held,map=regionScript.previousElementSibling{before}",
-            "now=door.values(),{opens}put=(values,was)=>{{for(const[i,[n,value,checked]]of values.entries())",
+            "{now}{opens}put=(values,was)=>{{for(const[i,[n,value,checked]]of values.entries())",
             "if({present}(n.value!==value||n.checked!==checked)&&!(was?.[i]?.[1]===value&&was[i][2]===checked)){{",
             "{change}}}}};",
             "r.removeEventListener('click',door,true);door.held=null;",
@@ -156,6 +157,7 @@ fn runtime(
             "if(last)put(now,last);{finish}}},error=>{{regionOpening=null;throw error;}});}}"
         ),
         finish = finish,
+        now = pick(!cooperative && !deferred, "now=door.values(),"),
         opens = opens,
         present = pick(!media, "n.isConnected&&"),
         change = change,
@@ -197,12 +199,18 @@ fn runtime(
     )
 }
 
+/// How long a start draws before it lets the browser paint and take input.
+const SLICE_MS: u32 = 24;
+
+/// A page that hides its rows until the script knows the screen starts at once. A page of an
+/// address with its own state gives way to what a person can see, and any other to all other work.
+/// A press that waits for the start ends the pauses.
 const YIELD_BOOT: &str = concat!(
-    "const pause=()=>globalThis.scheduler?.postTask?scheduler.postTask(()=>{},{priority:'background'}):",
+    "const pause=()=>globalThis.scheduler?.postTask?scheduler.postTask(()=>{},{priority:background?'background':'user-visible'}):",
     "new Promise(done=>{const {port1,port2}=new MessageChannel();",
     "port1.onmessage=()=>{port1.close();port2.close();done()};port2.postMessage(0)});",
-    "const background=!rs&&!location.search&&!location.hash&&!document.querySelector('style[data-exact-viewport-pending]');",
-    "if(background){await pause();if(!r.isConnected)return;}"
+    "const shown=!document.querySelector('style[data-exact-viewport-pending]'),background=shown&&!rs&&!location.search&&!location.hash;",
+    "if(shown&&!held.length){await pause();if(!r.isConnected)return;}"
 );
 
 /// The runtime module's own bindings, which shared code may not read as globals.

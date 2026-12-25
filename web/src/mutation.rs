@@ -18,15 +18,17 @@ pub(crate) const PREVIEW_ID: &str =
 
 const COLD_TRANSPORT_MIN_VIEW_ROWS: usize = 1200;
 /// The end of an activation that its route loader resumes, from the pauses on. The loader owns
-/// them, before the descriptors are drawn and before they are adopted, and keeps capturing presses
-/// until it calls the last continuation.
-const RESUME: &str = "turn.boot=[];const prepare=";
-const RETURN: &str = "if(document.currentScript)prepare()();else return [coldMatch,prepare];";
+/// them: it calls `prepare` with the length of a slice until that gives it the first turn. It keeps
+/// capturing presses until it calls that one.
+const RESUME: &str = "turn.boot=[];let bootRows;const prepare=ms=>{if(bootRows===undefined){";
+const RETURN: &str = "if(document.currentScript)prepare()();else return prepare;";
 /// The end of an activation, which a listener goes before, as `RETURN` returns; and when a link's
 /// listener leaves the link to the browser, as the page has not started.
 pub(crate) fn tail(script: &str, startup: bool) -> (&str, &'static str) {
     let end = "})();</script>";
-    let returns = script.strip_suffix(end).is_some_and(|body| body.ends_with(RETURN));
+    let returns = script
+        .strip_suffix(end)
+        .is_some_and(|body| body.ends_with(RETURN));
     match script.rfind(RESUME).filter(|_| returns) {
         Some(at) => (&script[at..], "turn.boot||"),
         None => (end, pick(startup, "adoption||")),
@@ -803,7 +805,10 @@ pub(crate) fn script(
             census.split_regions || plan.facts.tx_split,
             instances && !cold,
         )?;
-        let bindings = crate::leaf_updates::runtime(plan, bindings)?;
+        let mut bindings = crate::leaf_updates::runtime(plan, bindings)?;
+        if cooperative {
+            bindings = crate::start_slices::wire(&bindings)?;
+        }
         if viewport_lists {
             js.push_str(&crate::viewport_list::rollback(&bindings)?);
         } else {
@@ -1308,10 +1313,17 @@ pub(crate) fn script(
                 );
                 js.push(';');
             }
+            // Adoption that wires a field or reads the press log has to share a task with the first
+            // turn, or it misses what a person does before that.
+            let adopts_apart = controls.ordinary && !page.cold.actions();
+            let adopt_boot = choose(
+                guards,
+                "if(bootRows)adopt(r,bootRows);",
+                "adopt(r,bootRows);",
+            );
             if cooperative {
-                js.push_str("function activate(rows){const queued=turn.boot;turn.boot=null;if(hidden||!r.isConnected)return false;");
-                js.push_if(guards, "if(!r._refused)");
-                js.push_str("adopt(r,rows);");
+                js.push_str("function activate(){const queued=turn.boot;turn.boot=null;if(hidden||!r.isConnected)return false;");
+                js.push_if(!adopts_apart, adopt_boot);
             } else if defer {
                 // With no queued press, the first live view can stamp the
                 // published rows without running the initializers twice.
@@ -1335,7 +1347,13 @@ pub(crate) fn script(
                 let view = if isolated { "publishedView" } else { "view" };
                 let refused = pick(guards, "r._refused?null:");
                 js.push_str("for(const body of queued)turn(body);}");
-                write!(js, "{RESUME}()=>activate.bind(null,{refused}{view}());{RETURN}").unwrap();
+                write!(
+                    js,
+                    "{RESUME}bootRows={refused}ms?drawSlice({view},ms):{view}();if(ms)return;}}"
+                )
+                .unwrap();
+                js.push_if(adopts_apart, adopt_boot);
+                write!(js, "return activate;}};{RETURN}").unwrap();
             }
         }
         js.push_str("})();</script>");

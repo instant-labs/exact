@@ -1,0 +1,8 @@
+check = "bun test web/tests/startup-browser.test.mjs"
+builds = "The suite builds the publisher and publishes generated apps."
+exclusive = ["build-directory", "browser"]
+gate = false
+platform = "linux"
+paths = ["web", "tools/browser/launch.mjs"]
+requires = ["command -v bun"]
+reason = "Chromium holds each pause of a start and types, resizes, presses and submits there. The page must keep each one, and the elements that the server drew."
