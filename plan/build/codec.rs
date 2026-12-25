@@ -1053,6 +1053,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     for t in &schema.tables {
         let _ = write!(w, ", {}", t.name);
     }
+    w.push_str(", #[cfg(not(exact_core_no_std))] outlines: Default::default()");
     let _ = writeln!(w, " }};");
     let _ = writeln!(w, "        Ok((plan, deferred_code)) }}");
 

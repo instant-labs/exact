@@ -251,7 +251,7 @@ pub(super) fn script(
         js.push_str(&format!("r.querySelector('[data-k=\"n{}\"]').onclick=e=>{{e.stopPropagation();turn(()=>{{{body}}});}};",site.0));
     }
     let finite = crate::expr::finite_helper(plan);
-    let helpers = plan.facts.expr_helpers.get().definitions(false, false)?;
+    let helpers = plan.facts.expr_helpers.get().script(plan, false, false)?;
     let encoder = crate::routes::encoder(plan, encodes);
     let maximum =
         crate::list_maximum::runtime(plan, false, crate::list_maximum::Carrier::ScalarRegion);

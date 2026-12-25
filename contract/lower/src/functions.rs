@@ -123,6 +123,40 @@ pub(super) fn call(
     Ok(Ty::Number)
 }
 
+/// Name each body that the plan holds more than once, the largest savings first. A script can
+/// then hold it once.
+pub(crate) fn outline(l: &mut Lowerer<'_>) {
+    let mut outlines = Vec::new();
+    for (name, count) in std::mem::take(&mut l.fn_budget.expanded) {
+        if count < 2 {
+            continue;
+        }
+        let (f, body) = l.fns[name.as_str()];
+        let types = l.types.shapes.fns[&name].0.clone();
+        let options = types.iter().map(|ty| matches!(ty, Ty::Option(_))).collect();
+        let params = f.params.iter().zip(types).enumerate();
+        let mut scope = Scope::default();
+        scope.push(
+            params
+                .map(|(i, (p, ty))| (p.name.clone(), Ref::Local(i as u32), ty))
+                .collect(),
+        );
+        (l.fn_budget.expansions, l.fn_budget.steps) = (0, 0);
+        l.fn_budget.depth = 1;
+        let mut asm = Asm::new();
+        let mut locals = f.params.len() as u16;
+        let compiled = compile_value(l, &mut asm, body, &scope, &mut locals, false);
+        l.fn_budget.depth = 0;
+        if compiled.is_ok() {
+            outlines.push((count * asm.position(), options, asm));
+        }
+    }
+    outlines.sort_by_key(|&(bytes, ..)| std::cmp::Reverse(bytes));
+    for (_, options, asm) in outlines {
+        l.b.outline(options, asm);
+    }
+}
+
 /// Whether the app can read the HTML of a paste: some value's `html`, or an event that it sends to
 /// a source, whole or inside another value. A host reads the clipboard's HTML only where the plan's `ClipboardEvent` has the
 /// field.

@@ -20,6 +20,9 @@ mod calls;
 mod finite_eval;
 use finite_eval::StyleType;
 pub(crate) use finite_eval::{StyleFacts, Swatch};
+#[path = "expr_outline.rs"]
+mod outline;
+pub(crate) use outline::Outlines;
 #[path = "expr_print.rs"]
 mod printer;
 #[path = "expr_script.rs"]
@@ -68,6 +71,9 @@ pub(crate) type RangeReads = std::rc::Rc<std::cell::RefCell<std::collections::BT
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
     fn_arity: u16,
+    definition: Option<outline::Definition>,
+    /// The printed script holds the definitions of the functions that it calls.
+    pub(crate) functions: bool,
     pub turns: bool,
     proofs: Option<std::rc::Rc<analysis::ProofCache>>,
     proof_kind: Option<analysis::ProofKind>,
@@ -409,9 +415,7 @@ fn lower_checked(
     mut navigation: Option<&mut Navigation<'_>>,
 ) -> Checked<Entry> {
     let mut stack = Vec::<Entry>::new();
-    let mut locals: Vec<_> = (0..scope.fn_arity)
-        .map(|i| entry(format!("{{{i}}}"), true))
-        .collect();
+    let mut locals = scope.first_locals();
     let mut choices: Vec<(Entry, _, _, _, _)> = vec![];
     let mut statements = String::new();
     let mut callback_reads = std::collections::BTreeSet::new();
@@ -431,9 +435,13 @@ fn lower_checked(
     let mut callbacks: Vec<(usize, Vec<Entry>, String, usize, bool)> = vec![];
     // Deciding whether a page needs transactions can itself lower a derive
     // that calls this pure body.
-    let transactional = scope.turns || scope.fn_arity == 0 && transactional(plan);
+    let pure = scope.fn_arity != 0 || scope.definition.is_some();
+    let transactional = scope.turns || !pure && transactional(plan);
     let pop = |s: &mut Vec<Entry>| s.pop().ok_or("resource expression stack".to_string());
-    let ops = crate::plan::decode(plan, code).map_err(|e| format!("{e:?}"))?;
+    let ops = match &scope.definition {
+        Some(definition) => definition.body.ops.clone(),
+        None => crate::plan::decode(plan, code).map_err(|e| format!("{e:?}"))?,
+    };
     let action = plan.is_action_body(code);
     let format_numbers = !scope.gesture
         && ops
@@ -467,6 +475,13 @@ fn lower_checked(
     };
     let prove_id_text = scope.proof_kind == Some(analysis::ProofKind::IdText)
         || ops.iter().any(|i| crate::commands::dialog_command(plan, i));
+    let regions = match prove_id_text || navigation.is_some() {
+        true => Default::default(),
+        false => outline::regions(plan, &ops, scope),
+    };
+    let reads = outline::reads(&ops, &regions);
+    // The end of a region whose operations stand here after all.
+    let mut expanded = 0;
     // Keep branch, opcode and result temporaries off the stack while
     // recursively lowering the body of an uncached derive.
     let mut remaining = ops.iter().enumerate();
@@ -589,6 +604,30 @@ fn lower_checked(
             }
         };
         close_branches()?;
+        if let Some(region) = regions.get(&at) {
+            let end = at + region.len;
+            if let Some((mut value, refuses)) =
+                outline::call(plan, region, &locals, ordered, traps)?
+            {
+                // The last value of a function or callback runs where it stands.
+                let last = stack.is_empty()
+                    && joins.last().is_none_or(|j| j.callbacks != callbacks.len())
+                    && (ops[end..].iter())
+                        .find_map(|next| {
+                            let ends = next.op == Opcode::Return
+                                || callbacks.last().is_some_and(|c| c.0 == next.pc);
+                            (ends || next.op != Opcode::DropLocal).then_some(ends)
+                        })
+                        .unwrap_or(true);
+                if refuses && !last {
+                    materialize(format!("$v{}", i.pc), &mut value, &mut statements);
+                }
+                stack.push(value);
+                remaining.nth(region.len - 2);
+                continue;
+            }
+            expanded = end;
+        }
         let id = i.args[0] as u32;
         let state = || {
             slots(plan)
@@ -619,7 +658,13 @@ fn lower_checked(
                     if !scope.alternatives
                         && value.value.is_none()
                         && !value.simple_read()
-                        && reused(&ops[at + 1..], locals.len())
+                        && reused(
+                            match at < expanded {
+                                true => &ops[at + 1..],
+                                false => &reads[reads.partition_point(|read| read.pc <= i.pc)..],
+                            },
+                            locals.len(),
+                        )
                     {
                         if ordered {
                             materialize(format!("l{}", i.pc), &mut value, &mut statements);
@@ -1154,6 +1199,9 @@ fn lower_checked(
                     Some(entry("actionElapsed()".into(), true))
                 }
                 Opcode::Call => {
+                    if scope.definition.is_some() {
+                        outline::literal_formats(id, &stack)?;
+                    }
                     let mut forwards = false;
                     if let Some(nav) = navigation.as_mut() {
                         if let Some(
@@ -1470,6 +1518,10 @@ fn lower_checked(
             (false, 0) => Ok(entry(statements, false)),
             (false, 1) if ordered || !callback_reads.is_empty() => {
                 let mut result = stack.pop().unwrap();
+                if scope.definition.is_some() {
+                    result.js = format!("{{{statements}return {};}}", result.js);
+                    return Ok(result);
+                }
                 result.js = format!("(()=>{{{statements}return {};}})()", result.js);
                 Ok(result)
             }
@@ -1482,3 +1534,6 @@ fn lower_checked(
 #[cfg(test)]
 #[path = "expr_fn_tests.rs"]
 mod fn_tests;
+#[cfg(test)]
+#[path = "expr_outline_tests.rs"]
+mod outline_tests;

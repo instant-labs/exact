@@ -937,6 +937,7 @@ fn lower_body<'a>(
         l.b.visit_input(l.resources[resource], l.slots[slot], initial_only);
     }
     l.lower_component_bodies()?;
+    expr::outline(l);
     l.bake_texts()?;
     // A refusal said after the elements' (none yet): never a plan beside it.
     if !l.errors.is_empty() {

@@ -369,6 +369,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         let joined = d.owner.is_some() && crate::routes::joined(plan);
         let mut declared = Scope::at_arm(plan, d.owner);
         declared.turns = true;
+        declared.functions = true;
         declared.pending_derives = Some(pending.clone());
         // A cached root can be reached first by either a view or a request.
         declared.page = d.owner.is_none() && !plan.resource_pages.is_empty();

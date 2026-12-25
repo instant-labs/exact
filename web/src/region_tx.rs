@@ -507,7 +507,12 @@ fn split_tx(
             if facts.expr_finite.get() && !common_bound.contains("finite") {
                 crate::expr::Helper::Finite.require(&selected_plan);
             }
-            helpers.push_str(&facts.expr_helpers.get().definitions(false, false)?);
+            helpers.push_str(
+                &facts
+                    .expr_helpers
+                    .get()
+                    .script(&selected_plan, false, false)?,
+            );
             let derives: String = facts
                 .derive_functions
                 .borrow()

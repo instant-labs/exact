@@ -208,6 +208,7 @@ pub(crate) fn view(
     instances: bool,
 ) -> Checked<String> {
     let mut scope = Scope::at_arm(plan, arm);
+    scope.functions = true;
     scope.turns = census.development || transactional(plan);
     scope.guarded_resource = !scope.turns && crate::expr::dataset::guarded_dataset_resources(plan);
     scope.flat = plan.facts.flat_view.get();

@@ -130,6 +130,7 @@ pub(crate) fn wire(
         let timer_clock = reads(plan, body);
         reads_clock |= timer_clock;
         let mut scope = Scope::default();
+        scope.functions = true;
         scope.timer_clock = timer_clock;
         rows.push(format!(
             "{{d:{},{}{}k:null,at:Infinity,f:({})=>{{{}{}}}}}",

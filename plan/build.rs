@@ -980,6 +980,9 @@ fn main() {
             pascal(&t.name)
         );
     }
+    w.push_str("    /// Bodies that a printer can write once. They are not on the wire.\n");
+    w.push_str("    #[cfg(not(exact_core_no_std))]\n");
+    w.push_str("    pub outlines: crate::outlines::Outlines,\n");
     let _ = writeln!(w, "}}");
     let _ = writeln!(w);
     let _ = writeln!(w, "/// Magic at byte 0 of an encoded plan.");

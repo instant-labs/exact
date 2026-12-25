@@ -191,6 +191,8 @@ pub(crate) struct FnBudget {
     expansions: u32,
     steps: u32,
     shared: std::collections::HashMap<String, Option<(exact_plan::FunctionsId, u32)>>,
+    /// How often this plan holds the body of each `fn`.
+    expanded: std::collections::BTreeMap<String, u32>,
     ternary_types: std::collections::HashMap<*const Expr, Option<Ty>>,
 }
 
@@ -200,7 +202,7 @@ const MAX_FN_STEPS: u32 = 32_768;
 
 #[path = "functions.rs"]
 mod functions;
-pub(crate) use functions::reads_paste_html;
+pub(crate) use functions::{outline, reads_paste_html};
 
 // A shared read can compile its own body. Reserve the emitter's frame only
 // once the expression will be emitted here.
@@ -802,6 +804,9 @@ fn compile_call(
         let body = if share {
             functions::call(l, asm, f, span)
         } else {
+            if l.cx.web_target && !motion {
+                *l.fn_budget.expanded.entry(name.to_owned()).or_default() += 1;
+            }
             // Inline bodies see only their own parameters (LLP 1017 P5).
             let mut inner = Scope::default();
             inner.push(params);

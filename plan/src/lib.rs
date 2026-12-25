@@ -39,6 +39,8 @@ mod fetch_body;
 mod functions;
 mod lives;
 mod mutation_failures;
+#[cfg(not(exact_core_no_std))]
+pub mod outlines;
 mod sheets;
 mod timers;
 

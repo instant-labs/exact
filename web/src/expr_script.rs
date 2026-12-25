@@ -16,13 +16,11 @@ pub(crate) fn script(
     census: &crate::census::Census,
 ) -> Checked<String> {
     let mut definitions = crate::head::helper(plan, census);
-    definitions.push_str(
-        &plan
-            .facts
-            .expr_helpers
-            .get()
-            .definitions(plan.facts.development, has_equality)?,
-    );
+    definitions.push_str(&plan.facts.expr_helpers.get().script(
+        plan,
+        plan.facts.development,
+        has_equality,
+    )?);
     if super::Helper::Custom.needed(plan) {
         let (adopt, parse) = if census.sdui_document {
             use crate::events::Template;

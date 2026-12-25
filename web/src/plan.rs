@@ -298,6 +298,7 @@ pub(crate) struct Facts {
     pub(crate) shapes: OnceCell<crate::shapes::Shapes>,
     pub(crate) live_rows: RefCell<crate::projection::nodes::LiveRows>,
     pub(crate) expr_helpers: Cell<crate::expr::Helpers>,
+    pub(crate) outlines: OnceCell<crate::expr::Outlines>,
     pub(crate) expr_finite: Cell<bool>,
     pub(crate) list_maximum: Cell<bool>,
     pub(crate) scalar_decoder: Cell<bool>,

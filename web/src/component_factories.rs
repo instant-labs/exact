@@ -369,6 +369,7 @@ pub(crate) fn emit_use_call(
         let carrier_region = plan.arm(def.arm).region.0;
         let mut def_scope = Scope::default();
         def_scope.turns = scope.turns;
+        def_scope.functions = scope.functions;
         def_scope.flat = scope.flat;
         def_scope.instances = scope.instances || df.is_some_and(|f| f.slots.len > 0);
         def_scope.qualified_keys = scope.qualified_keys;

@@ -229,9 +229,15 @@ pub(crate) fn call_form(
 pub(crate) struct Helpers {
     bits: u64,
     mapped: bool,
+    functions: super::outline::Functions,
 }
 
 impl Helpers {
+    pub(super) fn with_function(mut self, id: u32, ordered: bool) -> Self {
+        self.functions = self.functions.with(id, ordered);
+        self
+    }
+
     pub(crate) fn with(mut self, helper: Helper) -> Self {
         use Helper::*;
         self.bits |= 1 << helper as u8;
@@ -259,11 +265,32 @@ impl Helpers {
         Self {
             bits: self.bits | other.bits,
             mapped: self.mapped || other.mapped,
+            functions: self.functions.union(other.functions),
         }
+    }
+
+    /// Everything that a script with these helpers needs.
+    pub(crate) fn script(
+        self,
+        plan: &Plan,
+        development: bool,
+        has_equality: bool,
+    ) -> Checked<String> {
+        let functions = self.functions.definitions(plan)?;
+        let helpers = Self {
+            functions: Default::default(),
+            ..self
+        };
+        Ok(helpers.definitions(development, has_equality)? + &functions)
     }
 
     pub(crate) fn definitions(self, development: bool, has_equality: bool) -> Checked<String> {
         use Helper::*;
+        if self.functions != Default::default() {
+            return Err(
+                "this script calls functions of its plan, so write it with `script`".into(),
+            );
+        }
         let mut definitions = String::new();
         for &helper in Helper::ALL {
             if !self.has(helper) {

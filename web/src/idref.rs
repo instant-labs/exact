@@ -814,7 +814,10 @@ pub(super) fn expression(
             }
             field::live(plan, target, retained()?)
         } else {
-            let reference = crate::expr::lower(plan, binding.expr, scope)?;
+            // The texts of two ids are compared, so neither may hide behind a call.
+            let mut text = scope.clone();
+            text.functions = false;
+            let reference = crate::expr::lower(plan, binding.expr, &text)?;
             match crate::expr::finite(plan, binding.expr, scope, &mut |v| resolve(v.text())) {
                 Ok((value, _)) => value,
                 Err(why) if why.starts_with("id reference ") || why.starts_with("property ") => {
@@ -835,7 +838,7 @@ pub(super) fn expression(
                             arms(plan, target) == context
                                 && keyed_template(plan, target, PropId::Id).is_some()
                                 && super::binding(plan, target, PropId::Id).is_some_and(|b| {
-                                    crate::expr::lower(plan, b.expr, scope).as_deref()
+                                    crate::expr::lower(plan, b.expr, &text).as_deref()
                                         == Ok(reference.as_str())
                                 })
                         })
