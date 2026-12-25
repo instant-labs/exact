@@ -1320,9 +1320,10 @@ pub(crate) fn script(
                 );
                 js.push(';');
             }
-            // Adoption that wires a field or reads the press log has to share a task with the first
-            // turn, or it misses what a person does before that.
-            let adopts_apart = controls.ordinary && !page.cold.actions();
+            // Adoption that wires a field, gives a player its first command or reads the press log
+            // has to share a task with the first turn, or it misses what a person does before that.
+            let adopts_apart =
+                controls.ordinary && !page.cold.actions() && !plan.facts.media.enabled();
             let adopt_boot = choose(
                 guards,
                 "if(bootRows)adopt(r,bootRows);",

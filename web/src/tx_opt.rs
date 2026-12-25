@@ -349,7 +349,8 @@ pub(crate) fn cold_rows(plan: &Plan, census: &crate::census::Census) -> bool {
         && !plan.facts.worlds.enabled()
         && !plan.facts.modules.has_views()
         && !plan.facts.motion.enabled()
-        && !plan.facts.media.enabled()
+        // The cold patch gives a player no commands. The one for viewport lists does.
+        && (crate::viewport_list::enabled(plan) || !plan.facts.media.enabled())
 }
 
 /// The transactional cold patch skips binding the original readers and references.

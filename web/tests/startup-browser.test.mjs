@@ -140,6 +140,18 @@ test('a change of width at any startup pause reaches the page', async () => {
   expect(new Set(seen)).toEqual(new Set(['["desktop",[]]']));
 }, 120000);
 
+// The commands of a player can fail, and its error action has no listener before the first turn.
+test('a page with a player starts in slices, keeps the served elements and hears the player\'s first error', async () => {
+  const source = STARTING
+    .replace('  action open:', '  action fail(code: string):\n    draft = draft + code\n  action open:')
+    .replace('      for item in items', '      video src="/none.mp4" muted=true volume=0.5 currentTime=(items.length - 2) error=fail testId="player"\n      for item in items');
+  const seen = await atEveryPause(() => {}, `[find('player').served,find('player').muted,find('player').volume,find('draft').textContent.split('invalid-value').length,
+    [...document.querySelectorAll('[data-k]')].filter(node=>node.dataset.k.includes('[')).length]`, {
+    source, first:page => page.evaluate("find('player').served=true"), pauses:5,
+  });
+  expect(new Set(seen)).toEqual(new Set(['[[true,true,0.5,2,0],[]]']));
+}, 120000);
+
 async function enter(page, id) {
   await page.evaluate(`find('${id}').focus()`);
   const key = {key:'Enter', code:'Enter', windowsVirtualKeyCode:13};
