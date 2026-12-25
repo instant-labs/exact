@@ -70,6 +70,22 @@ pub(crate) fn dom_parent(
     at
 }
 
+/// Whether a node is a run of a paragraph. The root of a shared body takes this from its calls,
+/// which are all in paragraphs or all outside them.
+pub(crate) fn run(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+    let text = |n: &exact_plan::NodesRow| n.node_type == exact_kernel_style::NodeType::Text as u8;
+    text(node)
+        && match parent(plan, node) {
+            Some(id) => text(&plan.node(id)),
+            None => plan.arm_path(node.arm).last().is_some_and(|(arm, _)| {
+                let mut uses = plan.component_uses.iter();
+                uses.find(|call| plan.component_def(call.def).arm == arm)
+                    .and_then(|call| dom_parent(plan, call.parent, call.arm))
+                    .is_some_and(|id| text(&plan.node(id)))
+            }),
+        }
+}
+
 /// Walk plan parents, crossing an arm through its region's parent.
 pub(crate) fn ancestry<'a>(
     plan: &'a Plan,

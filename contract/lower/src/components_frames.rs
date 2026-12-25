@@ -59,9 +59,22 @@ const FRAMED_ROLES: &[&str] = &[
     "separator",
 ];
 
-fn framed_placed(a: &Attr) -> bool {
+/// More roles that a web body may hold. Only a native grouped list reads its rows' roles.
+const WEB_ROLES: &[&str] = &[
+    "code",
+    "emphasis",
+    "heading",
+    "list",
+    "listitem",
+    "paragraph",
+    "status",
+    "strong",
+];
+
+fn framed_placed(a: &Attr, web: bool) -> bool {
     if a.name == "role" {
-        return !matches!(&a.value, Expr::Str(r, _) if FRAMED_ROLES.contains(&r.as_str()));
+        let own = |r: &str| FRAMED_ROLES.contains(&r) || web && WEB_ROLES.contains(&r);
+        return !matches!(&a.value, Expr::Str(r, _) if own(r));
     }
     FRAMED_PLACED_ATTRS.contains(&a.name.as_str()) || a.name.starts_with("navigation")
 }
@@ -72,11 +85,11 @@ pub(crate) fn native_look(a: &Attr) -> bool {
 
 /// Refuse an element whose lowering reads what surrounds the component. `classes` names the
 /// classes that give a button the native look, or is `None` when no class can be shared.
-/// `keyed` admits the tags of modules.
+/// `keyed` admits the tags of modules, and `web` what only a page's script can share.
 fn framed_element(
     tag: &str,
     attrs: &[Attr],
-    (in_svg, classes, keyed): (bool, Option<&BTreeSet<&str>>, bool),
+    (in_svg, classes, keyed, web): (bool, Option<&BTreeSet<&str>>, bool, bool),
 ) -> Result<(), &'static str> {
     // Native buttons require the caller's popover or dialog context.
     let native = |a: &Attr| {
@@ -97,7 +110,7 @@ fn framed_element(
         return Err("disallowed-body-tag");
     }
     if attrs.iter().any(|a| {
-        framed_placed(a)
+        framed_placed(a, web)
             || (classes.is_none() && a.name == "class")
             || a.value.walk().any(
                 |e| matches!(e, Expr::Ident(id, _) if id == contract_syntax::EXACT_RM_RESOURCE),
@@ -108,10 +121,113 @@ fn framed_element(
     Ok(())
 }
 
+/// Attributes that hold an element's id.
+const ID_ATTRS: &[&str] = &[
+    "id",
+    "aria-activedescendant",
+    "aria-controls",
+    "aria-describedby",
+    "aria-labelledby",
+    "commandfor",
+    "interestfor",
+    "popovertarget",
+    "transformDragFor",
+];
+
+/// Tags that draw only words and images.
+const WORD_TAGS: &[&str] = &["text", "p", "strong", "em", "image"];
+
+/// What the place of a call must be for a web body: some of its lowering reads the parent.
+#[derive(Clone, Copy)]
+pub(crate) struct WebBody {
+    /// It draws only text runs, so a paragraph can hold it.
+    pub(crate) runs: bool,
+    /// It draws only words and images, from which a link takes its default colour.
+    pub(crate) words: bool,
+    /// It calls another component outside its own elements, where the parent is the caller's.
+    pub(crate) root_call: bool,
+}
+
+impl WebBody {
+    /// The components that the wider rules of a page cover. One with an id keeps the native
+    /// rules: a page proves a reference only when both of its elements are in one body.
+    pub(crate) fn all(file: &contract_syntax::File) -> BTreeMap<&str, Self> {
+        let (mut ids, mut drawings) = (BTreeSet::new(), BTreeSet::new());
+        loop {
+            let found = ids.len() + drawings.len();
+            for c in &file.components {
+                let nodes = || Node::walk(&c.view);
+                let id = |ids: &BTreeSet<&str>, n: &Node| match n {
+                    Node::Element { attrs, .. } => {
+                        attrs.iter().any(|a| ID_ATTRS.contains(&a.name.as_str()))
+                    }
+                    Node::Use { name, .. } => ids.contains(name.as_str()),
+                    Node::Children { .. } => ids.contains(c.name.as_str()),
+                    _ => false,
+                };
+                // A body also holds the children that a call gives it.
+                for n in nodes() {
+                    if let Node::Use { name, children, .. } = n {
+                        if Node::walk(children).any(|n| id(&ids, n)) {
+                            ids.insert(name.as_str());
+                        }
+                    }
+                }
+                if nodes().any(|n| id(&ids, n)) {
+                    ids.insert(c.name.as_str());
+                }
+                if nodes().any(|n| match n {
+                    Node::Element { tag, .. } => !WORD_TAGS.contains(&tag.as_str()),
+                    Node::Use { name, .. } => drawings.contains(name.as_str()),
+                    _ => false,
+                }) {
+                    drawings.insert(c.name.as_str());
+                }
+            }
+            if ids.len() + drawings.len() == found {
+                break;
+            }
+        }
+        (file.components.iter())
+            .filter(|c| !ids.contains(c.name.as_str()))
+            .map(|c| {
+                (
+                    c.name.as_str(),
+                    Self::new(c, drawings.contains(c.name.as_str())),
+                )
+            })
+            .collect()
+    }
+
+    fn new(c: &Component, drawings: bool) -> Self {
+        // A run's Markdown reads its paragraph.
+        let runs = Node::walk(&c.view).all(|n| match n {
+            Node::Element { tag, attrs, .. } => {
+                tag == "text" && !attrs.iter().any(|a| a.name == "markup")
+            }
+            Node::Use { .. } | Node::Children { .. } => false,
+            _ => true,
+        });
+        let mut root = c.view.iter().collect::<Vec<_>>();
+        let mut root_call = false;
+        while let Some(n) = root.pop() {
+            root_call |= matches!(n, Node::Use { .. });
+            if !matches!(n, Node::Element { .. }) {
+                root.extend(n.children());
+            }
+        }
+        Self {
+            runs,
+            words: !drawings,
+            root_call,
+        }
+    }
+}
+
 /// Whether a shared body can hold a copy of `c`: each element could be in a shared body of
 /// its own, apart from a literal role other than `tabpanel`, whose element waits for its tab.
 /// A `strong` or `em` run reads only its parent's tag, which the body holds.
-pub(crate) fn copyable(c: &Component, classes: Option<&BTreeSet<&str>>) -> bool {
+pub(crate) fn copyable(c: &Component, classes: Option<&BTreeSet<&str>>, web: bool) -> bool {
     let in_svg = root_element_tag(&c.view) == Some("svg");
     Node::walk(&c.view).all(|n| match n {
         Node::Element { tag, attrs, .. } => {
@@ -123,7 +239,7 @@ pub(crate) fn copyable(c: &Component, classes: Option<&BTreeSet<&str>>) -> bool 
                 "strong" | "em" => "text",
                 tag => tag,
             };
-            framed_element(tag, &attrs, (in_svg, classes, false)).is_ok()
+            framed_element(tag, &attrs, (in_svg, classes, false, web)).is_ok()
         }
         Node::MatchArms { .. }
         | Node::Empty(_)
@@ -140,7 +256,7 @@ pub(crate) fn framed_candidate<'a>(
     c: &'a Component,
     ct: &ComponentTypes,
     classes: Option<&BTreeSet<&str>>,
-    (keyed, strict): (bool, bool),
+    (keyed, strict, web): (bool, bool, bool),
 ) -> Result<(bool, BTreeSet<&'a str>), &'static str> {
     if ct.actions.iter().any(|params| Ty::list_action(params))
         || ct
@@ -179,22 +295,28 @@ pub(crate) fn framed_candidate<'a>(
     if !(props_ok && states_ok && derives_ok && actions_ok) {
         return Err("incomplete-types-or-impure-action");
     }
-    // View root check (single element, optionally wrapped in `Node::WithStyle`).
-    let Some(root_tag) = root_element_tag(&c.view) else {
+    // View root check (single element, optionally wrapped in `Node::WithStyle`). A page's
+    // script can also share a body with several roots or none.
+    let root_tag = root_element_tag(&c.view);
+    if root_tag.is_none() && (!web || c.view.is_empty()) {
         return Err("disallowed-view-root");
-    };
-    let in_svg = root_tag == "svg";
-    let mut saw_framed_feature =
-        !c.states.is_empty() || !c.actions.is_empty() || !action_props.is_empty();
+    }
+    let in_svg = root_tag == Some("svg");
+    let mut saw_framed_feature = root_tag.is_none()
+        || !c.states.is_empty()
+        || !c.actions.is_empty()
+        || !action_props.is_empty();
 
     for n in Node::walk(&c.view) {
         match n {
-            Node::When { .. } | Node::Match { .. } | Node::Each { .. } if in_svg => {
-                return Err("conditional-svg");
-            }
+            // Native vectors are drawn as the app is built, so a condition or a loop needs the
+            // caller's values. A page draws the elements, and a loop is one template.
+            Node::When { .. } | Node::Match { .. } if in_svg => return Err("conditional-svg"),
+            Node::Each { .. } if in_svg && !web => return Err("conditional-svg"),
+            Node::Each { .. } if in_svg => saw_framed_feature = true,
             Node::Element { tag, attrs, .. } => {
                 saw_framed_feature |= matches!(tag.as_str(), "button" | "link" | "input");
-                framed_element(tag, attrs, (in_svg, classes, keyed))?;
+                framed_element(tag, attrs, (in_svg, classes, keyed, web))?;
             }
             // The caller lowers `children` without the body's `with style`.
             Node::WithStyle { body, .. }

@@ -4,7 +4,10 @@
 use crate::components::{
     component_inputs, component_reads, reads_resource, ContextKey, SiteContexts,
 };
-use crate::components_frames::{bundled_family, style_prop_reads, style_results, SVG_INNER_TAGS};
+use crate::components_frames::{
+    bundled_family, style_prop_reads, style_results, WebBody, SVG_INNER_TAGS,
+};
+use crate::components_svg_tint::{proved_tint_expr, Fns};
 use contract_syntax::{is_scroll_document, Attr, Component, Expr, Node, Span, VisitSpans};
 #[cfg(test)]
 use contract_types::Checked;
@@ -161,7 +164,7 @@ fn shared_inputs<'a>(
     all: &contract_types::Types,
     file: &contract_syntax::File,
     family_tokens: &FamilyTokens<'_>,
-    (keep_ids, strict): (bool, bool),
+    (keep_ids, strict, fns): (bool, bool, Fns<'_>),
     styles: &BTreeMap<&str, &[Attr]>,
 ) -> Option<SharedInputs<'a>> {
     use crate::{
@@ -240,12 +243,21 @@ fn shared_inputs<'a>(
             let Some(target) = tags::attr(name) else {
                 continue;
             };
-            let operands = || style_results(&a.value).flat_map(Expr::walk);
+            // On the web, a `fn` that picks one of its own literals gives the same choice to every
+            // call, and a loop's variable is never the caller's literal.
+            let operands = || {
+                style_results(&a.value)
+                    .filter(|result| fns.is_none() || !proved_tint_expr(result, fns))
+                    .flat_map(Expr::walk)
+            };
+            let own = |name: &str| {
+                fns.is_none() || props.contains_key(name) || derives.contains_key(name)
+            };
             match target {
                 AttrTarget::Prop(prop) | AttrTarget::InvertedBoolProp(prop) => {
                     let syntax = values::prop_syntax(name, prop);
                     if syntax == PropSyntax::Value
-                        || !operands().any(|e| matches!(e, Expr::Ident(..)))
+                        || !operands().any(|e| matches!(e, Expr::Ident(id, _) if own(id)))
                     {
                         continue;
                     }
@@ -300,7 +312,11 @@ fn shared_inputs<'a>(
                         inputs.number_within = true;
                     } else if let (AttrTarget::Styles(rows), Some(_)) = (&target, read) {
                         let prop = crate::components_svg_tint::direct_svg_tint_prop(
-                            tag, a, rows, &props, &derives,
+                            (tag, fns.is_some()),
+                            a,
+                            rows,
+                            &props,
+                            &derives,
                         )?;
                         inputs.tint_props.insert(prop);
                     } else {
@@ -339,7 +355,9 @@ fn shared_inputs<'a>(
     if inputs.hidden_prop && crate::a11y_merge::needs_pass(&c.view) {
         return None;
     }
+    // Only a native target bakes its drawings.
     if !inputs.tint_props.is_empty()
+        && fns.is_none()
         && !crate::components_svg_tint::is_self_contained_svg_component(c)
     {
         return None;
@@ -388,11 +406,31 @@ fn style_bucket(value: &Expr) -> u64 {
     hash.finish()
 }
 
+/// Put a plain colour for each design colour inside a colour function.
+fn plain_colours(value: &mut Expr, colours: &BTreeSet<&str>) {
+    if let Expr::Str(text, _) = value {
+        if text.contains('(') {
+            let word = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+            *text = text
+                .split_inclusive(|c| !word(c))
+                .map(|part| match part.trim_end_matches(|c| !word(c)) {
+                    name if colours.contains(name) => part.replace(name, "transparent"),
+                    _ => part.to_owned(),
+                })
+                .collect();
+        }
+    } else {
+        for child in value.operands_mut() {
+            plain_colours(child, colours);
+        }
+    }
+}
+
 fn expanded_style_refusals<'a>(
     file: &'a contract_syntax::File,
     types: &contract_types::Types,
     expanded: &contract_syntax::Expanded,
-    candidates: &StyleRows<'a>,
+    (candidates, web): (&StyleRows<'a>, Option<&Web<'_>>),
     folding: impl FnOnce() -> Option<&'a exact_forma::Folding>,
     #[cfg(test)] work: &mut AdmissionWork,
 ) -> BTreeSet<&'a str> {
@@ -422,7 +460,13 @@ fn expanded_style_refusals<'a>(
     );
     let mut cx = crate::cx::LowerCx::default();
     crate::theme::bind_axes(&mut cx, file);
-    let (_theme, _) = crate::theme::lint_scope_folded(&mut cx, file, folding());
+    let folding = folding();
+    let (_theme, _) = crate::theme::lint_scope_folded(&mut cx, file, folding);
+    let colours: BTreeSet<&str> = (folding.filter(|_| web.is_some()).iter())
+        .flat_map(|folding| &folding.tokens)
+        .filter(|token| token.kind == exact_forma::Kind::Color)
+        .map(|token| token.name.as_str())
+        .collect();
     let root = &expanded.root;
     let scope = types.component_scope(root, &types.components[0]);
     // Use one representative name per typed declaration. A view binder or
@@ -509,6 +553,16 @@ fn expanded_style_refusals<'a>(
             } else {
                 let ty = contract_types::infer(&a.value, &scope, &types.shapes)
                     .unwrap_or(contract_types::Ty::Unknown);
+                // Lowering declares an expression over the design's colours as one more colour,
+                // and refuses a wrong one itself. Check the rest with a plain colour for each.
+                let mut plain;
+                let a = if web.is_none_or(|web| web.fns(name).is_none()) {
+                    a
+                } else {
+                    plain = a.clone();
+                    plain_colours(&mut plain.value, &colours);
+                    &plain
+                };
                 crate::values::check_style_value(&cx, a, rows, &ty, &[], &scope, &types.shapes)
                     .is_err()
             };
@@ -601,18 +655,40 @@ fn holds_page(children: &[Node]) -> bool {
     })
 }
 
+/// The nearest element around a call.
+#[derive(Clone, Copy, PartialEq)]
+enum Around {
+    Plain,
+    Paragraph,
+    Link,
+    Other,
+}
+
+/// What a page's script can share beyond the native rules.
+struct Web<'a> {
+    bodies: BTreeMap<&'a str, WebBody>,
+    fns: BTreeMap<&'a str, &'a Expr>,
+}
+
+impl Web<'_> {
+    /// The `fn`s to read for component `name`, or `None` where it keeps the native rules.
+    fn fns(&self, name: &str) -> Fns<'_> {
+        self.bodies.contains_key(name).then_some(&self.fns)
+    }
+}
+
 type UseContexts<'a> = BTreeMap<&'a str, Vec<(Span, Option<ContextKey>, Option<&'static str>)>>;
 
 /// Each retained use site's context in an expanded view: `Some(ContextKey)` when its
 /// nearest element is a [`PLAIN`] container with no tainting ancestor and the
-/// caller supplies suitable SVG tints and action bindings.
+/// caller supplies suitable SVG tints and action bindings. `root` is what holds the view.
 fn use_contexts<'a>(
-    caller: &'a Component,
+    (caller, root): (&'a Component, Around),
     task_frames: &BTreeMap<String, Span>,
     styles: &BTreeMap<&str, &[Attr]>,
     svg_tint_props: &BTreeMap<String, BTreeSet<String>>,
     untyped_actions: &BTreeMap<&str, BTreeSet<&str>>,
-    strict: bool,
+    (web, strict): (Option<&Web<'_>>, bool),
 ) -> UseContexts<'a> {
     let scoped = |v: &Expr| matches!(v, Expr::Str(r, _) if r == "alertdialog");
     let mut out = UseContexts::new();
@@ -637,31 +713,49 @@ fn use_contexts<'a>(
                 })
         })
     };
-    // (node, nearest element plain, nearest element popover, under a11y-merge, bad ancestor, styled virtual cell)
+    let shares = |name: &str, around, pop: bool| {
+        let Some(body) = web.and_then(|web| web.bodies.get(name)) else {
+            return around == Around::Plain;
+        };
+        // A call at the body's root would be the popover's own child.
+        !(pop && body.root_call)
+            && match around {
+                Around::Plain => true,
+                Around::Paragraph => body.runs && !pop,
+                Around::Link => !body.words,
+                Around::Other => false,
+            }
+    };
+    // (node, nearest element, nearest element popover, under a11y-merge, bad ancestor, styled virtual cell)
     let mut stack: Vec<_> = (caller.view.iter().rev())
-        .map(|n| (n, false, false, false, false, false))
+        .map(|n| (n, root, false, false, false, false))
         .collect();
-    while let Some((n, plain, pop, merged, bad, cell)) = stack.pop() {
-        let (plain, pop, merged, bad, cell) = match n {
+    while let Some((n, around, pop, merged, bad, cell)) = stack.pop() {
+        let (around, pop, merged, bad, cell) = match n {
             Node::Use {
                 name,
                 args,
                 children,
                 span,
             } => {
+                let fns = web.and_then(|web| web.fns(name));
                 let tint_ok =
-                    crate::components_svg_tint::use_tint_proved(name, args, svg_tint_props);
+                    crate::components_svg_tint::use_tint_proved(name, args, svg_tint_props, fns);
                 let (context, bad_kind) = if !fully_bound(name, args) {
                     (None, Some("unproved_action"))
                 } else if !tint_ok {
                     (None, Some("unproved_tint"))
                 } else if holds_page(children) {
                     (None, Some("page_scroll"))
-                } else if plain && !bad && (!cell || task_frames.contains_key(name)) {
+                } else if shares(name, around, pop)
+                    && !bad
+                    && (!cell || task_frames.contains_key(name))
+                {
                     (
                         Some(ContextKey {
                             popover_child: pop,
                             a11y_merged: merged,
+                            run: around == Around::Paragraph,
                         }),
                         None,
                     )
@@ -677,12 +771,12 @@ fn use_contexts<'a>(
                         children
                             .iter()
                             .rev()
-                            .map(|c| (c, plain, pop, merged, bad, cell)),
+                            .map(|c| (c, around, pop, merged, bad, cell)),
                     );
                 }
                 continue;
             }
-            Node::WithStyle { .. } => (plain, pop, merged, bad || strict, cell),
+            Node::WithStyle { .. } => (around, pop, merged, bad || strict, cell),
             Node::Element { tag, attrs, .. } => {
                 let bad_button =
                     tag == "button" && !attr_is_literal(attrs, styles, "appearance", "none");
@@ -695,11 +789,17 @@ fn use_contexts<'a>(
                 let bad_a11y_merge = attrs
                     .iter()
                     .any(|a| a.name == "a11y-merge" && !matches!(a.value, Expr::Bool(..)));
+                let around = match tag.as_str() {
+                    "text" | "p" if web.is_some() => Around::Paragraph,
+                    "link" if web.is_some() => Around::Link,
+                    tag if PLAIN.contains(&tag) && !bad_button => Around::Plain,
+                    _ => Around::Other,
+                };
                 (
-                    PLAIN.contains(&tag.as_str()) && !bad_button,
+                    around,
                     contract_syntax::inline::is_popover(attrs),
                     merged || a11y_merge,
-                    bad || BAD_TAGS.contains(&tag.as_str())
+                    bad || BAD_TAGS.contains(&tag.as_str()) && around != Around::Paragraph
                         || bad_button
                         || (styled_list && !virtual_cell)
                         || bad_a11y_merge
@@ -707,13 +807,13 @@ fn use_contexts<'a>(
                     cell || virtual_cell,
                 )
             }
-            _ => (plain, pop, merged, bad, cell),
+            _ => (around, pop, merged, bad, cell),
         };
         for kids in n.child_lists().into_iter().rev() {
             stack.extend(
                 kids.iter()
                     .rev()
-                    .map(|c| (c, plain, pop, merged, bad, cell)),
+                    .map(|c| (c, around, pop, merged, bad, cell)),
             );
         }
     }
@@ -830,7 +930,7 @@ pub(crate) fn prepare(
         &checked.types,
         &checked.expanded,
         capture_callers,
-        false,
+        (false, false),
         None,
         work,
     )
@@ -869,7 +969,7 @@ pub(crate) fn prepare_with_expanded_tier(
     types: &contract_types::Types,
     expanded: &contract_syntax::Expanded,
     capture_callers: bool,
-    allow_frames: bool,
+    (allow_frames, web): (bool, bool),
     mut census: Option<&mut crate::FramingCensus>,
     #[cfg(test)] work: &mut AdmissionWork,
 ) -> Option<Prepared> {
@@ -930,6 +1030,16 @@ pub(crate) fn prepare_with_expanded_tier(
         .iter()
         .map(|s| (s.name.as_str(), s.attrs.as_slice()))
         .collect();
+    let web = web.then(|| Web {
+        bodies: WebBody::all(file),
+        fns: file
+            .fns
+            .iter()
+            .map(|f| (f.name.as_str(), &f.body))
+            .collect(),
+    });
+    let web = web.as_ref();
+    let fns = |c: &Component| web.and_then(|web| web.fns(&c.name));
     // Folded once, and only when a candidate's font or style rows need the design.
     let folded = std::cell::OnceCell::new();
     #[cfg(test)]
@@ -1011,7 +1121,7 @@ pub(crate) fn prepare_with_expanded_tier(
                 c,
                 ct,
                 classes,
-                (keyed.contains(c.name.as_str()), strict),
+                (keyed.contains(c.name.as_str()), strict, fns(c).is_some()),
             )
         } else if !typed {
             Err("incomplete-or-action-prop-types")
@@ -1030,7 +1140,7 @@ pub(crate) fn prepare_with_expanded_tier(
                 types,
                 file,
                 &family_tokens,
-                (keep_ids, strict),
+                (keep_ids, strict, fns(c)),
                 &style_map,
             )
             .filter(|inputs| !inputs.number_within)
@@ -1077,7 +1187,7 @@ pub(crate) fn prepare_with_expanded_tier(
                         .routes
                         .as_ref()
                         .is_some_and(|r| crate::components_frames::mentions(c, &r.slot))
-                || !crate::components_frames::copyable(c, classes)
+                || !crate::components_frames::copyable(c, classes, fns(c).is_some())
             {
                 continue;
             }
@@ -1087,7 +1197,7 @@ pub(crate) fn prepare_with_expanded_tier(
                 types,
                 file,
                 &family_tokens,
-                (keep_ids, strict),
+                (keep_ids, strict, fns(c)),
                 &style_map,
             ) {
                 // The body's label would include text that the caller's value hides.
@@ -1102,7 +1212,7 @@ pub(crate) fn prepare_with_expanded_tier(
         file,
         types,
         expanded,
-        &candidates,
+        (&candidates, web),
         folding,
         #[cfg(test)]
         work,
@@ -1179,25 +1289,27 @@ pub(crate) fn prepare_with_expanded_tier(
         );
         // Collect use contexts from the expanded root AND from kept component bodies (for nested DAG uses).
         let mut contexts = use_contexts(
-            &ex.root,
+            (&ex.root, Around::Other),
             &expanded.task_frames,
             &style_map,
             &svg_tint_props,
             &untyped_actions,
-            strict,
+            (web, strict),
         );
         let mut body_called: BTreeSet<&str> = BTreeSet::new();
         let mut body_sites = Vec::new();
         if allow_frames {
             for c in called.iter().skip(1) {
                 if keep.contains(&c.name) {
+                    // A call at the root of a web body has the parent of the body's own calls.
+                    let root = fns(c).map_or(Around::Other, |_| Around::Plain);
                     let body_ctxs = use_contexts(
-                        c,
+                        (c, root),
                         &expanded.task_frames,
                         &style_map,
                         &svg_tint_props,
                         &untyped_actions,
-                        strict,
+                        (web, strict),
                     );
                     for (name, list) in body_ctxs {
                         body_called.insert(name);
@@ -1252,25 +1364,27 @@ pub(crate) fn prepare_with_expanded_tier(
                 }
                 continue;
             }
-            // A tainted occurrence or inconsistent accessibility merge forces
-            // the entire span inline. Popover variants can be retained separately.
-            let mut span_ctx: BTreeMap<Span, Option<bool>> = BTreeMap::new();
+            // A tainted occurrence, or one call that is a run in some places or has an
+            // inconsistent accessibility merge, forces the entire span inline. Popover variants
+            // can be retained separately.
+            let mode = |c: ContextKey| (c.a11y_merged, c.run);
+            let mut span_ctx: BTreeMap<Span, Option<(bool, bool)>> = BTreeMap::new();
             for &(span, ctx, _) in all {
-                let merged = ctx.map(|c| c.a11y_merged);
+                let mode = ctx.map(mode);
                 span_ctx
                     .entry(span)
                     .and_modify(|prev| {
-                        if *prev != merged {
+                        if *prev != mode {
                             *prev = None;
                         }
                     })
-                    .or_insert(merged);
+                    .or_insert(mode);
             }
             let mut kept_any = false;
             for (ctx, spans) in groups {
                 let clean: Vec<Span> = spans
                     .into_iter()
-                    .filter(|sp| span_ctx.get(sp).copied().flatten() == Some(ctx.a11y_merged))
+                    .filter(|sp| span_ctx.get(sp).copied().flatten() == Some(mode(ctx)))
                     .collect();
                 if clean.len() < min_uses {
                     continue;

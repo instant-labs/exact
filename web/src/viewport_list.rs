@@ -204,7 +204,8 @@ fn retained_region(plan: &Plan, id: usize) -> bool {
         && !crate::resource::range_rows::viewport_text(plan, id)
 }
 /// The two loops put their rows under the same DOM parent. A loop at the top of a call's children
-/// counts when the component shows them in a row.
+/// counts when the component shows them in a row. A loop at the top of a shared body always does: its
+/// rows stand beside those of the other calls.
 pub(crate) fn nested_each(plan: &Plan, id: usize) -> bool {
     let mut region = &plan.regions[id];
     while let (None, Some(arm)) = (region.parent, region.arm) {
@@ -213,7 +214,8 @@ pub(crate) fn nested_each(plan: &Plan, id: usize) -> bool {
             plan.fill_call(arm)
                 .is_some_and(|call| plan.keyed_fills().contains(&call.def))
         };
-        if region.kind == RegionKind::Each || filled() {
+        let shared = || plan.component_defs.iter().any(|def| def.arm == arm);
+        if region.kind == RegionKind::Each || shared() || filled() {
             return plan.regions[id].kind == RegionKind::Each;
         }
     }

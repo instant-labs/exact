@@ -23,6 +23,8 @@ pub(crate) use crate::components_admit::{prepare_with_expanded_tier, Prepared};
 pub(crate) struct ContextKey {
     pub(crate) popover_child: bool,
     pub(crate) a11y_merged: bool,
+    /// The call is in a paragraph, so the body's text nodes are its runs.
+    pub(crate) run: bool,
 }
 
 /// A helper can put the same call under a popover and an ordinary parent.
@@ -31,11 +33,12 @@ pub(crate) type SiteContexts = BTreeMap<(String, Span, bool), ContextKey>;
 
 impl ContextKey {
     pub(crate) fn suffix(self) -> &'static str {
-        match (self.popover_child, self.a11y_merged) {
-            (false, false) => "",
-            (true, false) => "$pop",
-            (false, true) => "$a11y",
-            (true, true) => "$pop$a11y",
+        match (self.run, self.popover_child, self.a11y_merged) {
+            (true, ..) => "$run",
+            (_, false, false) => "",
+            (_, true, false) => "$pop",
+            (_, false, true) => "$a11y",
+            (_, true, true) => "$pop$a11y",
         }
     }
 
@@ -580,7 +583,8 @@ impl<'a> Lowerer<'a> {
             }
             let outer_arm_owners = std::mem::take(&mut self.sharing.svg_arm_owners);
             let view = self.scene_view(&view);
-            self.nodes(&view, None, Some(def.arm), &scope, 0, None)?;
+            let parent_tag = def.context.run.then_some("text");
+            self.nodes(&view, None, Some(def.arm), &scope, 0, parent_tag)?;
             self.sharing.svg_arm_owners = outer_arm_owners;
             self.swap_mappings(&mut tables);
             self.components.mappings.insert(def.id.0, tables);

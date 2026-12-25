@@ -355,7 +355,7 @@ fn static_route_reasons_cover_every_proof_stop() {
             ExpectedReason {
                 kind: "slot",
                 field: "slot",
-                name: "draft",
+                name: "Draft::draft",
                 extra: Some(("why", "owner")),
                 line: None,
                 column: None,

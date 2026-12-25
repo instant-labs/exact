@@ -39,6 +39,17 @@ pub(crate) fn dynamic_style(
     let Some(style_id) = StyleId::from_bit(u32::from(b.id)) else {
         return Ok(None);
     };
+    let ops = crate::plan::decode(plan, b.expr).map_err(|e| format!("{e:?}"))?;
+    if let [load, ret] = ops.as_slice() {
+        let prop = load.args[0] as u32;
+        if load.op == Opcode::LoadDerive
+            && ret.op == Opcode::Return
+            && (start..start + len).contains(&prop)
+            && plan.type_(plan.derive(DerivesId(prop)).ty).kind == TypeKind::String
+        {
+            return svg_tint_style(plan, def, prop - start, leaf);
+        }
+    }
     let Disposition::Print(printer) = disposition(style_id) else {
         return Ok(None);
     };
@@ -47,24 +58,7 @@ pub(crate) fn dynamic_style(
         // printer keep the expression's unit, just as it does for an inline use.
         Printer::Length if crate::bindings::styles::numeric(b).is_some() => return Ok(None),
         Printer::Px | Printer::Length | Printer::Number | Printer::Percent => {}
-        _ if style_id == StyleId::TextColor => {}
         _ => return Ok(None),
-    }
-    let ops = crate::plan::decode(plan, b.expr).map_err(|e| format!("{e:?}"))?;
-    if style_id == StyleId::TextColor {
-        let [load, ret] = ops.as_slice() else {
-            return Ok(None);
-        };
-        if load.op != Opcode::LoadDerive || ret.op != Opcode::Return {
-            return Ok(None);
-        }
-        let prop = load.args[0] as u32;
-        if !(start..start + len).contains(&prop)
-            || plan.type_(plan.derive(DerivesId(prop)).ty).kind != TypeKind::String
-        {
-            return Ok(None);
-        }
-        return svg_tint_style(plan, def, prop - start, leaf);
     }
     let reads_numeric_prop = ops.iter().any(|i| {
         i.op == Opcode::LoadDerive

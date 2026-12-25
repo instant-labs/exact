@@ -258,14 +258,23 @@ fn lower_with_census(
     tier: crate::ComponentTier,
     capture_census: bool,
 ) -> (exact_plan::Plan, Option<crate::FramingCensus>) {
-    let file = designed(source, design);
-    let checked = contract_types::check(&file, crate::is_module_tag).unwrap();
-    let analysis = contract_analyze::check(&checked).unwrap();
-    let mut capture = crate::LowerCapture::default();
     let options = crate::LowerOptions {
         capture_framing_census: capture_census,
         ..crate::LowerOptions::default()
     };
+    lower_with_options(source, design, tier, options)
+}
+
+fn lower_with_options(
+    source: &str,
+    design: Option<&str>,
+    tier: crate::ComponentTier,
+    options: crate::LowerOptions,
+) -> (exact_plan::Plan, Option<crate::FramingCensus>) {
+    let file = designed(source, design);
+    let checked = contract_types::check(&file, crate::is_module_tag).unwrap();
+    let analysis = contract_analyze::check(&checked).unwrap();
+    let mut capture = crate::LowerCapture::default();
     let (plan, _) = crate::lower_all_with_options(
         &checked,
         &analysis,
@@ -907,6 +916,157 @@ component TextTint
     }
 }
 
+/// A native target draws its vectors, tints and paragraphs from expanded bodies.
+#[test]
+fn only_a_page_shares_what_its_script_alone_can_hold() {
+    let design = "forma app\n\ntheme\n  brand = #2563eb\n";
+    let src = r##"fn tint(on: bool) -> string = on ? "brand" : "#ef4444"
+component App
+  state on = false
+  view
+    column
+      Strokes(paths=["M1 1h2", "M3 3h4"])
+      Strokes(paths=["M5 5h6"])
+      Dot(fill=tint(on))
+      Dot(fill="brand")
+      Pair(name="a")
+      Pair(name="b")
+      Heading(name="a")
+      Heading(name="b")
+      Outer(name="a")
+      Outer(name="b")
+      text
+        Runs(words=["a"])
+      text
+        Runs(words=["b", "c"])
+      link href="https://example.com/a"
+        Mark(size=1)
+        text "One"
+      link href="https://example.com/b"
+        Mark(size=2)
+        text "Two"
+
+component Strokes(paths: string[])
+  view
+    svg width=8 height=8 viewBox="0 0 24 24"
+      for d in paths key=d
+        path d=d
+
+component Dot(fill: string)
+  view
+    view width=8 height=8 background-color=fill
+
+component Pair(name: string)
+  view
+    text name
+    text "and"
+
+component Heading(name: string)
+  view
+    text name role="heading"
+
+component Outer(name: string)
+  view
+    Inner(name=name)
+
+component Inner(name: string)
+  view
+    row
+      text name
+
+component Runs(words: string[])
+  view
+    for w in words key=w
+      text w
+
+component Mark(size: number)
+  view
+    svg width=size height=size viewBox="0 0 24 24"
+      path d="M1 1h2"
+"##;
+    let shared = |web_target| {
+        let options = crate::LowerOptions {
+            capture_framing_census: true,
+            web_target,
+            ..crate::LowerOptions::default()
+        };
+        let tier = crate::ComponentTier::Frames;
+        lower_with_options(src, Some(design), tier, options)
+            .1
+            .unwrap()
+            .final_defs
+    };
+    assert_eq!(shared(false), ["Inner"]);
+    assert_eq!(
+        shared(true),
+        ["Dot", "Heading", "Inner", "Mark", "Outer", "Pair", "Runs$run", "Strokes"]
+    );
+}
+
+#[test]
+fn a_page_expands_what_the_native_rules_expand_if_it_holds_an_id() {
+    let src = r##"component App
+  view
+    column
+      Heading(name="Plain", id="a")
+      Heading(name="Other", id="b")
+      Holder(name="Held")
+      Holder(name="Too")
+      Card(name="One")
+        text "Inside" id="c"
+      Card(name="Two")
+      Opener(name="Open", menu="c")
+      Opener(name="Shut", menu="c")
+      Free(name="Three")
+      Free(name="Four")
+      Row(id="d")
+      Row(id="e")
+
+component Heading(name: string, id: string)
+  view
+    text name role="heading" id=id
+
+component Holder(name: string)
+  view
+    text name role="heading"
+    Heading(name=name, id="f")
+
+component Card(name: string)
+  slot
+  view
+    text name role="heading"
+    children
+
+component Opener(name: string, menu: string)
+  view
+    text name role="heading"
+    text name aria-describedby=menu
+
+component Free(name: string)
+  view
+    text name role="heading"
+
+component Row(id: string)
+  view
+    row
+      text "Native" id=id
+"##;
+    let shared = |web_target| {
+        let options = crate::LowerOptions {
+            capture_framing_census: true,
+            web_target,
+            ..crate::LowerOptions::default()
+        };
+        let tier = crate::ComponentTier::Frames;
+        lower_with_options(src, None, tier, options)
+            .1
+            .unwrap()
+            .final_defs
+    };
+    assert_eq!(shared(false), ["Row"]);
+    assert_eq!(shared(true), ["Free", "Row"]);
+}
+
 #[test]
 fn selective_nested_parent_fallback_preserves_siblings_and_depth_boundary() {
     let src = r##"component App
@@ -1052,7 +1212,7 @@ component Chip
         &checked.types,
         &checked.expanded,
         true,
-        true,
+        (true, false),
         None,
         &mut work,
     );

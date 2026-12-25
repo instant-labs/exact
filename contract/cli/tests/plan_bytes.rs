@@ -21,24 +21,30 @@ fn corpus_plan_bytes_and_digest_do_not_move() {
         .collect();
     files.sort();
     let mut rows = String::new();
+    let mut shares_more = Vec::new();
     for path in files {
         let Ok(plan) = contract::compile_path(&path) else {
             continue;
         };
+        let name = path.file_name().unwrap().to_str().unwrap();
         let bytes = plan.encode();
         let (mapped, _) = contract::compile_path_mapped(&path).unwrap();
         assert_eq!(bytes, mapped.encode(), "{}", path.display());
-        for development in [false, true] {
+        let [release, development] = [false, true].map(|development| {
             let (publication, _) =
                 contract::compile_path_mapped_with_omissions(&path, development).unwrap();
-            assert_eq!(bytes, publication.encode(), "{}", path.display());
+            publication
+        });
+        assert_eq!(release.encode(), development.encode(), "{}", path.display());
+        if release.component_defs.len() > plan.component_defs.len() {
+            shares_more.push(name.to_owned());
+        } else {
+            assert_eq!(bytes, release.encode(), "{}", path.display());
         }
-        rows.push_str(&format!(
-            "{} {}\n",
-            path.file_name().unwrap().to_str().unwrap(),
-            row(bytes)
-        ));
+        rows.push_str(&format!("{name} {}\n", row(bytes)));
     }
+    // A page also shares components that the other targets must expand.
+    assert_eq!(shares_more, ["provide.contract"]);
     assert_eq!(rows, include_str!("fixtures/plan-bytes.txt"));
 }
 

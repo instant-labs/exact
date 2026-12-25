@@ -419,7 +419,7 @@ fn lower_expanded<'a>(
             &checked.types,
             full_ex,
             capture != CaptureSites::Verification,
-            tier.compiles_frames(),
+            (tier.compiles_frames(), options.web_target),
             census.as_mut(),
             #[cfg(test)]
             &mut crate::components::AdmissionWork::default(),

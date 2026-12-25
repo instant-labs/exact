@@ -1012,7 +1012,9 @@ impl Lowerer<'_> {
                         matches!(tag.as_str(), "text" | "strong" | "em" | "time")
                             || images && tag == "image"
                     }
-                    Node::Use { .. } | Node::Children { .. } => false,
+                    // Admission leaves a call here only when its shared body draws runs alone.
+                    Node::Use { .. } => true,
+                    Node::Children { .. } => false,
                     region => region.children().all(|c| run(c, images)),
                 }
             }

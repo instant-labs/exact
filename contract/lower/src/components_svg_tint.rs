@@ -7,6 +7,9 @@ use contract_types::Ty;
 use exact_kernel_style::StyleId;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Each `fn`'s body by its name.
+pub(crate) type Fns<'a> = Option<&'a BTreeMap<&'a str, &'a Expr>>;
+
 /// The SVG viewport may resize, but the vector compiler bakes the shapes
 /// and inherited paint metrics before it has access to caller arguments.
 pub(crate) fn is_self_contained_svg_component(c: &Component) -> bool {
@@ -37,18 +40,30 @@ pub(crate) fn is_self_contained_svg_component(c: &Component) -> bool {
         })
 }
 
+/// Styles of a box or a text that a page's script can pick from a table of the callers' strings.
+/// No other lowering reads their literal values.
+const WEB_TINTS: &[StyleId] = &[
+    StyleId::TextColor,
+    StyleId::BackgroundColor,
+    StyleId::ColumnGap,
+    StyleId::RowGap,
+];
+
 /// Only a direct read preserves the caller's validated string unchanged.
 pub(crate) fn direct_svg_tint_prop<'a>(
-    node_tag: &str,
+    (node_tag, web): (&str, bool),
     a: &'a Attr,
     rows: &[StyleId],
     props: &BTreeMap<&str, &Ty>,
     derives: &BTreeMap<&str, &Expr>,
 ) -> Option<&'a str> {
-    if a.name != "color" || rows != [StyleId::TextColor] {
-        return None;
-    }
-    if !matches!(node_tag, "svg" | "path") {
+    let svg = node_tag == "svg" || crate::components_frames::SVG_INNER_TAGS.contains(&node_tag);
+    let tint = match (svg, rows) {
+        (true, [StyleId::TextColor]) => a.name == "color" && matches!(node_tag, "svg" | "path"),
+        (false, [row]) => web && WEB_TINTS.contains(row),
+        _ => false,
+    };
+    if !tint {
         return None;
     }
     let Expr::Ident(prop_name, _) = strip_typed(&a.value) else {
@@ -74,7 +89,9 @@ fn strip_typed(mut e: &Expr) -> &Expr {
 /// Whether a caller's tint argument expression is proved to evaluate exclusively to static
 /// color string leaves (literal hex, design token, `light-dark(...)`, `currentColor`, role,
 /// or conditional branches over them) with no unrewritten composite `var(...)` call.
-fn proved_tint_expr(expr: &Expr) -> bool {
+/// `fns`, which only a page's script supplies, names the bodies whose results also count.
+pub(crate) fn proved_tint_expr(expr: &Expr, fns: Fns<'_>) -> bool {
+    let mut called = BTreeSet::new();
     let mut pending = vec![expr];
     while let Some(cur) = pending.pop() {
         match strip_typed(cur) {
@@ -88,6 +105,15 @@ fn proved_tint_expr(expr: &Expr) -> bool {
                 pending.push(yes);
             }
             Expr::Let { body, .. } => pending.push(body),
+            Expr::Call(name, ..) => {
+                let Some((name, body)) = fns.and_then(|fns| fns.get_key_value(name.as_str()))
+                else {
+                    return false;
+                };
+                if called.insert(*name) {
+                    pending.push(body);
+                }
+            }
             Expr::Str(text, _) => {
                 // Unrewritten composite `var(--...)` (e.g. `light-dark(var(--brand), #fff)`)
                 // relies on `var_tokens::carry` over expanded element attributes; keep that
@@ -111,6 +137,7 @@ pub(crate) fn use_tint_proved(
     name: &str,
     args: &[Attr],
     svg_tint_props: &BTreeMap<String, BTreeSet<String>>,
+    fns: Fns<'_>,
 ) -> bool {
     let Some(required) = svg_tint_props.get(name) else {
         return true;
@@ -118,7 +145,7 @@ pub(crate) fn use_tint_proved(
     required.iter().all(|prop| {
         args.iter()
             .find(|a| a.name == *prop)
-            .is_some_and(|a| proved_tint_expr(&a.value))
+            .is_some_and(|a| proved_tint_expr(&a.value, fns))
     })
 }
 
@@ -142,7 +169,7 @@ pub(crate) fn has_inline_unproved_svg_tint(target: &Component, args: &[Attr]) ->
                     && !args
                         .iter()
                         .find(|arg| arg.name == *p)
-                        .is_some_and(|arg| proved_tint_expr(&arg.value)))
+                        .is_some_and(|arg| proved_tint_expr(&arg.value, None)))
         })
     })
 }

@@ -66,7 +66,9 @@ function refusePreparedReply(html, loseCache) {
     const split = root.id?.name === 'regionLibrary';
     const owner = split ? '$c.' : '';
     const scope = split ? root.body.start + 1 : root.end;
-    const prepared = exactlyOne([...syntax(body(split ? 'regionTurn' : 'turn'))].filter(node => node.type === 'ExpressionStatement'
+    // A library whose views are too small for modules of their own keeps its plain turn.
+    const turn = nodes.some(node => node.id?.name === 'regionTurn') ? 'regionTurn' : 'turn';
+    const prepared = exactlyOne([...syntax(body(turn))].filter(node => node.type === 'ExpressionStatement'
       && node.expression.left?.name === 'prepared' && node.expression.right?.callee?.name === 'view'), 'prepared reply view');
     const undo = exactlyOne(body('cacheRefuse').body.filter(node => node.type === 'IfStatement'), 'cache journal rollback');
     const restore = body('putBack');
