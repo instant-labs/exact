@@ -22,7 +22,7 @@ afterAll(async () => {
   if (temp) rmSync(temp, {recursive:true, force:true});
 });
 
-async function publish(source) {
+async function publish(source, module) {
   const app = join(temp, String(++publication)), out = app + '-site';
   mkdirSync(app);
   writeFileSync(join(app, 'app.json'), JSON.stringify({
@@ -30,6 +30,7 @@ async function publish(source) {
     web_mounted_references:true, web_routes:{external_script:true},
   }));
   writeFileSync(join(app, 'app.contract'), source);
+  if (module) writeFileSync(join(app, 'app.ts'), module);
   const run = Bun.spawn([publisher, '--static-web', 'build', app, '--out', out, '--json'], {cwd:root, stdout:'pipe', stderr:'pipe'});
   const [report, errors] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text()]);
   expect(await run.exited, report + errors).toBe(0);
@@ -103,8 +104,8 @@ component App:
 `;
 
 // Run `first` at the first pause and `act` at each pause of the startup, let the page finish, then read it.
-async function atEveryPause(act, read, {source = STARTING, first = () => {}, search = '', pauses:least = 9} = {}) {
-  const url = await publish(source) + search, seen = [];
+async function atEveryPause(act, read, {source = STARTING, module, first = () => {}, search = '', pauses:least = 9} = {}) {
+  const url = await publish(source, module) + search, seen = [];
   for (let pauses = 0; ; pauses++) {
     const page = await open(url, {hold:true, ready:'held.length>0'});
     let paused = true;
@@ -181,6 +182,31 @@ test('what a person changes at any startup pause stays, in boxes that the first 
     return [find('note').value,open,find('deep').textContent,served,find('opened').textContent,[...find('list').children].map(node=>node.textContent+(node.served??''))];
   })()`, {source:NESTED, first:page => page.evaluate("document.querySelectorAll('[data-k]').forEach(node=>node.served='!')")});
   expect(new Set(seen)).toEqual(new Set(['[["ab",true,"large",true,"1",["one!","more"]],[]]']));
+}, 120000);
+
+// Two answers of the app's module settle in the task of the first turn. The page has two tasks, so a turn can run more than one body.
+const ANSWERED = STARTING
+  .replace('  state draft = ""', '  resource one = first() as shape string\n  resource two = second() as shape string\n  state copied = "none"\n  state draft = ""')
+  .replace('  action open:', `  action copy:
+    copied = \`\${one}\${two}\`
+  task late when opened > 5 key=opened:
+    after(200, open)
+  task later when opened > 5 key=opened:
+    after(300, open)
+  action open:`)
+  .replace('      for item in items', `      text \`\${one}\${two}\` testId="answers"
+      button "Copy" press=copy testId="copy"
+      text copied testId="copied"
+      for item in items`);
+
+test('the answers of a start share a turn of their own, and a press before it sees them', async () => {
+  const seen = await atEveryPause(page => page.evaluate("globalThis.before=find('answers').textContent;find('copy').click()"),
+    "[before,find('copied').textContent,find('answers').textContent]", {
+      source:ANSWERED, module:'export function first() { return "A" }\nexport function second() { return "B" }',
+    });
+  // A press from before the first turn runs right after it. The last pause holds the answers.
+  expect(seen.slice(-2)).toEqual(['[["","AB","AB"],[]]', '[["AB","AB","AB"],[]]']);
+  expect(new Set(seen.slice(0, -2))).toEqual(new Set(['[["","","AB"],[]]']));
 }, 120000);
 
 async function enter(page, id) {

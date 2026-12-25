@@ -832,7 +832,10 @@ pub(crate) fn script(
     if delivery && !plan.resource_pages.is_empty() {
         runtime = gates::order_page_gates(plan, routed.then_some(&mut head), runtime)?;
     }
-    js.push_str(&crate::app_data::esm::runtime(plan));
+    let mut calls = crate::app_data::esm::runtime(plan);
+    let holds =
+        cooperative && !calls.is_empty() && crate::start_answers::wire(&mut runtime, &mut calls)?;
+    js.push_str(&calls);
     js.push_str(&crate::world::runtime(plan, development));
     js.push_str(&crate::modules::runtime(plan, census));
     js.push_str(&crate::motion::runtime(plan));
@@ -1332,6 +1335,7 @@ pub(crate) fn script(
             );
             if cooperative {
                 js.push_str("function activate(){const queued=turn.boot;turn.boot=null;if(hidden||!r.isConnected)return false;");
+                js.push_if(holds, "holdAnswers();");
                 js.push_if(!adopts_apart, adopt_boot);
             } else if defer {
                 // With no queued press, the first live view can stamp the

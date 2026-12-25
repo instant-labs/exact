@@ -12,6 +12,8 @@ const HOOKS: [&str; 4] = [
 ];
 /// Before the body of a turn.
 const BEGIN: &str = "/*clock.begin*/";
+/// How a turn begins that can run one body after another.
+pub(crate) const BODIES: &str = "for(let next=body,";
 const START: &str = "if(document.prerendering)document.addEventListener('prerenderingchange',startClock,{once:true});else startClock();";
 
 /// `wait=paint` in a timer's row.

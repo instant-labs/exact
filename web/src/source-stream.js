@@ -24,15 +24,17 @@ async function $sourceResult(i, seq, value, settle){
   if (hidden || resources[i]?.seq!==seq) return value.cancel().catch(()=>{});
   let reader;
   try {
+    let replied=false;
     reader=value.getReader();
     $readers.set(i,{seq,reader});
     for (;;) {
       const {done,value}=await reader.read();
       if ($readers.get(i)?.reader!==reader) break;
       if (done) {
-        if (resources[i]?.pending) settle(false,Error("Stream ended without a reply"));
+        if (!replied) settle(false,Error("Stream ended without a reply"));
         break;
       }
+      replied=true;
       settle(true,value);
     }
   } catch (e) {
