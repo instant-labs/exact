@@ -60,6 +60,7 @@ with `--fragment`, `--embed` or `--agent-manifest`.
 - `globalThis.__exactTest.has(name)` checks for a root state, settled derive
   or resource. `read(name)` returns a copy with named record fields or
   `undefined` for an unknown name. A loading resource can hold a placeholder.
+  A derive that the page does not read now is worked out for the read alone.
 - `pending()` counts resources awaiting a reply, including additional pages.
   `persistKeys` maps persisted state names to the keys the page uses.
 - Before opening the page, install `globalThis.__exactSourceCall(name, args, run)`
