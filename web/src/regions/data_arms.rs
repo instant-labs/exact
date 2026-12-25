@@ -18,8 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// A route module's handle on the library.
 const ARMS: &str = "$a";
-/// How a route module that holds its view exports it.
-pub(super) const ARM_EXPORT: &str = "export function regionArm($a){";
+/// How a route module that holds its view exports it, in the parentheses that `data_split::eager` explains.
+pub(super) const ARM_EXPORT: &str = "export const regionArm=(function($a){";
 /// The least view code worth a fetch of its own.
 pub(super) const ARM_BYTES: usize = 1_024;
 const HEAD: &str = "function regionLibrary($c){";
@@ -435,7 +435,7 @@ pub(super) fn split(
             .iter()
             .map(|&i| a.statements[i].names[0].as_str())
             .collect();
-        text.push_str(&format!("return{{{}}}}}", names.join(",")));
+        text.push_str(&format!("return{{{}}}}});", names.join(",")));
         parses(&text)?;
         views.insert((*route).into(), text);
         for (name, written) in reads {

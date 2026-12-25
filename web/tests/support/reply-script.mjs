@@ -59,7 +59,7 @@ export function editActivation(text, changes) {
     : [{start: 0, source: text}];
   const activations = scripts.flatMap(({start,source}) => {
     const nodes = [...syntax(parseAst(source))];
-    const libraries = nodes.filter(node => node.type === 'FunctionDeclaration' && node.id?.name === 'regionLibrary');
+    const libraries = nodes.filter(node => node.type === 'FunctionExpression' && node.id?.name === 'regionLibrary');
     if (libraries.length) return libraries.map(root => ({start,source,nodes,root}));
     const roots = nodes.filter(node => node.type === 'VariableDeclaration' && node.declarations.some(({id,init}) =>
       id.name === 'r' && init?.type === 'MemberExpression' && (

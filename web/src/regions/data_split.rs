@@ -466,6 +466,15 @@ fn activation_body<'a>(html: &'a [u8], range: Range<usize>, file: &str) -> Resul
         .ok_or_else(|| format!("Expected one emitted script for the activation in {file}"))
 }
 
+const EXPORT: &str = "export default ";
+const MISSING: &str = "Missing route activation";
+
+/// A browser compiles a function in parentheses with its module, away from the page's thread. It only looks for the
+/// end of another function, and has to read all of it on that thread at the first call.
+fn eager(function: &str) -> String {
+    format!("({function})")
+}
+
 fn route_module(body: &str, _census: &Census) -> String {
     #[cfg(test)]
     if _census.publication_work.evaluate_in_data_module {
@@ -562,13 +571,9 @@ pub(crate) fn split(
         Some((library, split)) => {
             modules = split;
             let split = super::data_arms::split(&library, &modules, &mut views, plan, census)?;
-            let mut library = split.unwrap_or(library);
+            let mut library = format!("const regionLibrary={};", eager(&split.unwrap_or(library)));
             if !views.is_empty() {
                 share_start(&mut library, &mut modules)?;
-            }
-            #[cfg(test)]
-            if census.publication_work.duplicate_data_runtime {
-                modules.values_mut().for_each(|m| m.push_str(&library));
             }
             Some(library)
         }
@@ -607,6 +612,12 @@ pub(crate) fn split(
     let mut region_files = Files::new();
     let mut templates = BTreeMap::new();
     for (route, module) in &mut modules {
+        let activation = module.strip_prefix(EXPORT).ok_or(MISSING)?;
+        *module = format!("{EXPORT}{};", eager(activation));
+        #[cfg(test)]
+        if census.publication_work.duplicate_data_runtime {
+            module.push_str(library.as_deref().unwrap_or_default());
+        }
         if let Some(view) = views.get(*route) {
             module.push_str(view);
         }
@@ -799,10 +810,8 @@ fn share_start(library: &mut String, modules: &mut BTreeMap<&str, String>) -> Re
     {
         return Ok(());
     }
-    let function = start
-        .strip_prefix("export default ")
-        .ok_or("Missing route activation")?;
-    library.insert_str(0, &format!("regionLibrary.start={function};"));
+    let function = eager(start.strip_prefix(EXPORT).ok_or(MISSING)?);
+    library.push_str(&format!("regionLibrary.start={function};"));
     for module in modules.values_mut() {
         *module = concat!(
             "export default function(r,regionLibrary){",

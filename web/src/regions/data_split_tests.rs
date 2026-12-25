@@ -145,8 +145,11 @@ fn evaluations(source: &str) -> usize {
 /// The shared library the runtime declares: the body of `regionLibrary`, without its return.
 fn library_of(runtime: &str) -> Option<&str> {
     let start = runtime.find("function regionLibrary($c){")? + "function regionLibrary($c){".len();
-    let end = runtime[start..].find("const regionLoaded=")? + start;
-    let body = runtime[start..end].strip_suffix('}')?;
+    let body = &runtime[start..];
+    let end = body
+        .find("});regionLibrary.start=")
+        .or_else(|| body.find("});const regionLoaded="))?;
+    let body = &body[..end];
     Some(&body[..body.rfind("return{")?])
 }
 
@@ -248,7 +251,7 @@ fn data_split_failures(result: &Envelope, out: &Path) -> Result<Reading, Vec<Str
                 let export = if name.starts_with("$group:") {
                     super::super::data_arms::ARM_EXPORT
                 } else {
-                    "export default function(r,regionLibrary){"
+                    "export default (function(r,regionLibrary){"
                 };
                 if !module.starts_with(export) {
                     failures.push(format!("{url} does not receive the shared library"));
@@ -886,8 +889,8 @@ fn a_route_module_and_the_library_are_the_monolithic_activation() {
                 .and_then(|rest| rest.strip_suffix("})();"))
                 .unwrap();
             let route_body = module
-                .strip_prefix("export default function(r,regionLibrary){")
-                .and_then(|rest| rest.strip_suffix('}'))
+                .strip_prefix("export default (function(r,regionLibrary){")
+                .and_then(|rest| rest.strip_suffix("});"))
                 .unwrap();
             let mut route = statements(route_body);
             assert!(
