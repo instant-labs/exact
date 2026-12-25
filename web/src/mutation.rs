@@ -624,22 +624,30 @@ pub(crate) fn script(
     } else if fast_adopt {
         // A matching passive row can skip the first patch entirely.
         adopt_site.push_if(exits, RECORD_EXIT);
-        crate::control_emission::parts(crate::viewport_list::COLD, &[("adopt-site", &adopt_site)])?
+        let sites = [("adopt-site", adopt_site.as_str())];
+        let adopt = crate::control_emission::parts(crate::viewport_list::COLD, &sites)?;
+        crate::viewport_list::DRAWN_FOR.to_owned() + &adopt
     } else {
         // Document metadata has no cold child in the keyed pane.
         let head = pick(crate::head::enabled(plan), "if(parent.children.length!==rows.length)rows=rows.filter(row=>!row.attrs?.['data-head']);");
         // The fragment's stylesheet and scripts are siblings of its rows.
         let filter_root = startup || census.fragment.is_some();
         let rows = crate::viewport_list::adopt_rows(plan, development, filter_root);
-        format!("function adopt(parent,rows){{{head}{rows}node.dataset.k=row.key;{adopt_site}if(row.children{descend})adopt(node,row.children);}});}}")
+        let drawn_for = pick(
+            crate::viewport_list::by_site(plan),
+            crate::viewport_list::DRAWN_FOR,
+        );
+        format!("{drawn_for}function adopt(parent,rows){{{head}{rows}node.dataset.k=row.key;{adopt_site}if(row.children{descend})adopt(node,row.children);}});}}")
     };
     if f.replies.atoms {
-        // List adoption matches a cursor before the development host checks the chosen node.
-        for target in ["cursor", "node"] {
-            let mismatch = format!("{target}.localName!==row.tag");
-            if adoption.contains(&mismatch) {
-                adoption.after(&mismatch, &format!("&&!(row.atoms&&{target}._styled)"))?;
-            }
+        // Adoption finds the element of a row before the development host checks its tag.
+        let mismatch = "node.localName!==row.tag";
+        if adoption.contains(mismatch) {
+            adoption.after(mismatch, "&&!(row.atoms&&node._styled)")?;
+        }
+        let same = "node.localName===row.tag";
+        if adoption.contains(same) {
+            adoption.patch(same, "(node.localName===row.tag||row.atoms&&node._styled)")?;
         }
     }
     let mut runtime = crate::control_emission::parts(&runtime, &[("adoption", &adoption)])?;

@@ -543,6 +543,30 @@ fn ordered(mut source: String) -> Checked<String> {
     Ok(source.replace(place, &format!("if(ordered)continue;{place}")))
 }
 
+// The document prints the site of a row. The row's key adds the calls and the loops around it.
+// An element of another site belongs to another view, and so do its attributes. This view's row
+// leaves it alone and gets an element of its own from the keyed patcher.
+//
+// A page can also take over the document of another page of its site, whose rows have their full
+// keys. The scripts of the two pages can write one path in two ways: `r0:"a":0` and
+// `[[0,"\"a\":0"]]`.
+pub(crate) const DRAWN_FOR: &str = r#"
+function drawnFor(node,row){
+  const drawn=node.dataset.k,key=row.key;
+  if(drawn===key||key[drawn?.length]==='['&&key.startsWith(drawn))return true;
+  const parts=key=>/^(?:svg:)?([^[r]*)(.*)$/s.exec(key);
+  let [,site,a]=parts(drawn),[,own,b]=parts(key);
+  if(site!==own)return false;
+  if(!a||!b||a===b)return true;
+  if(a[0]===b[0])return false;
+  if(a[0]==='[')[a,b]=[b,a];
+  // The short form names the last list that is not in another list of its view, and goes on from there (`row_suffix`).
+  const steps=JSON.parse(b),[,list,path]=/^r(\d+):(.*)$/s.exec(a);
+  const from=steps.map(([id])=>id).lastIndexOf(+list);
+  return from>=0&&steps.slice(from).map(([id,step])=>typeof id==='string'?id+step:step).join(':')===path;
+}
+"#;
+
 // A passive subtree can reuse its descriptor on the first platform turn.
 // Walk the baked elements once, leaving ranges, controls and metadata to
 // the keyed patcher. An unmatched descendant invalidates its ancestors.
@@ -554,20 +578,18 @@ function adopt(parent,rows){
     for(const row of rows){
       if(row.group){visit(row.children);same=false;continue;}
       if(row.attrs?.['data-head']!==undefined){same=false;continue;}
-      while(cursor&&(!cursor.dataset.k||cursor.localName!==row.tag)){
-        if(cursor.dataset.k)same=false;
-        cursor=cursor.nextElementSibling;
+      let node=cursor;
+      while(node&&!(node.localName===row.tag&&drawnFor(node,row))){
+        if(node.dataset.k)same=false;
+        node=node.nextElementSibling;
       }
-      const node=cursor;
-      if(!node)return false;
+      if(!node){same=false;continue;}
       cursor=node.nextElementSibling;
-      const key=node.dataset.k;
-      if(key!==row.key)node.dataset.k=row.key;
+      if(node.dataset.k!==row.key)node.dataset.k=row.key;
       /*control.adopt-site*/
       const matches=row.children?adopt(node,row.children):node.textContent===String(row.text);
       if(!matches||row.tag!=='div'||row.press||row.action||row.events||row.event||row.control||row.focus||
-          row.scrollFrame!==undefined||row.inert!==undefined||!coldMatch||
-          key!==row.key&&!row.key.startsWith(key+'[')){same=false;continue;}
+          row.scrollFrame!==undefined||row.inert!==undefined||!coldMatch){same=false;continue;}
       let equal=true;
       for(const name in row.attrs)if(Object.hasOwn(row.attrs,name)&&node.getAttribute(name)!==String(row.attrs[name])){equal=false;break;}
       if(equal)node._row=row;
@@ -579,28 +601,40 @@ function adopt(parent,rows){
 }
 "#;
 
-pub(crate) fn adopt_rows(plan: &Plan, development: bool, filter_root: bool) -> &'static str {
+/// The first view of a routed page follows its address, which its document may not have. Another
+/// page adopts the view that its document holds, by position.
+pub(crate) fn by_site(plan: &Plan) -> bool {
+    enabled(plan) || plan.router.is_some()
+}
+
+pub(crate) fn adopt_rows(plan: &Plan, development: bool, filter_root: bool) -> String {
     let restored = plan
         .facts
         .adoption
         .get()
         .is_some_and(|a| !a.defaults.is_empty());
-    if (filter_root || restored) && !enabled(plan) {
+    let rows = if (filter_root || restored) && !enabled(plan) {
         if development {
             "const children=parent===r?Array.from(parent.children).filter(n=>n.dataset.k!==undefined):parent.children;if(children.length!==rows.length){hostAdoptionAgrees=false;return;}rows.forEach((row,i)=>{const node=children[i];"
         } else {
             "const children=parent===r?Array.from(parent.children).filter(n=>n.dataset.k!==undefined):parent.children;if(children.length!==rows.length)return;rows.forEach((row,i)=>{const node=children[i];"
         }
     } else if enabled(plan) && development {
-        "rows=viewportFlatten(rows);if(parent.children.length!==rows.length)hostAdoptionAgrees=false;let cursor=parent.firstElementChild;rows.forEach(row=>{while(cursor&&(!cursor.dataset.k||cursor.localName!==row.tag))cursor=cursor.nextElementSibling;const node=cursor;if(!node){hostAdoptionAgrees=false;return;}cursor=node.nextElementSibling;"
+        "rows=viewportFlatten(rows);if(parent.children.length!==rows.length)hostAdoptionAgrees=false;let cursor=parent.firstElementChild;rows.forEach(row=>{let node=cursor;while(node&&!(node.localName===row.tag&&drawnFor(node,row)))node=node.nextElementSibling;if(!node){hostAdoptionAgrees=false;return;}cursor=node.nextElementSibling;"
     } else if enabled(plan) {
-        "rows=viewportFlatten(rows);let cursor=parent.firstElementChild;rows.forEach(row=>{while(cursor&&(!cursor.dataset.k||cursor.localName!==row.tag))cursor=cursor.nextElementSibling;const node=cursor;if(!node)return;cursor=node.nextElementSibling;"
+        "rows=viewportFlatten(rows);let cursor=parent.firstElementChild;rows.forEach(row=>{let node=cursor;while(node&&!(node.localName===row.tag&&drawnFor(node,row)))node=node.nextElementSibling;if(!node)return;cursor=node.nextElementSibling;"
     } else if development {
         "let children=parent.children;if(parent===r&&globalThis.exactSessionCold&&children.length!==rows.length)children=Array.from(children).filter(node=>!['script','style','template'].includes(node.localName));if(children.length!==rows.length){hostAdoptionAgrees=false;return;}rows.forEach((row,i)=>{const node=children[i];"
     } else if plan.facts.tx_split {
         "let children=parent.children;if(parent===r&&children.length!==rows.length)children=Array.from(children).filter(n=>n.localName!=='script');if(children.length!==rows.length)return;rows.forEach((row,i)=>{const node=children[i];"
     } else {
         "if(parent.children.length!==rows.length)return;rows.forEach((row,i)=>{const node=parent.children[i];"
+    };
+    let other = "if(node.dataset.k&&!drawnFor(node,row))";
+    match (by_site(plan) && !enabled(plan), development) {
+        (false, _) => rows.into(),
+        (true, true) => format!("{rows}{other}{{hostAdoptionAgrees=false;return;}}"),
+        (true, false) => format!("{rows}{other}return;"),
     }
 }
 
@@ -1161,6 +1195,96 @@ if(see(all,1).children[3]===start.children[3])throw Error('retired');
                     "source===values?full:current",
                     "false?full:current",
                 ),
+            ],
+        );
+    }
+
+    /// Elements for a script without a browser. A write to `dataset.k` counts in `keyWrites`.
+    const PAGE: &str = r#"
+let keyWrites=0;
+function el(localName,k,attrs={},children=[],textContent=''){
+  const node={localName,children,textContent,attrs,dataset:{
+    get k(){return k;},
+    set k(v){keyWrites++;k=v;},
+  },getAttribute:name=>attrs[name]??null,get firstElementChild(){return children[0]??null;}};
+  children.forEach((child,i)=>child.nextElementSibling=children[i+1]??null);
+  return node;
+}
+"#;
+
+    #[test]
+    fn a_row_leaves_an_element_that_another_view_drew() {
+        // The document holds the landing page. The first view of its address with a query holds
+        // the results, whose header has no name and shows its content to a screen reader.
+        let check = r#"
+const ground=el('div','n36',{id:'ground','aria-hidden':'true'}),field=el('input','n40');
+const picture=el('svg','n41'),near=el('p','n4',{},[],'near');
+const page=el('main','n1',{},[ground,near,field,picture]);
+const row=(tag,key,attrs={})=>({tag,key,attrs,children:[]});
+const coldMatch=false,header=row('div','n9');
+adopt(page,[header,row('p','n42'),row('input','n40[["a"]]'),row('svg','svg:n41[["a"]]')]);
+const keys=page.children.map(n=>n.dataset.k).join(' ');
+if(keys!=='n36 n4 n40[["a"]] svg:n41[["a"]]')throw Error('took '+keys);
+if(ground._row)throw Error('kept the row of another view');
+"#;
+        let adopt = |source: &str| {
+            let compiled = contract::compile(source).unwrap();
+            let rows = adopt_rows(&Plan::new(&compiled), false, false);
+            format!("{RUNTIME}function adopt(parent,rows){{{rows}node.dataset.k=row.key;}});}}")
+        };
+        for adopt in [
+            COLD.replace("/*control.adopt-site*/", ""),
+            adopt("type Window = { width: number }\ncomponent App:\n  resource vp = exactViewport() as shape Window\n  view:\n    column:\n      for item in [\"a\"] key=item:\n        text `${item}${vp.width}`\n"),
+            adopt("routes nav:\n  home \"/\"\ncomponent App:\n  view:\n    text \"Hi\"\n"),
+        ] {
+            check_edits(
+                DRAWN_FOR,
+                |drawn_for| format!("{PAGE}{drawn_for}{adopt}{check}"),
+                &[
+                    ("took ", "if(site!==own)return false;", ""),
+                    ("took ", "(?:svg:)?", ""),
+                ],
+            );
+        }
+    }
+
+    /// A person can type in a row, and then open another page of the site. The row keeps its
+    /// element, also when the script of that page writes the key of the row in the other form.
+    #[test]
+    fn a_row_keeps_the_element_that_another_page_of_its_site_gave_it() {
+        let check = r#"
+const forms=[
+  ['n4r0:"a":0','n4[[0,"\\"a\\":0"]]'],
+  ['n4r7:"x":0','n4[[0,"\\"a\\":0"],[7,"\\"x\\":0"]]'],
+  ['n4r0:"b":0:"a":0','n4[[0,"\\"b\\":0"],[1,"\\"a\\":0"]]'],
+  ['n4r0:2:0:u4','n4[[0,"1:0"],["u",4],[0,"2:0"],["u",4]]'],
+  ['svg:n4r0:"a":0','svg:n4[[0,"\\"a\\":0"]]'],
+];
+const takes=(drawn,key)=>drawnFor(el('div',drawn),{key});
+for(const [short,full] of forms)
+  if(!takes(short,full)||!takes(full,short)||!takes(full,full)||!takes(short.replace(/r.*/,''),full)||!takes(short,full.replace(/\[.*/,'')))throw Error('left '+full);
+const [[short,full]]=forms;
+for(const key of ['n4r0:"b":0','n4[[0,"\\"b\\":0"]]','n5r0:"a":0','n5[[0,"\\"a\\":0"]]'])
+  if(takes(short,key)||takes(full,key))throw Error('took '+key);
+for(const [drawn,...steps] of [['1:0',[0,'11:0']],['11:0',[0,'1:0']],['1:1',[0,'1:10']],['1:0',[0,'"b:1:0":0']],['1:0',[7,'1:0']],
+  ['1:0',[0,'2:1'],[7,'0:0']],['1:0',[0,'1:0'],[1,'3:0']]]){
+  const short='n4r0:'+drawn,full='n4'+JSON.stringify(steps);
+  if(takes(short,full)||takes(full,short))throw Error('took '+drawn+' for '+full);
+}
+if(drawnFor(el('div'),{key:'n4'}))throw Error('took an element without a key');
+"#;
+        check_edits(
+            DRAWN_FOR,
+            |drawn_for| format!("{PAGE}{drawn_for}{check}"),
+            &[
+                ("SyntaxError", "!a||!b||", ""),
+                ("SyntaxError", "if(a[0]==='[')[a,b]=[b,a];", ""),
+                ("left ", "lastIndexOf", "indexOf"),
+                ("left ", "typeof id==='string'?id+step:step", "step"),
+                ("took ", "from>=0&&", ""),
+                ("took ", "===path", ".startsWith(path)"),
+                ("took ", "if(a[0]===b[0])return false;", "return true;"),
+                ("took ", "if(site!==own)return false;", ""),
             ],
         );
     }

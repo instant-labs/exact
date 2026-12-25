@@ -941,8 +941,9 @@ async function mismatchedInspection(extra, seed = html => html) {
 
 test('cold inspection refuses reversed same-tag siblings',async()=>{
   await mismatchedInspection(false);
-  await expect(mismatchedInspection(false,html=>once(html,
-    "||node.dataset.testid!==row.attrs['data-testid']","")))
+  await expect(mismatchedInspection(false,html=>once(once(html,
+    "||node.dataset.testid!==row.attrs['data-testid']",""),
+    'if(node.dataset.k&&!drawnFor(node,row)){hostAdoptionAgrees=false;return;}','')))
     .rejects.toThrow('cold inspection refuses unverified server children');
 });
 test('cold inspection refuses an extra server sibling',async()=>{

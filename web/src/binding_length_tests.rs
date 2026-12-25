@@ -834,7 +834,7 @@ fn two_live_calls_adopt_their_own_frame_before_the_first_press() {
 // Reopen the rendered document with the definition keys used in cold markup.
 const column = root.firstElementChild;
 const [, first, second] = column.children;
-first.dataset.k = second.dataset.k = 'frame';
+first.dataset.k = second.dataset.k = first.dataset.k.match(/^n\d+/)[0];
 root.appendChild(cur);
 new Function(activation)();
 if (root.firstElementChild !== column || column.children.length !== 3 ||
