@@ -125,7 +125,9 @@ pub(crate) fn link(plan: &Plan, code: exact_plan::Code, value: &str) -> (String,
     let attributes = if plan.facts.route_options.external_paths.is_empty() {
         format!("{}{helper}({value})", if away { "..." } else { "href:" })
     } else {
-        format!("...((s,h={helper}(s))=>({{{marks},'data-exact-local':+(s!=={href})}}))({value})")
+        format!(
+            "...((s,h={helper}(s))=>({{{marks},'data-exact-local':s!=={href}?1:null}}))({value})"
+        )
     };
     (attributes, away)
 }
@@ -1125,16 +1127,16 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
         .iter()
         .enumerate()
         .filter(|(_, node)| visit_row(plan, node).is_some() || single_visit(plan, node))
-        .map(|(site, _)| format!("[data-k^='n{site}[']"))
+        .map(|(site, _)| format!("[data-k='n{site}'],[data-k^='n{site}[']"))
         .collect::<Vec<_>>();
     let pane = match frames.as_slice() {
         _ if !plan.route_splits.is_empty() => {
             format!(r#"r.querySelector(`[data-exact-visit="${{visit[0]}}"]`)||{root}"#)
         }
         [] => root,
-        [frame] => format!(r#"r.querySelector(`[data-k$=',"${{visit[0]}}:0"]]']{frame}`)||{root}"#),
-        _ => format!(
-            r#"r.querySelector(`[data-k$=',"${{visit[0]}}:0"]]']:is({})`)||{root}"#,
+        // The document prints the site of a frame, and its element holds the visit.
+        frames => format!(
+            r#"[...r.querySelectorAll("{}")].find(n=>(n._k??n.dataset.k).endsWith(`,"${{visit[0]}}:0"]]`))||{root}"#,
             frames.join(",")
         ),
     };

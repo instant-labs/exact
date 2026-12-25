@@ -592,6 +592,11 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, dom: &mut String) -> Result<(), 
                     || super::props::literal(plan, site, PropId::Type).as_deref() == Some("select"))
         }
         Some(PropId::NavigationPresentation) => crate::routes::split::has_route_modal(plan),
+        // `routes::link` marks an address that only its formatted form shows as a sibling's.
+        Some(PropId::Href) => {
+            !plan.facts.route_options.external_paths.is_empty()
+                && crate::plan::literal_string(plan, b.expr).is_none()
+        }
         Some(id) if super::props::is_presence(id) => {
             id == PropId::Inert && crate::routes::joined(plan)
                 || !exact_plan::bytecode::instructions(plan.code(b.expr))

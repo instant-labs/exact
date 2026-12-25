@@ -172,7 +172,7 @@ fn runtime(
         // Find it before a media event or a press can change the image again.
         redrawn = pick(
             drawings.redrawn,
-            "for(const h of held)if(!h[0].isConnected)h[0]=[...h[3].children].find(c=>c.dataset.k==='svg:'+h[0].dataset.k)??h[0];"
+            "for(const h of held)if(!h[0].isConnected)h[0]=[...h[3].children].find(c=>(c._k??c.dataset.k)==='svg:'+(h[0]._k??h[0].dataset.k))??h[0];"
         ),
         send = pick(media, "if(e?.call)e();else "),
         // The first snapshot was restored before activation. Keep any writes its actions made.

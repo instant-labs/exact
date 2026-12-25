@@ -50,7 +50,7 @@ function mountedReferences(records){
       const ids=raw.match(/[^\t\n\f\r ]+/g)??[];
       const names=[];
       for(const id of ids){
-        const target=mountedTarget(id,node.dataset.k?.replace(/^n[0-9]+/,''));
+        const target=mountedTarget(id,(node._k??node.dataset.k)?.replace(/^n[0-9]+/,''));
         if(!target)break;
         names.push(target.id);
       }

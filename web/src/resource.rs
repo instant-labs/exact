@@ -715,7 +715,10 @@ impl<'a> NodeContext<'a> {
                     } else if !(prop == PropId::AccessibilityRole
                         && ((pressable || implicit_button && !b.written) && value == r#""button""#
                             || node.node_type == NodeType::Control as u8
-                                && value == r#""progressbar""#)
+                                && value == r#""progressbar""#
+                            || node.node_type == NodeType::Pressable as u8
+                                && !pressable
+                                && value == r#""link""#)
                         || props::omitted(prop, &value)
                             && !(prop == PropId::Checked && controlled()))
                     {

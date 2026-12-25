@@ -34,7 +34,7 @@ function contextPopover(e){
   };
   const restore=preserve();
   /*}else{*//*}selection*/
-  const menu=popoverCommand(['showPopover',trigger.dataset.exactContext,trigger],trigger.dataset.k?.replace(/^n[0-9]+/,''));
+  const menu=popoverCommand(['showPopover',trigger.dataset.exactContext,trigger],(trigger._k??trigger.dataset.k)?.replace(/^n[0-9]+/,''));
   if(!menu)return;
   e.preventDefault();
   if(!menu.contains(root.activeElement))

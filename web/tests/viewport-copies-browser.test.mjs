@@ -483,7 +483,7 @@ async function membership(e, send, size, seed, compare = async () => {}) {
   for (const [step, id] of [...new Set([0, Math.floor(size / 2), size - 1])].entries()) {
     await e(`retired.push(...[...document.querySelectorAll('[data-testid^="fact:"]')]
       .filter(node=>node.dataset.testid.endsWith(':'+${id})));null`);
-    await e(String.raw`for(const node of retired)retiredKeys.add(node.dataset.k.replace(/^n\d+/,''));null`);
+    await e(String.raw`for(const node of retired)retiredKeys.add((node._k??node.dataset.k).replace(/^n\d+/,''));null`);
     if (seed === 'close') await e('retireOnTurn=true;null');
     await remember();
     await click(e, 'drop:' + id);
@@ -784,7 +784,7 @@ test('retirement refuses evaluation of a retired binding whose text stays equal'
   for (const mode of modes) {
     const seed = html => retirementProbe(once(html, deliver, deliver + `
       for(const key of retiredKeys){
-        const texts=retired.filter(node=>node.dataset.k.replace(/^n[0-9]+/,'')===key).map(node=>node.textContent);
+        const texts=retired.filter(node=>(node._k??node.dataset.k).replace(/^n[0-9]+/,'')===key).map(node=>node.textContent);
         const binding=[...(evaluated.get(key)?.values()??[])].find(entry=>texts.includes(entry.value));
         if(!binding)throw Error('the retired text binding was never evaluated');
         binding.run();

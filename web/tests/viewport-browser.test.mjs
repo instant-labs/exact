@@ -438,7 +438,7 @@ test('displayed dimensions compare actual sizes and never paint baked numbers',a
  });}finally{streaming=false;}
 },60000);
 test('using a foreign sibling as the range cursor fails the same scalar and crossing check',async()=>{
- await refuses(leafAcceptance,s=>once(s,'while(node&&node!==parent.end&&!node._viewportEdge&&!node.dataset?.k)','while(false)'));
+ await refuses(leafAcceptance,s=>once(s,'while(node&&node!==parent.end&&!node._viewportEdge&&!viewportKey(node))','while(false)'));
 },60000);
 
 async function rowAdoptionAcceptance(seed=s=>s,focus=false,nested=false,foreignTag='aside'){
@@ -467,7 +467,7 @@ test('initial ranges move zero rows and keep focus and unkeyed host children',as
 test('moving adopted rows or collecting unkeyed children fails the same focus acceptance',async()=>{
  for(const seed of [
   s=>once(s,"parent.insertBefore(end,last?last.nextSibling:cursor);","parent.insertBefore(end,first||cursor);"),
-  s=>once(s,"if(!node.dataset.k)continue;",""),
+  s=>once(s,"if(!key)continue;",""),
  ])await refuses(s=>rowAdoptionAcceptance(s,true),seed);
 },60000);
 

@@ -87,7 +87,7 @@ function commandTargets({nodes,rows},key){
     if(opened.size)return opened;
   }
   if(row)return row;
-  const own=page=>page?.dataset.k?.replace(/^n[0-9]+/,'').slice(0,-1);
+  const own=page=>(page?._k??page?.dataset.k)?.replace(/^n[0-9]+/,'').slice(0,-1);
   const holds=page=>own(page)&&key?.startsWith(own(page));
   return only(node=>{
     const page=node.closest('PAGE');

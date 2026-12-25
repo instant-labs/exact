@@ -379,7 +379,7 @@ component App
         "plain heading walk"
     );
     assert!(
-        script.contains("r.querySelector(`[data-k$="),
+        script.contains("].find(n=>(n._k??n.dataset.k).endsWith("),
         "keyed arrival pane"
     );
 }

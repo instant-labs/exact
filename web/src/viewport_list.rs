@@ -327,8 +327,8 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
         // Find its physical ends before placing the rows in live key order.
         runtime.patch("const first=slots.values().next().value,last=Array.from(slots.values()).at(-1);",concat!(
             "let first=slots.values().next().value,last=first;",
-            "while(first&&slots.has(first.previousElementSibling?.dataset.k))first=first.previousElementSibling;",
-            "while(last&&slots.has(last.nextElementSibling?.dataset.k))last=last.nextElementSibling;"
+            "while(first&&slots.has(viewportKey(first.previousElementSibling)))first=first.previousElementSibling;",
+            "while(last&&slots.has(viewportKey(last.nextElementSibling)))last=last.nextElementSibling;"
         ))?;
         if nested {
             source.before("next.set(row.key,unit);","if(fresh&&(unit.start.nextSibling===cursor||unit.start.nextSibling===unit.end))cursor=unit.start;")?;
@@ -567,10 +567,23 @@ function drawnFor(node,row){
 }
 "#;
 
-// A passive subtree can reuse its descriptor on the first platform turn.
-// Walk the baked elements once, leaving ranges, controls and metadata to
-// the keyed patcher. An unmatched descendant invalidates its ancestors.
+// A passive row that the document already shows as it is needs no patch, nor do the elements in it.
+// An earlier slice of a start can have taken some. Ranges, controls and metadata are the keyed
+// patcher's, and an unmatched descendant leaves it the way there.
 pub(crate) const COLD: &str = r#"
+const passive=new Set(['tag','key','ns','attrs','children','text']);
+function drawnAs(node,row){
+  if(/^(?:input|select|textarea|dialog|details|iframe)$/.test(row.tag))return false;
+  for(const name in row)if(!passive.has(name)&&row[name]!=null)return false;
+  for(const name in row.attrs){
+    const value=row.attrs[name],drawn=node.getAttribute(name);
+    if(value===null?drawn===null:drawn===String(value))continue;
+    if(name!=='style'||!coldMatch)return false;
+    // The document's class can hold what the row writes as a style.
+    node.setAttribute(name,value);
+  }
+  return true;
+}
 function adopt(parent,rows){
   let cursor=parent.firstElementChild;
   function visit(rows){
@@ -585,15 +598,17 @@ function adopt(parent,rows){
       }
       if(!node){same=false;continue;}
       cursor=node.nextElementSibling;
-      if(node.dataset.k!==row.key)node.dataset.k=row.key;
-      /*control.adopt-site*/
+      if(node._row===row)continue;
+      /*control.slice*/
+      if(node._k===undefined){
+        node._k=row.key;
+        /*control.adopt-site*/
+      }
       const matches=row.children?adopt(node,row.children):node.textContent===String(row.text);
-      if(!matches||row.tag!=='div'||row.press||row.action||row.events||row.event||row.control||row.focus||
-          row.scrollFrame!==undefined||row.inert!==undefined||!coldMatch){same=false;continue;}
-      let equal=true;
-      for(const name in row.attrs)if(Object.hasOwn(row.attrs,name)&&node.getAttribute(name)!==String(row.attrs[name])){equal=false;break;}
-      if(equal)node._row=row;
-      else same=false;
+      if(matches&&drawnAs(node,row)){
+        node._row=row;
+        /*control.taken*/
+      }else same=false;
     }
     return same;
   }
@@ -838,8 +853,9 @@ function viewportForget(identity){viewportRemember(identity);viewportRegions.del
 function viewportList(id,key,inputs,compute){const identity='viewport-list:'+id+'|'+key,old=viewportRegions.get(identity);if(old&&inputs.length===old.inputs.length&&inputs.every((value,i)=>cacheEqual(value,old.inputs[i])))bindingCache.set(identity,old);const value=kept('viewport-list:'+id,key,inputs,compute),entry=bindingCache.get(identity);if(entry!==old){viewportRemember(identity);viewportRegions.set(identity,entry);}return value;}
 
 function viewportFlatten(rows){/*viewport.flatten*/return rows.flatMap(row=>row.group?viewportFlatten(row.children):[row]);}
-function viewportCursor(parent,node){while(node&&node!==parent.end&&!node._viewportEdge&&!node.dataset?.k){/*viewport.foreign*/node=node.nextSibling;}return node===parent.end?null:node;}
-function viewportOld(parent){if(parent._slots)return parent._slots;const old=new Map();for(const node of parent.children){/*viewport.scan*/if(!node.dataset.k)continue;old.set(old.has(node.dataset.k)?Symbol():node.dataset.k,node);}return old;}
+function viewportKey(node){return node?._k??node?.dataset?.k;}
+function viewportCursor(parent,node){while(node&&node!==parent.end&&!node._viewportEdge&&!viewportKey(node)){/*viewport.foreign*/node=node.nextSibling;}return node===parent.end?null:node;}
+function viewportOld(parent){if(parent._slots)return parent._slots;const old=new Map();for(const node of parent.children){/*viewport.scan*/const key=viewportKey(node);if(!key)continue;old.set(old.has(key)?Symbol():key,node);}return old;}
 function viewportMove(parent,unit,cursor){viewportNodes(unit,node=>parent.insertBefore(node,cursor));}
 function viewportNodes(unit,visit){let node=unit.start;while(node){const next=node===unit.end?null:node.nextSibling;/*viewport.range*/visit(node);node=next;}}
 function viewportRange(parent,row,old,cursor){const start=document.createComment(''),end=document.createComment(''),physical=parent.physical||parent;start._viewportEdge=end._viewportEdge=true;const slots=new Map();if(old.size)for(const child of viewportFlatten(row.children)){/*viewport.transfer*/const node=old.get(child.key);if(node){slots.set(child.key,node);old.delete(child.key);}}const first=slots.values().next().value,last=Array.from(slots.values()).at(-1);parent.insertBefore(start,first||cursor);parent.insertBefore(end,last?last.nextSibling:cursor);return {start,end,physical,_slots:slots,get firstChild(){const node=start.nextSibling;return node===end?null:node;},insertBefore(node,before){physical.insertBefore(node,before||end);},remove(){viewportNodes(this,/*viewport.remove*/);}};}
@@ -1210,7 +1226,7 @@ function el(localName,k,attrs={},children=[],textContent=''){
   const node={localName,children,textContent,attrs,dataset:{
     get k(){return k;},
     set k(v){keyWrites++;k=v;},
-  },getAttribute:name=>attrs[name]??null,get firstElementChild(){return children[0]??null;}};
+  },getAttribute:name=>attrs[name]??null,setAttribute(name,value){attrs[name]=String(value);},get firstElementChild(){return children[0]??null;}};
   children.forEach((child,i)=>child.nextElementSibling=children[i+1]??null);
   return node;
 }
@@ -1227,7 +1243,7 @@ const page=el('main','n1',{},[ground,near,field,picture]);
 const row=(tag,key,attrs={})=>({tag,key,attrs,children:[]});
 const coldMatch=false,header=row('div','n9');
 adopt(page,[header,row('p','n42'),row('input','n40[["a"]]'),row('svg','svg:n41[["a"]]')]);
-const keys=page.children.map(n=>n.dataset.k).join(' ');
+const keys=page.children.map(n=>n._k??n.dataset.k).join(' ');
 if(keys!=='n36 n4 n40[["a"]] svg:n41[["a"]]')throw Error('took '+keys);
 if(ground._row)throw Error('kept the row of another view');
 "#;
@@ -1237,7 +1253,7 @@ if(ground._row)throw Error('kept the row of another view');
             format!("{RUNTIME}function adopt(parent,rows){{{rows}node.dataset.k=row.key;}});}}")
         };
         for adopt in [
-            COLD.replace("/*control.adopt-site*/", ""),
+            COLD.to_owned(),
             adopt("type Window = { width: number }\ncomponent App:\n  resource vp = exactViewport() as shape Window\n  view:\n    column:\n      for item in [\"a\"] key=item:\n        text `${item}${vp.width}`\n"),
             adopt("routes nav:\n  home \"/\"\ncomponent App:\n  view:\n    text \"Hi\"\n"),
         ] {
@@ -1289,6 +1305,83 @@ if(drawnFor(el('div'),{key:'n4'}))throw Error('took an element without a key');
                 ("took ", "===path", ".startsWith(path)"),
                 ("took ", "if(a[0]===b[0])return false;", "return true;"),
                 ("took ", "if(site!==own)return false;", ""),
+            ],
+        );
+    }
+
+    /// The first patch passes over an element that holds its row. So adoption gives the row only to
+    /// an element that needs no patch, and it leaves the element as the document has it.
+    #[test]
+    fn a_row_takes_its_element_as_it_was_drawn() {
+        let page = r#"
+const icon=el('svg','n3',{class:'e1'},[el('path','n4',{d:'M0 0'})]);
+const name=el('span','n5',{},[],'Ada'),sized=el('div','n6',{class:'e2'}),late=el('p','n7',{},[],'Old');
+const link=el('a','n8',{href:'/a'}),field=el('input','n9',{value:'x'}),key=el('button','n10',{});
+const card=el('div','n2',{class:'e0'},[icon,name]),other=el('div','n11',{},[late]);
+const page=el('main','n1',{},[card,sized,other,link,field,key]);
+const row=(tag,key,attrs,children=[],more)=>({tag,key,attrs,children,...more});
+const text=(tag,key,text)=>({tag,key,attrs:{},text});
+const rows=[row('main','n1',{},[
+  row('div','n2[["a"]]',{class:'e0',hidden:null},[row('svg','svg:n3[["a"]]',{class:'e1'},[row('path','n4[["a"]]',{d:'M0 0'})]),text('span','n5[["a"]]','Ada')]),
+  row('div','n6',{style:'width:1px;'}),
+  row('div','n11',{},[text('p','n7','New')]),
+  row('a','n8',{href:'/a','data-exact-local':null}),
+  row('input','n9',{value:'x'}),
+  row('button','n10',{},[],{press(){}}),
+])];
+const root={get firstElementChild(){return page;}};
+const taken=()=>[card,icon,icon.children[0],name,sized,other,late,link,field,key,page].map(n=>+!!n._row).join('');
+"#;
+        let check = |cold: &str| {
+            format!(
+                r#"{PAGE}{DRAWN_FOR}let coldMatch=false,clock=0;const performance={{now:()=>clock+=10}};{}{cold}{page}
+adopt(root,rows);
+if(keyWrites)throw Error('wrote a key');
+if(icon._k!=='svg:n3[["a"]]')throw Error('lost a key');
+if('style' in sized.attrs)throw Error('changed what a person sees');
+if(taken()!=='11110001000')throw Error('took '+taken());
+coldMatch=true;
+if(runSlice(()=>{{adopt(root,rows);return true;}})!==true||sized.attrs.style!=='width:1px;')throw Error('left a style');
+if(taken()!=='11111001000')throw Error('styled '+taken());
+for(const node of [card,icon,icon.children[0],name,sized,link])node._row=undefined;
+let slices=1,sites=noted;
+while(!runSlice(()=>{{adopt(root,rows);return true;}},15))if(++slices>9)throw Error('never ends');
+if(slices<3)throw Error('one slice');
+if(taken()!=='11111001000')throw Error('sliced '+taken());
+if(noted!==sites)throw Error('noted an element again');
+"#,
+                crate::start_slices::RUN
+            )
+        };
+        let cold = crate::control_emission::parts(
+            COLD,
+            &[
+                ("adopt-site", "noted++;"),
+                ("slice", crate::start_slices::STOP),
+                ("taken", crate::start_slices::PART),
+            ],
+        )
+        .unwrap();
+        check_edits(
+            &format!("let noted=0;{cold}"),
+            check,
+            &[
+                (
+                    "wrote a key",
+                    "node._k=row.key;",
+                    "node._k=node.dataset.k=row.key;",
+                ),
+                (
+                    "took ",
+                    "if(!passive.has(name)&&row[name]!=null)return false;",
+                    "",
+                ),
+                ("took ", "input|", ""),
+                ("took ", "node.textContent===String(row.text)", "true"),
+                ("took ", "value===null?drawn===null:", ""),
+                ("changed what a person sees", "||!coldMatch", ""),
+                ("never ends", "if(node._row===row)continue;", ""),
+                ("noted an element again", "if(node._k===undefined)", ""),
             ],
         );
     }

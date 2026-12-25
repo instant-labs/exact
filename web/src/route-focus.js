@@ -48,7 +48,7 @@ function routeJump(changed,hash){
 while the visit, public ID and row key still match and no user has moved on. */
 let routeControl;
 r.addEventListener('focusin',({target})=>{
-  const key=target.dataset?.k;
+  const key=target._k??target.dataset?.k;
   routeControl=target.id&&target.tabIndex>=0&&key?.includes('[')?
     {id:target.id,key,node:target}:null;
 },true);
@@ -69,7 +69,7 @@ function routeKeepControl(moved){
     saved.waiting=false;
     if(routeControl!==saved||!r.isConnected||document.activeElement!==document.body)return;
     const node=r.getRootNode().getElementById(saved.id);
-    if(node?.dataset.k===saved.key&&r.contains(node)&&routeVisible(node))node.focus({preventScroll:true});
+    if(node&&(node._k??node.dataset.k)===saved.key&&r.contains(node)&&routeVisible(node))node.focus({preventScroll:true});
   });
 }
 /*}else{*//*}shell-travel*/

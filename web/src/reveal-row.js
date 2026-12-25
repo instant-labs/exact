@@ -7,7 +7,7 @@ function seek([id,item,block,inline,behavior,,offset],key){
     };
     const state=typeof windowLists==='undefined'?null:windowLists.get(node);
     if(!state){
-      const row=[...node.children].find(child=>match(child.dataset.k));
+      const row=[...node.children].find(child=>match(child._k??child.dataset.k));
       if(!row)return;
       row.scrollIntoView({block:block??'start',inline:inline??'nearest',behavior:offset?'instant':behavior??'auto'});
       if(offset)node.scrollBy({top:offset,behavior:'instant'});

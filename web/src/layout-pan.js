@@ -19,8 +19,8 @@ function attachLayoutPan(node, type, run) {
   node.addEventListener('pointerdown', start => {
     if (!start.isTrusted || !start.isPrimary || start.button !== 0 || contact ||
         start.composedPath().find(el => layoutPans.has(el)) !== node) return;
-    const key = node.dataset.k;
-    const eligible = () => r.isConnected && r.contains(node) && node.dataset.k === key &&
+    const key = node._k ?? node.dataset.k;
+    const eligible = () => r.isConnected && r.contains(node) && (node._k ?? node.dataset.k) === key &&
       !node._retired && !node.closest(':is([disabled],:disabled):not(fieldset),[inert],[hidden]') && !node.matches(':disabled');
     if (!eligible()) return;
     const pointer = start.pointerId;

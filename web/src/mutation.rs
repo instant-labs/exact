@@ -610,6 +610,8 @@ pub(crate) fn script(
     page.boot.early_actions = page.cold.actions();
     // Deferred activation can open a different history entry before adoption.
     let fast_adopt = cold_rows && viewport_lists && !startup;
+    let cooperative = fast_adopt && platform && data_module;
+    census.cooperative_boot |= cooperative;
     let exits = !plan.facts.motion.exits.is_empty();
     const RECORD_EXIT: &str = "if(row.exit)(parent._exits??=new Map).set(node,row.exit);";
     // The projected spans belong to the editor and have no authored child rows.
@@ -626,7 +628,11 @@ pub(crate) fn script(
     } else if fast_adopt {
         // A matching passive row can skip the first patch entirely.
         adopt_site.push_if(exits, RECORD_EXIT);
-        let sites = [("adopt-site", adopt_site.as_str())];
+        let sites = [
+            ("adopt-site", adopt_site.as_str()),
+            ("slice", pick(cooperative, crate::start_slices::STOP)),
+            ("taken", pick(cooperative, crate::start_slices::PART)),
+        ];
         let adopt = crate::control_emission::parts(crate::viewport_list::COLD, &sites)?;
         crate::viewport_list::DRAWN_FOR.to_owned() + &adopt
     } else {
@@ -653,8 +659,6 @@ pub(crate) fn script(
         }
     }
     let mut runtime = crate::control_emission::parts(&runtime, &[("adoption", &adoption)])?;
-    let cooperative = fast_adopt && platform && data_module;
-    census.cooperative_boot |= cooperative;
     if routed {
         let keep_rows = local && !deferred_local || transport.after_history;
         runtime = route_turn(plan, runtime, local, keep_rows)?;
@@ -1349,10 +1353,14 @@ pub(crate) fn script(
                 js.push_str("for(const body of queued)turn(body);}");
                 write!(
                     js,
-                    "{RESUME}bootRows={refused}ms?drawSlice({view},ms):{view}();if(ms)return;}}"
+                    "{RESUME}bootRows={refused}runSlice({view},ms);if(ms)return;}}"
                 )
                 .unwrap();
-                js.push_if(adopts_apart, adopt_boot);
+                if adopts_apart {
+                    js.push_str("if(");
+                    js.push_if(guards, "bootRows&&");
+                    js.push_str("!runSlice(()=>(adopt(r,bootRows),true),ms))return;");
+                }
                 write!(js, "return activate;}};{RETURN}").unwrap();
             }
         }

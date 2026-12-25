@@ -179,7 +179,12 @@ pub(super) fn script(
         js.push_str(&crate::routes::href_helper(plan)?);
         for (site, value, away) in urls {
             if let Some(link) = away {
-                js.push_str(&format!(r#"for(const [k,v]of Object.entries({{{link}}}))r.querySelector('[data-k="n{}"]').setAttribute(k,v);"#,site.0));
+                // A mark that does not hold is null.
+                let holds = pick(
+                    !plan.facts.route_options.external_paths.is_empty(),
+                    "if(v!==null)",
+                );
+                js.push_str(&format!(r#"for(const [k,v]of Object.entries({{{link}}})){holds}r.querySelector('[data-k="n{}"]').setAttribute(k,v);"#,site.0));
                 continue;
             }
             if !plan.facts.route_options.external_paths.is_empty() {

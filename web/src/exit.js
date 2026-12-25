@@ -3,7 +3,7 @@ function playExits(parent,rows){
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
   const keep=new Set(rows.map(row=>row.key));
   for(const [node,animation] of parent._exits){
-    if(keep.has(node.dataset.k))continue;
+    if(keep.has(node._k??node.dataset.k))continue;
     parent._exits.delete(node);
     if(reduced.matches)continue;
     const {left,top,width,height}=node.getBoundingClientRect();

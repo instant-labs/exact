@@ -1,20 +1,26 @@
-//! A start that draws its first view in slices, so that the browser can paint and take input
-//! between them.
+//! A start that draws its first view, and then takes the elements of the document, in slices, so
+//! that the browser can paint and take input between them.
 //!
-//! The view is one expression, which cannot stop and go on later. Its finished parts are in the
-//! binding cache, though. A slice whose time is up throws away the rest of its walk, and the next
-//! one walks the view again and takes the finished parts from the cache. The route loader owns the
-//! pauses (`regions::data_split`).
+//! Neither walk can stop and go on later. Its finished parts are known, though: the binding cache
+//! has them, or their elements hold their rows. A slice whose time is up throws away the rest of
+//! its walk, and the next one walks again and passes over the finished parts. The route loader owns
+//! the pauses (`regions::data_split`).
 use crate::events::Template;
 
-const DRAW: &str = concat!(
+/// Gives nothing back when its time was up. Without a time it finishes the walk.
+pub(crate) const RUN: &str = concat!(
     "let sliceEnd=0,sliceParts=0;const SLICE_OVER={};",
-    "function drawSlice(view,ms){sliceEnd=performance.now()+ms;sliceParts=0;",
-    "try{return view();}catch(e){if(e!==SLICE_OVER)throw e;}finally{sliceEnd=0;}}"
+    "function runSlice(walk,ms){sliceEnd=ms?performance.now()+ms:0;sliceParts=0;",
+    "try{return walk();}catch(e){if(e!==SLICE_OVER)throw e;}finally{sliceEnd=0;}}"
 );
 
-/// Let a draw stop where a part has to be made. A slice makes at least one part that the cache did
-/// not have, so the walks end also when the inputs of a part never compare equal.
+/// Where a walk can stop: a slice finishes at least one new part, so the walks end.
+pub(crate) const STOP: &str =
+    "if(sliceEnd&&sliceParts&&performance.now()>=sliceEnd)throw SLICE_OVER;";
+pub(crate) const PART: &str = "sliceParts++;";
+
+/// Let a draw stop where a part has to be made. A part whose inputs never compare equal is made
+/// in each slice, and counts once.
 pub(crate) fn wire(bindings: &str) -> Result<String, String> {
     let end = "return value;}";
     let parted = bindings
@@ -28,12 +34,9 @@ pub(crate) fn wire(bindings: &str) -> Result<String, String> {
         true => "const captured=",
         false => "const value=compute",
     };
-    kept.before(
-        make,
-        "if(sliceEnd&&sliceParts&&performance.now()>=sliceEnd)throw SLICE_OVER;",
-    )?;
+    kept.before(make, STOP)?;
     Ok(format!(
-        "{before}{DRAW}function kept({kept}if(!old)sliceParts++;{end}{after}"
+        "{before}{RUN}function kept({kept}if(!old){PART}{end}{after}"
     ))
 }
 
@@ -51,13 +54,13 @@ function part(name,inputs,cost=30){
 }
 const view=()=>[part('a',[1]),part('b',[2]),part('new',[{}]),part('c',[3]),part('d',[4],1)];
 let slices=0,rows;
-while(!(rows=drawSlice(view,24)))if(++slices>9)throw Error('never ends');
+while(!(rows=runSlice(view,24)))if(++slices>9)throw Error('never ends');
 if(rows.join()!=='a,b,new,c,d')throw Error('drew '+rows);
 if(made.join()!=='a,b,new,new,c,new,d')throw Error('made '+made);
 clock=1e6;
 if(part('late',[5],500)+part('later',[6])!=='latelater')throw Error('stopped');
 let fault;
-try{drawSlice(()=>{throw Error('fault')},24)}catch(e){fault=e.message}
+try{runSlice(()=>{throw Error('fault')},24)}catch(e){fault=e.message}
 if(fault!=='fault')throw Error('lost a fault');
 "#;
 
