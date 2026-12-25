@@ -953,7 +953,11 @@ component App:
             .output()
             .unwrap();
         let message = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.success(), expected.is_empty(), "{message}");
+        assert_eq!(
+            output.status.success(),
+            expected.is_empty(),
+            "{expected}: {message}"
+        );
         assert!(message.contains(expected), "{expected}: {message}");
     }
 

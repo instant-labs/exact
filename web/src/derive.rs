@@ -16,6 +16,53 @@ pub(crate) fn equality() -> &'static str {
 
 pub(crate) const RUNTIME: &str = include_str!("derive.js");
 
+/// Nothing changes while `steadily` reads, so it works out each root derive once, and each
+/// question whether an answer is current, though many others read it. A derive and such a question
+/// are passes of their own.
+pub(crate) const STEADY: &str = include_str!("steady.js");
+
+/// To compare its inputs, a derive can read one that reads another to compare its own. Each layer
+/// multiplies the work, and so does such a question. Another page keeps its smaller script.
+fn layered(plan: &Plan) -> bool {
+    *plan.facts.layered_derives.get_or_init(|| {
+        let reads = |id: usize| {
+            let body = plan.derives[id].body;
+            let ops = instructions(plan.code(body)).flatten();
+            ops.filter(move |i| i.op == Opcode::LoadDerive && !conditional(plan, body))
+                .map(|i| i.args[0] as usize)
+                .filter(|&id| !lazy_input(plan, id as u32))
+        };
+        let second = |id: usize| reads(id).next().is_some();
+        !crate::resource::sources::failures(plan).current.is_empty()
+            || (0..plan.derives.len()).any(|id| reads(id).any(second))
+    })
+}
+
+/// The part of the derive runtime that keeps to one pass.
+pub(crate) fn steady_runtime(plan: &Plan, scoped: bool, root_only: bool) -> Result<String, String> {
+    if !layered(plan) {
+        return Ok(String::new());
+    }
+    let mut code = [STEADY, include_str!("steady-derive.js")].concat();
+    if root_only {
+        code.patch("const name=id+'|'+key,", "const name=id,")?;
+    } else if scoped {
+        code.patch(
+            "return held.value;",
+            "{scopeUse('d',name);return held.value;}",
+        )?;
+    }
+    Ok(code)
+}
+
+/// Read all of `body` in one pass.
+pub(crate) fn pass(plan: &Plan, body: &str) -> String {
+    match layered(plan) && !plan.facts.derive_functions.borrow().is_empty() {
+        true => format!("steadily(()=>{body})"),
+        false => body.into(),
+    }
+}
+
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> Result<String, String> {
     let mut code = RUNTIME.to_owned();
     let identity = "const identity=id+'|'+key,";
@@ -124,10 +171,14 @@ pub(crate) fn request_input(plan: &Plan, op: Opcode, id: u32) -> Option<String> 
     })
 }
 
+fn conditional(plan: &Plan, code: Code) -> bool {
+    instructions(plan.code(code))
+        .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)))
+}
+
 pub(crate) fn inputs(plan: &Plan, code: Code, scope: &Scope) -> Result<Vec<String>, String> {
     let mut inputs = BTreeSet::new();
-    let conditional = instructions(plan.code(code))
-        .any(|i| i.is_ok_and(|i| matches!(i.op, Opcode::JumpIfFalse | Opcode::JumpIfNone)));
+    let conditional = conditional(plan, code);
     // Keep instruction adjacency while traversing conditional derives. Pulling
     // one here could evaluate an untaken branch and change its refusal boundary.
     let mut pending = vec![code];
@@ -444,7 +495,14 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
                     }
                 }
             }
-            definition.push_str(&format!("return derived({id},k,{deps},()=>{body});"));
+            // A caller with a local slot must read it itself, so that the slot lives as long.
+            let (derived, read) = match d.owner.is_none() && !thunk && layered(plan) {
+                true => ("steadyDerive", "()=>"),
+                false => ("derived", ""),
+            };
+            definition.push_str(&format!(
+                "return {derived}({id},k,{read}{deps},()=>{body});"
+            ));
         }
         definition.push('}');
         entry.insert(definition);
@@ -526,10 +584,12 @@ pub(crate) fn validation(plan: &Plan) -> Result<(String, String, String), String
         boot.clear();
     }
     if ranges.is_empty() {
-        let checks = eager
-            .iter()
+        let mut checks: String = (eager.iter())
             .map(|&rank| format!("d{}('');", ids[rank]))
             .collect();
+        if eager.len() > 1 && layered(plan) {
+            checks = format!("steadily(()=>{{{checks}}});");
+        }
         return Ok((String::new(), checks, boot));
     }
     let row = ranges

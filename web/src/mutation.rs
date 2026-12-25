@@ -866,11 +866,14 @@ pub(crate) fn script(
     if has_derives {
         definitions.push_str(equality);
         definitions.push_str(&crate::derive::runtime(scoped, journal, root_only)?);
+        definitions.push_str(&crate::derive::steady_runtime(plan, scoped, root_only)?);
         plan.facts
             .derive_functions
             .borrow()
             .values()
             .for_each(|b| definitions.push_str(b));
+    } else if runtime.contains("function $current(") {
+        definitions.push_str(crate::derive::STEADY);
     }
     js.push_str(&runtime);
     let omit_dead_each = !development
@@ -1411,7 +1414,7 @@ pub(crate) fn script(
     } else {
         activation.push_str("const view=");
         let start = activation.len();
-        let _ = write!(activation, "()=>{view};");
+        let _ = write!(activation, "()=>{};", crate::derive::pass(plan, &view));
         page.activation_view = Some(start..activation.len() - 1);
     }
     if census.split_regions {

@@ -1,0 +1,1 @@
+function steadyDerive(id,key,inputs,compute){const name=id+'|'+key,held=deriveCache.get(name);if(held&&held.pass===steady)return held.value;return steadily(()=>{const value=derived(id,key,inputs(),compute);deriveCache.get(name).pass=steady;return value;});}

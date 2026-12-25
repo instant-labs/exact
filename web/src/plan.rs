@@ -291,6 +291,7 @@ pub(crate) struct Facts {
     pub(crate) adoption: OnceCell<crate::viewport_list::Adoption>,
     pub(crate) viewport_bake: BTreeMap<u32, (exact_plan::Value, bool)>,
     pub(crate) derive_cache: Cell<bool>,
+    pub(crate) layered_derives: OnceCell<bool>,
     pub(crate) styles: Rc<crate::expr::StyleFacts>,
     pub(crate) snapshot_index: OnceCell<Rc<PlanIndex>>,
     #[cfg(test)]

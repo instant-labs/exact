@@ -9,6 +9,10 @@ impl exact_engine_api::StyledPlatform for Mono {
 }
 
 fn prelude(plan: &Plan) -> String {
+    steady_runtime(plan, false, false).unwrap() + &defined(plan)
+}
+
+fn defined(plan: &Plan) -> String {
     let definitions = plan
         .facts
         .derive_functions
@@ -143,6 +147,73 @@ fn a_refused_dependency_leaves_its_caller_uncached() {
             "resource standard function:PerformanceNow"
         );
     }
+}
+
+/// A chain in which each part reads the one before it twice costs its length, not two to its length.
+#[test]
+fn a_pass_works_out_each_derive_and_each_answer_once() {
+    let derives: String = (1..12)
+        .map(|i| format!("  derive d{i} = [d{}]\n", i - 1))
+        .collect();
+    let source = format!(
+        "component App:\n  state n = \"\"\n  derive d0 = [n]\n{derives}  view:\n    text d11.length.toString()\n"
+    );
+    let compiled = contract::compile(&source).unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    let read = call(&plan, 11, &Scope::default()).unwrap();
+    let asked: String = (1..12)
+        .map(|i| {
+            format!(
+                "{i}:()=>{{asks++;return [$current({0}),$current({0})];}},",
+                i - 1
+            )
+        })
+        .collect();
+    let current = include_str!("current.js").replace("/*asked*/", &format!("0:()=>[s0],{asked}"));
+    let check = |runtime: &str| {
+        format!(
+            r#"{}{runtime}
+let value='a',reads=0,asks=0,held=0;
+Object.defineProperty(globalThis,'s0',{{get(){{reads++;return value;}}}});
+const resources=Array.from({{length:12}},()=>({{enabled:true}}));
+function scopeUse(kind,name){{held+=name==='11|';}}
+const read=()=>{read}.flat(12).join();
+const look=()=>[read(),$current(11),read(),$current(11)].join();
+if(steadily(look)!=='a,false,a,false')throw Error('drew '+look());
+if(asks!==11)throw Error('asked '+asks);
+if(reads!==3)throw Error('read '+reads);
+if(held!==2)throw Error('held '+held);
+value='bb';
+$settled();
+if(steadily(look)!=='bb,true,bb,true')throw Error('kept an old value');
+try{{steadily(()=>{{throw Error('refused');}});}}catch{{}}
+read();value='ccc';
+if(read()!=='ccc'||$current(11))throw Error('left a pass open');
+"#,
+            defined(&plan)
+        )
+    };
+    crate::viewport_list::tests::check_edits(
+        &[
+            runtime(true, false, false).unwrap(),
+            steady_runtime(&plan, true, false).unwrap(),
+            current,
+        ]
+        .concat(),
+        check,
+        &[
+            ("read ", "held.pass===steady", "false"),
+            ("held ", "scopeUse('d',name);", ""),
+            ("asked ", "row.pass===steady", "false"),
+            ("kept an old value", "held.pass===steady", "true"),
+            (
+                "left a pass open",
+                "try{return read();}finally{steady=0;}",
+                "const v=read();steady=0;return v;",
+            ),
+        ],
+    );
 }
 
 #[test]
@@ -297,8 +368,8 @@ verify([0,1,2,3],2,'2',1);
 verify([0,1,2,3],1,'1',1);
 verify([0,1,2,3],1,'1',0);
 "#;
-    let runtime = format!("{}{}{}{RUNTIME}let s0,s1,visits;function d0(){{visits++;return s1;}}const read=()=>{read};",
-        crate::bindings::EQUALITY, equality(), include_str!("finite.js"));
+    let runtime = format!("{}{}{}{RUNTIME}{}let s0,s1,visits;function d0(){{visits++;return s1;}}const read=()=>{read};",
+        crate::bindings::EQUALITY, equality(), include_str!("finite.js"), steady_runtime(&plan, false, false).unwrap());
     for (fault, code) in [
         ("", body.to_owned()),
         ("reads 3", body.replace("($d0??=d0(''))", "d0('')")),

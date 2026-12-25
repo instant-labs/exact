@@ -168,7 +168,7 @@ pub(crate) fn wire(
     } else {
         runtime
     };
-    let keys = format!("[{}]", keys.join(","));
+    let keys = crate::derive::pass(plan, &format!("[{}]", keys.join(",")));
     let shared = handoff || together;
     let timing = if shared { "clockKeys()" } else { &keys };
     // Prepare from candidate state. Do not change a live timer until the turn accepts.
