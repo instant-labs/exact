@@ -381,6 +381,7 @@ fn long_contract_timer_chunks_waits_and_checks_deadline_across_32bit_boundary() 
           children: [],
           parentElement: null,
           isConnected: true,
+          addEventListener() {{}},
           _textContent: '',
           get firstChild() {{ return null; }},
           get firstElementChild() {{ return this.children[0] || null; }},

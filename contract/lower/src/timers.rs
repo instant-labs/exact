@@ -131,7 +131,7 @@ impl Lowerer<'_> {
             let mut seen = std::collections::HashSet::new();
             for (name, value, span) in &t.options {
                 let invalid = || {
-                    err_one("lower-timer-wait", "Use one `wait=frame|update|scrollend|idle` with optional `max=1..4294967295` for scrollend or idle, or `tolerance=0..4294967295`. Values must be literal whole milliseconds; specify each option once", *span)
+                    err_one("lower-timer-wait", "Use one `wait=frame|update|scrollend|idle|paint` with optional `max=1..4294967295` for scrollend or idle, or `tolerance=0..4294967295`. Values must be literal whole milliseconds; specify each option once", *span)
                 };
                 if !seen.insert(name) {
                     return Err(invalid());
@@ -143,6 +143,7 @@ impl Lowerer<'_> {
                             "update" => 2,
                             "scrollend" => 3,
                             "idle" => 4,
+                            "paint" => 5,
                             _ => return Err(invalid()),
                         };
                     }
@@ -167,11 +168,12 @@ impl Lowerer<'_> {
             }
             if (tolerance != 0 && (wait != 0 || t.kind == TaskKind::Frame))
                 || (wait != 0 && t.kind == TaskKind::Frame)
-                || (maximum != 0 && wait < 3)
+                || (maximum != 0 && !matches!(wait, 3 | 4))
+                || (wait == 5 && t.kind != TaskKind::After)
             {
                 return Err(err_one(
                     "lower-timer-wait",
-                    "Use `wait=` on a millisecond timer and `max=` only with scrollend or idle. Positive `tolerance=` is an alternative to `wait=`, and cannot be used on a frame task",
+                    "Use `wait=` on a millisecond timer, `wait=paint` on `after` alone, and `max=` only with scrollend or idle. Positive `tolerance=` is an alternative to `wait=`, and cannot be used on a frame task",
                     t.timer.2,
                 ));
             }

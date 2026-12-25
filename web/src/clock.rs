@@ -12,6 +12,14 @@ const HOOKS: [&str; 4] = [
 ];
 const START: &str = "if(document.prerendering)document.addEventListener('prerenderingchange',startClock,{once:true});else startClock();";
 
+/// `wait=paint` in a timer's row.
+const PAINT: u8 = 5;
+
+/// A task's `paint` field: 1 while it still waits for a paint. A test that steps the clock has no paint to wait for.
+pub(crate) fn paint_field(wait: u8) -> &'static str {
+    choose(wait == PAINT, "globalThis.exactClock?0:1", "0")
+}
+
 pub(crate) fn enabled(plan: &Plan) -> bool {
     !plan.timers.is_empty()
 }
@@ -21,7 +29,7 @@ pub(crate) fn requirement(plan: &Plan, snapshot: bool) -> Option<&'static str> {
         return Some("a timer in a build-time snapshot");
     }
     plan.timers.iter().find_map(|t| {
-        if t.wait != 0 {
+        if !matches!(t.wait, 0 | PAINT) {
             Some("a timer with a wait policy")
         } else if t.tolerance_ms != 0 {
             Some("a timer with wake tolerance")
@@ -72,10 +80,12 @@ pub(crate) fn cold_origin(plan: &Plan, timers: &[usize]) -> String {
     )
 }
 
-pub(crate) fn handoff(indices: &[usize]) -> String {
-    let indices = serde_json::to_string(indices).unwrap();
+pub(crate) fn handoff(plan: &Plan, timers: &[usize]) -> String {
+    let paints = timers.iter().any(|&i| plan.timers[i].wait == PAINT);
+    let at = choose(paints, "(T[i].held?.at??T[i].at)", "T[i].at");
+    let indices = serde_json::to_string(timers).unwrap();
     format!(
-        "regionState.clock=(A,K,n)=>{{const from=c.now();{indices}.forEach((j,i)=>{{A[j].k=T[i].k===null?null:K[j];A[j].at=n+Math.max(0,T[i].at-from)}});}};"
+        "regionState.clock=(A,K,n)=>{{const from=c.now();{indices}.forEach((j,i)=>{{A[j].k=T[i].k===null?null:K[j];A[j].at=n+Math.max(0,{at}-from)}});}};"
     )
 }
 
@@ -114,6 +124,7 @@ pub(crate) fn wire(
         .skip(root)
         .any(|t| reads(plan, plan.action(t.action).body));
     let frames = plan.timers.iter().any(|t| t.frame);
+    let paints = plan.timers.iter().any(|t| t.wait == PAINT);
     for t in plan.timers.iter().take(root) {
         let body = plan.action(t.action).body;
         let timer_clock = reads(plan, body);
@@ -121,7 +132,7 @@ pub(crate) fn wire(
         let mut scope = Scope::default();
         scope.timer_clock = timer_clock;
         rows.push(format!(
-            "{{d:{},{}k:null,at:Infinity,f:({})=>{{{}{}}}}}",
+            "{{d:{},{}{}k:null,at:Infinity,f:({})=>{{{}{}}}}}",
             if t.frame {
                 "Infinity".into()
             } else {
@@ -134,6 +145,7 @@ pub(crate) fn wire(
             } else {
                 "repeat:true,"
             },
+            optional(t.wait == PAINT, || format!("paint:{},", paint_field(PAINT))),
             crate::window_mode::argument(plan),
             action_sample(timer_clock, t.frame),
             crate::expr::lower(plan, body, &scope)?
@@ -241,6 +253,10 @@ pub(crate) fn wire(
         }
         helper.push_str(&rows);
     }
+    if paints {
+        paint_waits(&mut helper, instances)?;
+    }
+    due_before_a_press(&mut helper, paints)?;
     let origin = optional(reads_clock, || {
         format!(
             concat!(
@@ -282,6 +298,51 @@ fn elapsed_runtime(plan: &Plan, mut runtime: String) -> Result<String, String> {
     };
     runtime.push_str(&format!("function sessionElapsed(){{const now={clock};return document.prerendering?0:now-(r._exactClockOrigin??=now);}}if(document.prerendering)document.addEventListener('prerenderingchange',sessionElapsed,{{once:true}});else sessionElapsed();\n"));
     Ok(runtime)
+}
+
+/// A task with `wait=paint` runs once the browser has painted what the page showed at its deadline (the next task's
+/// deadline counts as now), so an input that waits for that frame goes first and can arm the task again. `paint` is 1
+/// until then and 2 after, and `held` keeps the deadline meanwhile. A press does not wait for the paint. A task that is
+/// due before it goes first.
+fn paint_waits(helper: &mut String, instances: bool) -> Result<(), String> {
+    const ARM: &str = "t.held=null;t.paint&&=1;";
+    helper.before("t.k=k;", ARM)?;
+    helper.patch(
+        "t.at=k===null?Infinity:n+t.d;}});",
+        "t.at=k===null?Infinity:n+t.d;}});holdDue(n);",
+    )?;
+    helper.patch(
+        "if(s!==z||hidden||!r.isConnected)return;",
+        "if(s!==z||hidden||!r.isConnected)return;if(t.paint===1)return tick();",
+    )?;
+    if instances {
+        helper.before("t.k = key;", ARM)?;
+        helper.patch("fire(task);", "fire(task);holdDue(through);")?;
+    }
+    helper.push_str(include_str!("clock-paint.js"));
+    Ok(())
+}
+
+/// A press first runs what is already due, so it never meets a page that is behind its own state: a next-task deadline
+/// counts as due.
+fn due_before_a_press(helper: &mut String, paints: bool) -> Result<(), String> {
+    const FIRING: &str = "if(c.now()>=t.at){";
+    const NEXT: &str = "tick();},Math.min(";
+    let from = helper.find(FIRING).ok_or("Restore the clock's firing")?;
+    let length = helper[from..]
+        .find(NEXT)
+        .ok_or("Restore the clock's next tick")?;
+    let fire = helper[from..from + length].to_owned();
+    helper.replace_range(from..from + length, "fire(t);");
+    helper.push_str(&format!("function fire(t){{{fire}}}"));
+    helper.push_str(&include_str!("clock-press.js").replace(
+        "/*clock.show*/",
+        pick(
+            paints,
+            "if(!hidden&&r.isConnected){holdDue(c.now());T.forEach(showHeld);}",
+        ),
+    ));
+    Ok(())
 }
 
 pub(crate) fn retire(frames: bool) -> &'static str {
@@ -335,6 +396,101 @@ mod tests {
                 assert!(error.contains(anchor), "{error}");
                 assert!(error.contains("exactly one"), "{error}");
             }
+        }
+    }
+
+    const ROOT: &str = "component App\n  state typed = 0\n  state asked = 0\n  action type\n    typed = typed + 1\n  action ask\n    asked = typed\n  task rest when typed != asked key=typed:\n    after(200, ask, wait=paint)\n  view\n    button press=type\n      text `${typed} ${asked}`\n";
+    const SHARED: &str = "component App\n  view\n    column\n      Use()\n      Use()\n\ncomponent Use\n  state typed = 0\n  state asked = 0\n  action type\n    typed = typed + 1\n  action ask\n    asked = typed\n  task rest when typed != asked key=typed:\n    after(200, ask, wait=paint)\n  view\n    button press=type\n      text `${typed} ${asked}`\n";
+
+    /// Runs the clock that `source` gets over two tasks, `rest` 200 ms and `draw` 1 ms after a letter.
+    fn run_clock(source: &str, steps: &str) {
+        const BROWSER: &str = r#"
+let now=0,wake,due=Infinity,frames=[],posts=[],typed='',ran=[],hidden=false;
+globalThis.document={hidden:false};
+globalThis.performance={now:()=>now};
+globalThis.setTimeout=(f,ms)=>{wake=f;due=now+ms;return 1};globalThis.clearTimeout=()=>{wake=null;due=Infinity};
+globalThis.requestAnimationFrame=f=>frames.push(f);
+globalThis.MessageChannel=class{constructor(){const port1=this.port1={close(){}};this.port2={postMessage(){posts.push(()=>port1.onmessage())}}}};
+const r={isConnected:true,addEventListener:(_,f)=>{r.press=f}};
+function time(to){while(wake&&due<=to){now=Math.max(now,due);const f=wake;wake=null;due=Infinity;f();}now=to;}
+function paint(){for(const f of frames.splice(0))f();for(const p of posts.splice(0))p();}
+function is(got,want){if(JSON.stringify(got)!==JSON.stringify(want))throw Error(JSON.stringify(got)+' is not '+JSON.stringify(want));}
+const rest=()=>ran.push('rest '+typed),draw=()=>ran.push('draw '+typed),key=()=>typed?[typed]:null;
+const type=letter=>turn(()=>{typed+=letter});
+"#;
+        const ROWS: &str = "const T=[{d:200,paint:PAINT,k:null,at:Infinity,f:rest},{d:1,paint:PAINT,k:null,at:Infinity,f:draw}];function turn(f){f();tick([typed||null,typed||null]);}";
+        const INSTANCES: &str = "const T=[],routeLocals=new Set(['row']);let routeSeen;function turn(f){f();clockTask('row',1,'rest',200,false,false,PAINT,key,null,rest);clockTask('row',2,'draw',1,false,false,PAINT,key,null,draw);clockApply(clockStage());tick([]);}";
+        let plan = contract::compile(source).unwrap();
+        let plan = crate::plan::Plan::new(&plan);
+        assert_eq!(requirement(&plan, false), None);
+        let runtime = include_str!("mutation.js");
+        let wired = wire(&plan, runtime.into(), true, false, false).unwrap();
+        let clock = wired.find("const c=globalThis.exactClock").unwrap();
+        let clock = &wired[clock..wired.find(&runtime[..60]).unwrap()];
+        let paints = plan.timers.iter().any(|t| t.wait == PAINT);
+        let instances = !plan.component_def_timers.is_empty();
+        let rows = choose(instances, INSTANCES, ROWS).replace("PAINT", choose(paints, "1", "0"));
+        let out = crate::tests::bun::run(&format!("{BROWSER}{rows}\n{clock}\n{steps}"));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn a_paint_wait_runs_after_the_frame_and_an_input_before_it_arms_it_again() {
+        let plan = contract::compile(ROOT).unwrap();
+        let plan = crate::plan::Plan::new(&plan);
+        let wired = wire(
+            &plan,
+            include_str!("mutation.js").into(),
+            true,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(
+            wired.contains("paint:globalThis.exactClock?0:1,"),
+            "{wired}"
+        );
+        for refused in [
+            "every(200, ask, wait=paint)",
+            "after(200, ask, wait=paint, max=9)",
+        ] {
+            let source = ROOT.replace("after(200, ask, wait=paint)", refused);
+            assert!(contract::compile(&source).is_err(), "{refused}");
+        }
+        for source in [ROOT, SHARED] {
+            run_clock(
+                source,
+                r#"
+type('a');is(ran,[]);time(5);is(ran,[]);paint();is(ran,['draw a']);
+time(200);is(ran.length,1);type('b');paint();is(ran,['draw a','draw ab']);
+time(399);is(ran.length,2);time(400);is(ran.length,2);paint();is(ran,['draw a','draw ab','rest ab']);
+time(1000);is(ran.length,3);
+type('c');r.press();is(ran.slice(3),['draw abc']);paint();time(1200);r.press();is(ran.slice(4),['rest abc']);paint();time(2000);is(ran.length,5);
+document.hidden=true;type('d');time(2001);is(ran.slice(5),['draw abcd']);time(2200);is(ran.slice(6),['rest abcd']);
+document.hidden=false;type('e');time(2201);T.push({at:2200,f:()=>ran.push('beat')});
+paint();time(2202);is(ran.slice(7),['beat','draw abcde']);
+time(2402);paint();time(3000);is(ran.length,10);
+type('f');time(3001);Object.assign(T[0],{at:3001,paint:2});paint();time(3001);time(3002);is(ran.slice(10),['rest abcdef','draw abcdef']);
+"#,
+            );
+        }
+    }
+
+    #[test]
+    fn a_press_first_runs_what_is_due() {
+        for source in [ROOT, SHARED] {
+            run_clock(
+                &source.replace(", wait=paint", ""),
+                r#"
+type('a');r.press();is(ran,['draw a']);r.press();time(199);is(ran,['draw a']);
+now=200;r.press();is(ran,['draw a','rest a']);time(500);is(ran.length,2);
+type('b');r.isConnected=false;r.press();is(ran.length,2);r.isConnected=true;r.press();is(ran.slice(2),['draw ab']);
+"#,
+            );
         }
     }
 }

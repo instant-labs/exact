@@ -8798,7 +8798,7 @@ component App:
 ```
 
 ```text
-6:20 [lower-timer-wait] Use one `wait=frame|update|scrollend|idle` with optional `max=1..4294967295` for scrollend or idle, or `tolerance=0..4294967295`. Values must be literal whole milliseconds; specify each option once
+6:20 [lower-timer-wait] Use one `wait=frame|update|scrollend|idle|paint` with optional `max=1..4294967295` for scrollend or idle, or `tolerance=0..4294967295`. Values must be literal whole milliseconds; specify each option once
 ```
 
 ### `lower-tip-id`

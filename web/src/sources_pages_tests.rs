@@ -649,7 +649,7 @@ component App:
 let routeSeen;
 const queueMicrotask=()=>{throw Error('unexpected recovery deferral');};
 const log=[],scopeNew=()=>log.push('scope'),read=()=>[],restore=()=>{};
-const r={},patch=()=>log.push('commit'),sourceNames=['write'],origins=['example'];
+const patch=()=>log.push('commit'),sourceNames=['write'],origins=['example'];
 const capability={session},entry={mutation:0,number:1,source:0,status:'Pending',capability};
 const resources=[],mutations=[{active:[entry],waiting:[],refresh:[0],decode:x=>x}];
 book.set(capability,entry);
@@ -684,7 +684,7 @@ if(log.includes('commit')===rejectRecovery)throw Error('recovery commit');
 if(!wakeQueue||!Number.isFinite(mutations[0].next))throw Error('stranded write, refused='+rejectRecovery);
 "#;
         let cases = format!(
-            "for(const rejectRecovery of [false,true]){{{journal}{app}{transaction}{failed}{test}}}"
+            "for(const rejectRecovery of [false,true]){{const r={{addEventListener(){{}}}};{journal}{app}{transaction}{failed}{test}}}"
         );
         let output = crate::tests::bun::run(&format!("{clock}{cases}"));
         assert!(

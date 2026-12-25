@@ -1216,8 +1216,9 @@ fn the_format_digest_is_pinned() {
 #[test]
 fn invalid_timer_wait_rows_are_refused_by_the_decoder() {
     for (wait, maximum, frame, tolerance) in [
-        (5, 0, false, 0),
+        (6, 0, false, 0),
         (255, 0, false, 0),
+        (5, 1, false, 0),
         (0, 1, false, 0),
         (1, 1, false, 0),
         (2, 1, false, 0),
@@ -1225,11 +1226,13 @@ fn invalid_timer_wait_rows_are_refused_by_the_decoder() {
         (2, 0, true, 0),
         (3, 0, true, 0),
         (4, 0, true, 0),
+        (5, 0, true, 0),
         (0, 0, true, 1),
         (1, 0, false, 1),
         (2, 0, false, 1),
         (3, 0, false, 1),
         (4, 0, false, 1),
+        (5, 0, false, 1),
     ] {
         let mut plan = sample();
         let row = &mut plan.timers[0];

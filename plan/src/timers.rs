@@ -39,9 +39,10 @@ impl Plan {
                 return Err(PlanError::TimerWait { timer: i as u32 });
             }
             if (t.tolerance_ms != 0 && (t.wait != 0 || t.frame))
-                || t.wait > 4
+                || t.wait > 5
                 || (t.wait != 0 && t.frame)
-                || (t.max_ms != 0 && t.wait < 3)
+                || (t.wait == 5 && !t.once)
+                || (t.max_ms != 0 && !matches!(t.wait, 3 | 4))
             {
                 return Err(PlanError::TimerWait { timer: i as u32 });
             }

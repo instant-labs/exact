@@ -3,8 +3,8 @@
 let clockRows = new Map(), clockDraft = new Map(), clockStaged;
 if (!T.length) T.push({at: Infinity});
 const rootRows = T.length;
-function clockTask(identity, id, name, d, repeat, frame, kv, dv, f) {
-  const slot = clockRows.get(id)?.slot ?? {name, d, repeat, frame, epoch: 0, k: null, at: Infinity};
+function clockTask(identity, id, name, d, repeat, frame, paint, kv, dv, f) {
+  const slot = clockRows.get(id)?.slot ?? {name, d, repeat, frame, paint, epoch: 0, k: null, at: Infinity};
   clockDraft.set(id, {identity, slot, kv, dv, f});
 }
 

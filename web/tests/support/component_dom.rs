@@ -51,6 +51,7 @@ class Elem {
   getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; }
   setAttribute(k, v) { this.attributes.set(k, String(v)); }
   removeAttribute(k) { this.attributes.delete(k); }
+  addEventListener() {}
   appendChild(c) { c.parentElement = this; this.children.push(c); return c; }
   insertBefore(c, ref) {
     if (c.parentElement) c.parentElement.removeChild(c);

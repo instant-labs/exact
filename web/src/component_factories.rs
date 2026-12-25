@@ -190,9 +190,10 @@ fn def_timers(
             &format!("clockDraft.has(k+':t{index}')||clockDraft.set(k+':t{index}');"),
         );
         out.push_str(&format!(
-            "clockTask($o,k+':t{index}',{name},{interval},{},{},()=>({gate})?[{key}]:null,{delay},()=>{{{sample}{action}}});",
+            "clockTask($o,k+':t{index}',{name},{interval},{},{},{},()=>({gate})?[{key}]:null,{delay},()=>{{{sample}{action}}});",
             !t.once && !t.frame,
-            t.frame
+            t.frame,
+            crate::admission::clock::paint_field(t.wait),
         ));
     }
     // The body initializes local state, including initializers that read props.

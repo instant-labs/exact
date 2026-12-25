@@ -76,7 +76,7 @@ test "a countdown ends at zero":
 - `key=x` restarts a task when `x` changes. A test's `clock +N` fires the timers it passes.
 - `performanceNow()` restarts at launch. Store `time.epochAtZero + performanceNow()` for one that survives a quit ([recipe](timer-that-survives-relaunch.md)).
 
-Deferrable work: `every(5000, tick, wait=scrollend, max=1000)` or `after(800, save, wait=idle)`. `wait=frame` joins the next frame; `wait=update` joins existing frame demand. To coalesce wakes, `tolerance=500` instead of `wait=`. [Options](../reference.md#timer-options).
+Deferrable work: `every(5000, tick, wait=scrollend, max=1000)` or `after(800, save, wait=idle)`. `wait=frame` joins the next frame; `wait=update` joins existing frame demand. `after(1, draw, wait=paint)` runs once the browser has painted what the page shows when it is due, so a key is on screen before the work it starts; an input that comes first can start the wait again, and a press runs it at once. To coalesce wakes, `tolerance=500` instead of `wait=`. [Options](../reference.md#timer-options).
 
 ## Retry with a changing delay
 

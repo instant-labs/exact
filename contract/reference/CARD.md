@@ -159,7 +159,7 @@ a confirmation: Confirm via `aria-label`. Use `press` + `command="close"`, omit 
   dialog#remove(role="alertdialog", aria-label="Delete it?"):
     button("Delete", press=remove, destructive=true, commandfor="remove", command="close")
     button("Cancel", commandfor="remove", command="close")
-a timer: `every(ms, act)` repeats. `after(ms, act)` runs once. See `vocab timers` for `wait=frame|update|scrollend|idle`, `max`, `tolerance`.
+a timer: `every(ms, act)` repeats. `after(ms, act)` runs once. See `vocab timers` for `wait=frame|update|scrollend|idle|paint`, `max`, `tolerance`.
   state now = 0
   task tick mount:
     every(1000, step)
