@@ -150,6 +150,8 @@ row_hooks! {
     control_drop: bool = false,
     /// Page contains admitted native views that forward events by name into handlers.
     native_views: bool = false,
+    /// Adoption left rows for the first patch.
+    owing: bool = false,
     after_patch: &'static str = "",
     mount: &'static str = "",
     stable_focus: bool = false,
@@ -223,7 +225,14 @@ impl RowHooks {
                     ),
                 ),
                 ("remove", &self.remove()),
-                ("after-patch", self.after_patch),
+                (
+                    "after-patch",
+                    &format!(
+                        "{}{}",
+                        pick(self.owing, "if(parent===r)patchOwing();"),
+                        self.after_patch
+                    ),
+                ),
             ],
         )
     }

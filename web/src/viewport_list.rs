@@ -567,9 +567,10 @@ function drawnFor(node,row){
 }
 "#;
 
-// A passive row that the document already shows as it is needs no patch, nor do the elements in it.
-// An earlier slice of a start can have taken some. Ranges, controls and metadata are the keyed
-// patcher's, and an unmatched descendant leaves it the way there.
+// A passive row that the document already shows as it is needs no patch. An earlier slice of a start
+// can have taken some. Controls, actions and metadata are the keyed patcher's: it gets each such row
+// by itself, at the end of the first patch that did not come to it from above. It marks the range of
+// a list at the first change around it.
 pub(crate) const COLD: &str = r#"
 const passive=new Set(['tag','key','ns','attrs','children','text']);
 function drawnAs(node,row){
@@ -584,12 +585,18 @@ function drawnAs(node,row){
   }
   return true;
 }
+const owing=new Map();
+function patchOwing(){
+  for(const [node,row] of owing)
+    if(!node._row&&r.contains(node))patch({firstChild:node,_slots:new Map([[row.key,node]])},[row]);
+  owing.clear();
+}
 function adopt(parent,rows){
   let cursor=parent.firstElementChild;
   function visit(rows){
     let same=true;
     for(const row of rows){
-      if(row.group){visit(row.children);same=false;continue;}
+      if(row.group){same=visit(row.children)&&same;continue;}
       if(row.attrs?.['data-head']!==undefined){same=false;continue;}
       let node=cursor;
       while(node&&!(node.localName===row.tag&&drawnFor(node,row))){
@@ -598,17 +605,16 @@ function adopt(parent,rows){
       }
       if(!node){same=false;continue;}
       cursor=node.nextElementSibling;
-      if(node._row===row)continue;
+      if(node._row===row||owing.get(node)===row)continue;
       /*control.slice*/
       if(node._k===undefined){
         node._k=row.key;
         /*control.adopt-site*/
       }
       const matches=row.children?adopt(node,row.children):node.textContent===String(row.text);
-      if(matches&&drawnAs(node,row)){
-        node._row=row;
-        /*control.taken*/
-      }else same=false;
+      if(matches&&drawnAs(node,row))node._row=row;
+      else owing.set(node,row);
+      /*control.taken*/
     }
     return same;
   }
@@ -1322,19 +1328,28 @@ const icon=el('svg','n3',{class:'e1'},[el('path','n4',{d:'M0 0'})]);
 const name=el('span','n5',{},[],'Ada'),sized=el('div','n6',{class:'e2'}),late=el('p','n7',{},[],'Old');
 const link=el('a','n8',{href:'/a'}),field=el('input','n9',{value:'x'}),key=el('button','n10',{});
 const card=el('div','n2',{class:'e0'},[icon,name]),other=el('div','n11',{},[late]);
-const page=el('main','n1',{},[card,sized,other,link,field,key]);
+const more=[12,13,14,15].map(n=>el('button','n'+n,{}));
+const list=el('div','n16',{},[]),page=el('main','n1',{},[card,sized,other,link,field,key,...more,list]);
 const row=(tag,key,attrs,children=[],more)=>({tag,key,attrs,children,...more});
-const text=(tag,key,text)=>({tag,key,attrs:{},text});
+const text=(tag,key,text)=>({tag,key,attrs:{},text}),group=(...children)=>({group:true,key:'viewport-list:1',children});
 const rows=[row('main','n1',{},[
   row('div','n2[["a"]]',{class:'e0',hidden:null},[row('svg','svg:n3[["a"]]',{class:'e1'},[row('path','n4[["a"]]',{d:'M0 0'})]),text('span','n5[["a"]]','Ada')]),
   row('div','n6',{style:'width:1px;'}),
   row('div','n11',{},[text('p','n7','New')]),
-  row('a','n8',{href:'/a','data-exact-local':null}),
+  group(row('a','n8',{href:'/a','data-exact-local':null})),
   row('input','n9',{value:'x'}),
-  row('button','n10',{},[],{press(){}}),
+  ...[10,12,13,14,15].map(n=>row('button','n'+n,{},[],{press(){}})),
+  row('div','n16',{},[group(text('p','n17','Late'))]),
 ])];
 const root={get firstElementChild(){return page;}};
-const taken=()=>[card,icon,icon.children[0],name,sized,other,late,link,field,key,page].map(n=>+!!n._row).join('');
+const all=[card,icon,icon.children[0],name,sized,other,late,link,field,key,page,list];
+const taken=()=>all.map(n=>+!!n._row).join('');
+const again=()=>{owing.clear();for(const node of all)node._row=undefined;};
+const patched=[],r={contains:node=>node!==field};
+function patch(parent,rows){
+  if(parent._slots.get(rows[0].key)!==parent.firstChild)throw Error('another element');
+  patched.push(rows[0].key);
+}
 "#;
         let check = |cold: &str| {
             format!(
@@ -1343,16 +1358,19 @@ adopt(root,rows);
 if(keyWrites)throw Error('wrote a key');
 if(icon._k!=='svg:n3[["a"]]')throw Error('lost a key');
 if('style' in sized.attrs)throw Error('changed what a person sees');
-if(taken()!=='11110001000')throw Error('took '+taken());
-coldMatch=true;
+if(taken()!=='111101010010')throw Error('took '+taken());
+coldMatch=true;again();
 if(runSlice(()=>{{adopt(root,rows);return true;}})!==true||sized.attrs.style!=='width:1px;')throw Error('left a style');
-if(taken()!=='11111001000')throw Error('styled '+taken());
-for(const node of [card,icon,icon.children[0],name,sized,link])node._row=undefined;
+if(taken()!=='111111010010')throw Error('styled '+taken());
+again();
 let slices=1,sites=noted;
 while(!runSlice(()=>{{adopt(root,rows);return true;}},15))if(++slices>9)throw Error('never ends');
 if(slices<3)throw Error('one slice');
-if(taken()!=='11111001000')throw Error('sliced '+taken());
+if(taken()!=='111111010010')throw Error('sliced '+taken());
 if(noted!==sites)throw Error('noted an element again');
+sized._row=undefined;owing.set(sized,rows[0].children[1]);key._row={{key:'n10'}};
+patchOwing();patchOwing();
+if(patched.join()!=='n7,n12,n13,n14,n15,n16,n6')throw Error('patched '+patched);
 "#,
                 crate::start_slices::RUN
             )
@@ -1381,10 +1399,24 @@ if(noted!==sites)throw Error('noted an element again');
                     "",
                 ),
                 ("took ", "input|", ""),
+                (
+                    "took ",
+                    "same=visit(row.children)&&same;",
+                    "visit(row.children);",
+                ),
+                (
+                    "took ",
+                    "same=visit(row.children)&&same;",
+                    "visit(row.children);same=false;",
+                ),
                 ("took ", "node.textContent===String(row.text)", "true"),
                 ("took ", "value===null?drawn===null:", ""),
                 ("changed what a person sees", "||!coldMatch", ""),
-                ("never ends", "if(node._row===row)continue;", ""),
+                ("never ends", "||owing.get(node)===row", ""),
+                ("never ends", "node._row===row||", ""),
+                ("patched ", "!node._row&&", ""),
+                ("patched ", "&&r.contains(node)", ""),
+                ("patched ", "owing.clear();\n}", "}"),
                 ("noted an element again", "if(node._k===undefined)", ""),
             ],
         );

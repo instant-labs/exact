@@ -75,7 +75,7 @@ const oracle = e => e(`[readNativePosture(), ...['horizontal','vertical'].map(ax
 const visibility = e => e('getComputedStyle(document.querySelector(\'[data-testid="marker"]\')).visibility');
 
 const probe = `
-globalThis.readings = {turns:0, deliveries:0, frames:0, samples:0, rowVisits:0, bindings:0, writes:[], errors:[], listeners:[], pageShows:new Set(), postureReads:0, segmentReads:0};
+globalThis.readings = {turns:0, deliveries:0, frames:0, samples:0, rowVisits:0, bindings:0, writes:[], errors:[], listeners:[], pageShows:new Set(), postureReads:0, segmentReads:0, marks:0};
 const posture = navigator.devicePosture, postureProto = Object.getPrototypeOf(posture);
 const postureType = Object.getOwnPropertyDescriptor(postureProto, 'type');
 globalThis.readNativePosture = () => nativeMedia('(device-posture: folded)').matches ? 'folded' : 'continuous';
@@ -117,7 +117,8 @@ for (const [proto, key] of [[CharacterData.prototype,'data'], [Node.prototype,'t
 }
 for (const [proto, key] of [[Node.prototype,'insertBefore'], [Element.prototype,'remove']]) {
   const call = proto[key];
-  proto[key] = function(...args) {record(this);return call.apply(this,args);};
+  // The first change around a list marks where its range begins and ends.
+  proto[key] = function(...args) {if (args[0]?.nodeType === 8) readings.marks++; else record(this);return call.apply(this,args);};
 }
 globalThis.raf = requestAnimationFrame;
 globalThis.held = null;
@@ -285,6 +286,7 @@ async function cost(options) {
         await framesThroughNative(e);
         await e('const pending=held;held=null;for(const run of pending.values())raf(run)');
       }, [0, 2], flat, 'coalesced');
+      expect(await e('readings.marks')).toBe(2);
     }, {...options, two});
   }
 }

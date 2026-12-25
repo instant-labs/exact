@@ -152,6 +152,37 @@ test('a page with a player starts in slices, keeps the served elements and hears
   expect(new Set(seen)).toEqual(new Set(['[[true,true,0.5,2,0],[]]']));
 }, 120000);
 
+// The first turn walks only from the rows that changed. Everything here sits in boxes that stay the same.
+const NESTED = STARTING.replace('      if top(nav)', `      column testId="outer":
+        column:
+          button "Tips" popovertarget="tips" testId="tips-button"
+          column id="tips" popover="auto" testId="tips":
+            text "Tip"
+          column:
+            input type="text" aria-label="Note" testId="note"
+            button "Nested" press=open testId="nested"
+            text (device.width < 640 ? "small" : "large") testId="deep"
+            column testId="list":
+              for item in items key=item:
+                text item
+      if top(nav)`);
+
+test('what a person changes at any startup pause stays, in boxes that the first turn does not walk', async () => {
+  const seen = await atEveryPause(async page => {
+    await page.evaluate("find('note').focus()");
+    await page.send('Input.insertText', {text:'ab'});
+    await page.evaluate("find('tips').showPopover()");
+    await page.resize(900, 700);
+    await page.evaluate(settled);
+  }, `(async()=>{
+    const open=find('tips').matches(':popover-open'),served=['outer','note','deep','list','nested'].every(id=>find(id).served);
+    find('nested').click();
+    await new Promise(done=>setTimeout(done,50));
+    return [find('note').value,open,find('deep').textContent,served,find('opened').textContent,[...find('list').children].map(node=>node.textContent+(node.served??''))];
+  })()`, {source:NESTED, first:page => page.evaluate("document.querySelectorAll('[data-k]').forEach(node=>node.served='!')")});
+  expect(new Set(seen)).toEqual(new Set(['[["ab",true,"large",true,"1",["one!","more"]],[]]']));
+}, 120000);
+
 async function enter(page, id) {
   await page.evaluate(`find('${id}').focus()`);
   const key = {key:'Enter', code:'Enter', windowsVirtualKeyCode:13};

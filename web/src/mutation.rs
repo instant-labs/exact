@@ -970,6 +970,7 @@ pub(crate) fn script(
     }
     crate::focus::wire_rows(plan, &mut row_hooks);
     crate::media::push_row_hooks(plan, &mut row_hooks);
+    row_hooks.owing = fast_adopt;
     row_hooks.after_patch = crate::head::patch_end(authored.unwrap_or(plan), census);
     if routed && crate::route_scroll::enabled(plan) {
         crate::route_scroll::wire_mount(&mut row_hooks);
