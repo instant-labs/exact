@@ -788,12 +788,15 @@ impl<'a> NodeContext<'a> {
         }
         let mut choice = String::new();
         if let Some(site) = census.sites.get_mut(id) {
-            if let Some(selection) = crate::provenance::selection_expression(
-                plan,
-                census.selections.as_ref().expect("development sites"),
-                id,
-                scope,
-            )? {
+            // The style inspector reads a selection, and no test does. Each one holds the whole text
+            // of every derive under it, which in a large app is gigabytes.
+            let selection = if plan.facts.test_hooks {
+                None
+            } else {
+                let selections = census.selections.as_ref().expect("development sites");
+                crate::provenance::selection_expression(plan, selections, id, scope)?
+            };
+            if let Some(selection) = selection {
                 if retained_modes {
                     choice = format!(",selection:()=>{selection}");
                 } else {

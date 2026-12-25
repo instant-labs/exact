@@ -140,3 +140,34 @@ fn test_hooks_reach_only_the_development_build_that_asks() {
     assert_eq!(build_with_test_hooks(&fragment).exit_code, 2);
     assert!(!fragment.out.exists());
 }
+
+#[test]
+fn a_test_build_leaves_the_style_inspectors_selections_out() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    fs::create_dir(&app).unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"org.exact.fixture.selections","name":"Selections"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.contract"),
+        "component App\n  state on = false\n  action flip\n    on = !on\n  view\n    button \"Flip\" appearance=\"none\" press=flip disabled=on\n      :disabled\n        opacity=0.5\n",
+    )
+    .unwrap();
+    let options = |out: &str| Build {
+        app: app.clone(),
+        out: temp.path().join(out),
+        development: true,
+        fragment: None,
+    };
+    for (out, built) in [
+        ("dev", build_unmeasured(&options("dev"))),
+        ("hooked", build_with_test_hooks(&options("hooked"))),
+    ] {
+        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+        let text = published(&temp.path().join(out));
+        assert_eq!(text.contains("data-selection"), out == "dev", "{out}");
+    }
+}
