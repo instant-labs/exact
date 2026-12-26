@@ -18,7 +18,7 @@ pub(crate) const RUNTIME: &str = include_str!("derive.js");
 
 /// Nothing changes while `steadily` reads, so it works out each root derive once, and each
 /// question whether an answer is current, though many others read it. A derive and such a question
-/// are passes of their own.
+/// are passes of their own. What reads and writes in turn calls `newPass` at each write.
 pub(crate) const STEADY: &str = include_str!("steady.js");
 
 /// To compare its inputs, a derive can read one that reads another to compare its own. Each layer
@@ -55,12 +55,62 @@ pub(crate) fn steady_runtime(plan: &Plan, scoped: bool, root_only: bool) -> Resu
     Ok(code)
 }
 
+/// Whether this page reads in passes.
+pub(crate) fn passes(plan: &Plan) -> bool {
+    layered(plan) && !plan.facts.derive_functions.borrow().is_empty()
+}
+
 /// Read all of `body` in one pass.
 pub(crate) fn pass(plan: &Plan, body: &str) -> String {
-    match layered(plan) && !plan.facts.derive_functions.borrow().is_empty() {
+    match passes(plan) {
         true => format!("steadily(()=>{body})"),
         false => body.into(),
     }
+}
+
+/// From its gates to its view, a turn of a page with keyed resources writes nothing but the rows that its gates change.
+/// So it reads all of that in one pass, and each such row starts the next. A body reads and writes as it likes, outside.
+pub(crate) fn turn_pass(plan: &Plan, runtime: &mut String) -> Result<(), String> {
+    let keyed = crate::resource::sources::keyed(plan) && plan.resource_pages.is_empty();
+    if !passes(plan) || !keyed {
+        return Ok(());
+    }
+    const GATES: &str = "function gates(){";
+    let from = runtime
+        .find(GATES)
+        .ok_or("a keyed turn without its gates")?;
+    let to = from
+        + runtime[from..]
+            .find("function commitView(")
+            .ok_or("gates without a view after them")?;
+    let mut gates = runtime[from..to].replace("changed=true;", "changed=newPass();");
+    // The first member answers for its family.
+    gates.after(
+        "f.members=order;",
+        "if(order.some((row,i)=>row!==old[i]))newPass();",
+    )?;
+    runtime.replace_range(from..to, &gates);
+    if runtime.contains("function platformGate(") {
+        runtime.before(
+            "if(enabled)row.value=row.platform.observed;",
+            "if(row.enabled!==enabled||enabled&&row.value!==row.platform.observed)newPass();",
+        )?;
+    }
+    if runtime.contains("more=next();") {
+        runtime.before("more=next();", "holdPass(false);")?;
+    }
+    let turn = runtime
+        .find("gates();")
+        .ok_or("a keyed turn that asks nothing")?;
+    let mut rest = runtime.split_off(turn);
+    rest.insert_str(0, "holdPass(true);");
+    for end in ["commitView();", "putBack(saved);"] {
+        let at = rest.find(end).ok_or("a turn without its end")?;
+        rest.insert_str(at, "holdPass(false);");
+    }
+    runtime.push_str(&rest);
+    runtime.push_str(include_str!("steady-turn.js"));
+    Ok(())
 }
 
 pub(crate) fn runtime(scoped: bool, journal: bool, root_only: bool) -> Result<String, String> {

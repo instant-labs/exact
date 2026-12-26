@@ -416,8 +416,7 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
     )?;
     runtime.after("function gates(){", "platformReplay();")?;
     if keyed(plan) {
-        runtime.after("do{changed=false;", "for(const i of platformRows){const row=resources[i],before=row.enabled;platformGate(row,forced.has(i));if(row.enabled!==before)changed=true;}",
-        )?;
+        runtime.after("do{changed=false;", PLATFORM_KEYED_GATES)?;
     }
     let adoption = plan
         .facts
@@ -718,7 +717,7 @@ fn platform_helpers(
 // Binding and region inputs exclude every unrelated binding from evaluation.
 // A gate stages its value and key in the row's transaction snapshot. A later
 // delivery supersedes that sample by replacing the row's carrier observation.
-const PLATFORM_RUNTIME: &str = r#"
+pub(crate) const PLATFORM_RUNTIME: &str = r#"
 
 let platformFrame=null,platformSequence=0;
 
@@ -731,6 +730,7 @@ for(const i of platformRows){const row=resources[i];row.platform.observed=row.va
 const platformCapability=Object.freeze({session,generation,owner,ticket:++ticket,kind:'Subscription'}),platformEntry={platform:true,capability:platformCapability,status:'Subscribed',get sequence(){return resources[platformRows[0]].platform.sequence;}};book.set(platformCapability,platformEntry);/*platform.capability*/
 function platformDeliver(entry,reply){if(!r.isConnected)platformRetire();if(hidden||entry.status!=='Subscribed')return 'OwnerGone';if(!Number.isSafeInteger(reply.sequence)||reply.sequence<=entry.sequence)return 'StaleSequence';if(!Array.isArray(reply.values)||reply.values.some(v=>!Array.isArray(v)||v.length!==2||/*platform.index-invalid*/))return 'WrongResource';if(reply.values.some(([i,v])=>!resources[i].platform.valid(v)))return 'Shape';if(!reply.values.length&&!reply.first)return 'Accepted';platformSequence=Math.max(platformSequence,reply.sequence);for(const [i,value]of reply.values){platformLatest.set(i,value.slice());platformAttempted.set(i,resources[i].platform.key(value));}return turn(()=>{});}
 "#;
+pub(crate) const PLATFORM_KEYED_GATES: &str = "for(const i of platformRows){const row=resources[i],before=row.enabled;platformGate(row,forced.has(i));if(row.enabled!==before)changed=true;}";
 const PLATFORM_SAMPLE_START: &str = "function platformSample(first=false){platformFrame=null;if(!r.isConnected)platformRetire();if(hidden)return;";
 const PLATFORM_SAMPLE_ROWS: &str = "const values=[];for(const index of platformRows){const row=resources[index];if(!row.enabled&&!first)continue;const value=platformRead(row);if(!row.platform.valid(value))continue;";
 const PLATFORM_SAMPLE_SINGLE: &str = "const [index]=platformRows,row=resources[index],value=platformRead(row),values=[];if(!first&&equal(value,platformLatest.get(index)))return;if(row.platform.valid(value)){";

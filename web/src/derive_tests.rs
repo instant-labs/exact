@@ -186,6 +186,9 @@ if(reads!==3)throw Error('read '+reads);
 if(held!==2)throw Error('held '+held);
 value='bb';
 $settled();
+reads=0;
+$settled();
+if(reads!==1)throw Error('settled '+reads);
 if(steadily(look)!=='bb,true,bb,true')throw Error('kept an old value');
 try{{steadily(()=>{{throw Error('refused');}});}}catch{{}}
 read();value='ccc';
@@ -206,6 +209,11 @@ if(read()!=='ccc'||$current(11))throw Error('left a pass open');
             ("read ", "held.pass===steady", "false"),
             ("held ", "scopeUse('d',name);", ""),
             ("asked ", "row.pass===steady", "false"),
+            (
+                "settled ",
+                "function $settled(){steadily(()=>{",
+                "function $settled(){(walk=>walk())(()=>{",
+            ),
             ("kept an old value", "held.pass===steady", "true"),
             (
                 "left a pass open",
@@ -515,4 +523,179 @@ for(const [n,name] of [[0,"ratio"],[2,"inverse"]]){{
     let plan = Plan::new(&compiled);
     plan.facts.derive_cache.set(true);
     assert_eq!(call(&plan, 1, &Scope::default()).unwrap(), "d1('')");
+}
+
+/// Nothing but a gate writes between the gates of a turn and its view, so all of them read in one pass. Each write of a
+/// gate, and each body, ends what the pass holds.
+#[test]
+fn a_turn_reads_in_one_pass_until_a_gate_changes_a_row() {
+    const SOURCE: &str = r#"component App:
+  state n = "a"
+  derive d0 = [n]
+  derive d1 = [d0]
+  derive d2 = [d1]
+  resource first = one(d2.length.toString()) as shape string else empty()
+  resource items = three(id) for id in [first, n] as shape string
+  view:
+    text current(first) ? items.join(",") : n
+"#;
+    const PAGE: &str = r#"
+globalThis.addEventListener=()=>{};
+let s0='a',s1='ab',s2=0,width=1,refuse=false,calls=[],looks={},drawn;
+const r={},platformRows=[5,7],platformLatest=new Map([[5,0],[7,0]]),platformRead=row=>row.platform.read();
+const read=()=>[s0,s1,s2],restore=saved=>{[s0,s1,s2]=saved;},applyWrite=(i,v)=>{if(i===0)s0=v;else if(i===1)s1=v;else s2=v;};
+const patch=(r,rows)=>{drawn=rows;};
+const look=(id,inputs)=>steadyDerive(id,'',()=>{looks[id]=(looks[id]??0)+1;return inputs();},inputs)[0];
+const got=()=>look(10,()=>[resources[1].value]),shown=()=>look(11,()=>[resources[3].value.join('+')]);
+const fresh=()=>look(12,()=>[resources[3].members.length>0&&$current(3)]),seen=()=>look(13,()=>[resources[7].value]);
+const all=()=>[got(),shown(),fresh(),seen()].join(' ');
+const view=()=>{if(refuse)throw Error('refused');return all();};
+const ask=(name,gate,args)=>({appEsm:name,gate,args,decode:v=>v,value:'',enabled:false});
+const facts=gate=>({gate,value:0,platform:{observed:0,read:()=>width,valid:()=>true,key:String}});
+const resources=[
+  ask('none',()=>{all();return false;},()=>[]),
+  ask('one',()=>true,()=>[s0]),
+  ask('two',()=>got()!=='',()=>[got(),s0]),
+  {each:true,entries:()=>{all();return s1.split('').map(k=>[k,k]);},members:[],initial:()=>'-',value:[],pending:false,failed:false,failure:null,
+    gate:k=>k!=='b',args:k=>[k],appMember:true,decode:v=>v,source:'three'},
+  ask('five',()=>fresh(),()=>[s1]),
+  facts(()=>{seen();return true;}),
+  ask('four',()=>shown()!=='',()=>[shown(),s1]),
+  facts(()=>true),
+];
+"#;
+    const CHECK: &str = r#"
+$appMod=Object.fromEntries(['one','two','three','four','five'].map(name=>[name,(...args)=>{calls.push([name,...args].join(' '));return args[0]+args[0];}]));
+function same(what,body,want){
+  calls=[];looks={};
+  const verdict=turn(body);
+  const got=[verdict[0],drawn,...calls].join(', ');
+  if(got!==want)throw Error(what+': '+got);
+}
+const settled=()=>{for(const row of resources)if(row.family===3){row.pending=false;row.value='=';}};
+same('start',()=>{},'A, aa -+- false 1, one a, two aa a, four -+- ab');
+same('answers',settled,'A, aa =+= true 1, five ab, four =+= ab');
+same('writes',()=>write(0,'b'),'A, bb =+= true 1, one b, two bb b');
+same('rests',()=>{},'A, bb =+= true 1');
+const rests=JSON.stringify(looks);
+same('grows',()=>write(1,'abc'),'A, bb =+=+- true 1, five abc, four =+=+- abc');
+same('settles',settled,'A, bb =+=+= true 1, four =+=+= abc');
+same('order',()=>write(1,'bac'),'A, bb =+=+= false 1, four =+=+= bac');
+same('order',()=>write(1,'abc'),'A, bb =+=+= true 1, five abc, four =+=+= abc');
+same('asks',()=>write(2,1),'A, bb =+=+= true 1');
+same('asks again',()=>{},'A, bb =+=+= true 1, five abc');
+width=2;same('platform',()=>forced.add(7),'A, bb =+=+= true 2');
+let heard;
+same('body',()=>()=>{resources[1].value='late';heard=got();},'A, late =+=+= true 2, two late b');
+if(heard!=='late')throw Error('body heard '+heard);
+resources[1].value='out';if(got()!=='out')throw Error('after a turn: '+got());
+refuse=true;turn(()=>{});refuse=false;
+resources[1].value='refused';if(got()!=='refused')throw Error('after a refusal: '+got());
+"#;
+    const COST: &str = r#"
+if(rests!=='{"10":1,"11":1,"12":1,"13":1}')throw Error('looks: '+rests);
+looks={};appEsmSync();appEsmSync();if(looks[10]!==2)throw Error('walks: '+looks[10]);
+"#;
+    let compiled = contract::compile(SOURCE).unwrap();
+    let mut plan = Plan::new(&compiled);
+    plan.facts.app_module.asset_path = "app.mjs".into();
+    let names = ["one", "three"].map(String::from);
+    plan.facts.app_module.exports.extend(names);
+    plan.facts.derive_cache.set(true);
+    let plain = crate::app_data::esm::runtime(&plan);
+    assert!(!plain.contains("newPass"), "no derive keeps to a pass yet");
+    call(&plan, 2, &Scope::default()).unwrap();
+    let mut runtime = crate::resource::sources::wire(
+        &plan,
+        crate::mutation::plan_transaction(&plan),
+        &Default::default(),
+        false,
+        false,
+    )
+    .unwrap()
+    .replace("/*mode.body*/", "body();");
+    runtime = crate::admission::clock::wire(&plan, runtime, false, false, false, true).unwrap();
+    runtime = crate::app_data::esm::wire(&plan, runtime, true).unwrap();
+    // The page above has platform rows, which its source leaves out.
+    runtime
+        .after(
+            "do{changed=false;",
+            crate::resource::sources::viewport_rows::PLATFORM_KEYED_GATES,
+        )
+        .unwrap();
+    let platform = crate::resource::sources::viewport_rows::PLATFORM_RUNTIME
+        .lines()
+        .find(|line| line.starts_with("function platformGate("))
+        .unwrap();
+    runtime += &platform.replace("/*platform.gate-read*/", "const value=platformRead(row);");
+    let from = runtime.find("const $asked={").unwrap();
+    let to = from + runtime[from..].find("};").unwrap();
+    runtime.replace_range(from..to, "const $asked={3:()=>[s2]");
+    let bare = runtime.clone();
+    turn_pass(&plan, &mut runtime).unwrap();
+    for anchor in [
+        "gates();}finally",
+        "f.members=order;",
+        "if(enabled)row.value=",
+    ] {
+        assert!(bare.contains(anchor), "{anchor}");
+        assert!(turn_pass(&plan, &mut bare.replace(anchor, "")).is_err());
+    }
+    let source = [
+        crate::derive::runtime(false, false, false).unwrap(),
+        steady_runtime(&plan, false, false).unwrap(),
+        defined(&plan),
+        runtime,
+        crate::app_data::esm::runtime(&plan),
+    ]
+    .join("\n");
+    // Where each read is a pass of its own, the page asks and draws the same.
+    let single = source
+        .replace("holdPass(true);", "")
+        .replace("steadily(()=>{for(", "(walk=>walk())(()=>{for(");
+    crate::viewport_list::tests::check_edits(
+        &single,
+        |source| format!("{PAGE}{source}{CHECK}"),
+        &[],
+    );
+    crate::viewport_list::tests::check_edits(
+        &source,
+        |source| format!("{PAGE}{source}{CHECK}{COST}"),
+        &[
+            ("start: ", "esmChanged=newPass()", "esmChanged=true"),
+            ("settles: ", "changed=newPass();", "changed=true;"),
+            (
+                "order: ",
+                "if(order.some((row,i)=>row!==old[i]))newPass();",
+                "",
+            ),
+            ("asks: ", "if(ended&&row.stands!==stood)newPass();", ""),
+            (
+                "platform: ",
+                "if(row.enabled!==enabled||enabled&&row.value!==row.platform.observed)newPass();",
+                "",
+            ),
+            ("looks: ", "holdPass(true);", ""),
+            (
+                "body heard ",
+                "holdPass(false);more=next();",
+                "more=next();",
+            ),
+            (
+                "after a turn: ",
+                "holdPass(false);commitView();",
+                "commitView();",
+            ),
+            (
+                "after a refusal: ",
+                "holdPass(false);putBack(saved);",
+                "putBack(saved);",
+            ),
+            (
+                "walks: ",
+                "steadily(()=>{for(let i=0;",
+                "(walk=>walk())(()=>{for(let i=0;",
+            ),
+        ],
+    );
 }

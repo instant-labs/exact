@@ -24,7 +24,7 @@ pub(crate) use platform_sources::{
 use platform_sources::{viewport_size, VIEWPORT_PLACEHOLDER_REFUSAL};
 pub(crate) use topology::paint_guard;
 #[path = "viewport_rows.rs"]
-mod viewport_rows;
+pub(crate) mod viewport_rows;
 use viewport_rows::platform_wire;
 pub(crate) use viewport_rows::{
     platform_row, preserve_viewport_rows, viewport_admit, viewport_field,

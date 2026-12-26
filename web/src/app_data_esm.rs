@@ -1172,6 +1172,11 @@ pub(crate) fn runtime(plan: &Plan) -> String {
             answer
         }
     });
+    // A gate and its arguments read much the same as the next row's, so the rows share a pass until one changes.
+    let [pass, passed, moved] = match crate::derive::passes(plan) {
+        true => ["steadily(()=>{", "});", "newPass()"],
+        false => ["", "", "true"],
+    };
     // Rollback replaces the pending row. Mark its spent answer before the recovery snapshot.
     format!(
         "{stream}function $appMessage(e){{try{{return String(e?.message??e)}}catch{{return 'module failure'}}}}\
@@ -1181,14 +1186,14 @@ pub(crate) fn runtime(plan: &Plan) -> String {
          function appEsmSync(clear=true{selection}){{\
            if(clear)$appPending=[];\
            let esmChanged=false;\
-           for({indices}){{\
+           {pass}for({indices}){{\
              const row=resources[i];\
              if(!row.appEsm)continue;\
              const enabled=row.gate();\
-             if(!enabled){{if(row.enabled||row.pending||row.failed)esmChanged=true;row.enabled=false;row.pending=false;row.failed=false;row.failure=null;row.lastKey=null;row.seq={retired};continue;}}\
+             if(!enabled){{if(row.enabled||row.pending||row.failed)esmChanged={moved};row.enabled=false;row.pending=false;row.failed=false;row.failure=null;row.lastKey=null;row.seq={retired};continue;}}\
              const args=row.args(),key=JSON.stringify(args);\
              if(row.enabled&&!forced.has(i)&&row.lastKey===key)continue;\
-             esmChanged=true;row.enabled=true;row.lastKey=key;\
+             esmChanged={moved};row.enabled=true;row.lastKey=key;\
              const seq=row.seq={id},fnName=row.appEsm;\
              if({confirmed}{ready}){{\
                try{{\
@@ -1202,7 +1207,7 @@ pub(crate) fn runtime(plan: &Plan) -> String {
                row.pending=true;row.failed=false;row.failure=null;\
                $appPending.push([i,seq,fnName,args,null]);\
              }}\
-           }}\
+           }}{passed}\
            return esmChanged;\
          }}\
          function appEsmRelease(){{\

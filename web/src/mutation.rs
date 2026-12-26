@@ -838,6 +838,7 @@ pub(crate) fn script(
         && !calls.is_empty()
         && crate::admission::clock::enabled(plan)
         && crate::start_answers::wire(&mut runtime, &mut calls)?;
+    crate::derive::turn_pass(plan, &mut runtime)?;
     js.push_str(&calls);
     js.push_str(&crate::world::runtime(plan, development));
     js.push_str(&crate::modules::runtime(plan, census));
