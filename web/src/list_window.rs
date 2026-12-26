@@ -768,7 +768,7 @@ pub(crate) fn runtime(
     selection: Selection,
     adoption: Adoption,
     retained: bool,
-    intersection: bool,
+    sights: Option<String>,
     (scoped, qualified_keys, scoped_ids): (bool, bool, bool),
 ) -> Result<String, String> {
     let kept = keep_heights && selection.estimated;
@@ -1021,7 +1021,7 @@ pub(crate) fn runtime(
             ),
             ("report-scroll", pick(selection.scroll, "if(state.scrollPending){state.scrollPending=false;state.reportScroll?.(windowScrollEvent(state));}")),
             // The observer belongs to the retained row, even after its opening script retires.
-            ("disconnect-intersection", &optional(intersection, || format!("{}node._windowIntersection?.disconnect();", pick(adoption.cold, "if(!hidden)")))),
+            ("disconnect-intersection", &optional(sights.is_some(), || format!("{}node._windowIntersection?.disconnect();", pick(adoption.cold, "if(!hidden)")))),
             (
                 "mark-keys",
                 &format!("{rearm}{}", if mixed_extent {
@@ -1181,7 +1181,7 @@ pub(crate) fn runtime(
     source.push_if(keyed, include_str!("list-window-item.js"));
     source.push_if(selection.scroll, include_str!("list-window-scroll.js"));
     source.push_if(selection.keep, include_str!("list-window-keep.js"));
-    source.push_if(intersection, include_str!("list-window-intersection.js"));
+    source.push_str(sights.as_deref().unwrap_or_default());
     source.push_str(&lazy_runtime);
     if record_scroll {
         let anchor = select_template(include_str!("list-window-anchor.js"), "window-kept", kept);

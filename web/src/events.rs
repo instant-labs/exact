@@ -424,6 +424,46 @@ pub(crate) fn extended_events(
 pub(crate) fn kinds(plan: &Plan) -> Vec<EventKind> {
     plan.handlers.iter().map(|handler| handler.event).collect()
 }
+/// Whether the elements that the browser reports together share a turn. Each has a turn of its own where a turn hands its
+/// body the window mode, and where one of their actions reads the page as it is drawn.
+pub(crate) fn sights_join(plan: &crate::plan::Plan, kinds: &[EventKind]) -> bool {
+    if !kinds.contains(&EventKind::Intersect) || crate::window_mode::enabled(plan) {
+        return false;
+    }
+    let mut codes = Vec::new();
+    for sight in plan.handlers.iter() {
+        if sight.event == EventKind::Intersect {
+            codes.extend(crate::active::handler_codes(plan, &sight));
+            if plan.component_action_prop(sight.action).is_some() {
+                // Any action that the page gives to a component can stand behind the prop.
+                let given = plan.component_use_actions.iter();
+                codes.extend(given.map(|action| plan.action(action.target).body));
+            }
+        }
+    }
+    !crate::admission::clock::reads_drawn_page(plan, codes)
+}
+
+/// Watches the elements with `intersect`, with one observer for each scroller and margin, so the browser reports what came
+/// into view in one frame at once. Their actions run in one turn, which draws once: each starts from the settled result
+/// of the one before it, as when each has its own turn. The elements were on the page together, so an action also runs
+/// when one before it in the turn takes its element out of the view. An action that moves the page to another address is
+/// the last of its turn. When the turn is refused or waits for a view, each action has a turn of its own. An element
+/// that a turn has taken off the page before its own turn starts is not told.
+pub(crate) fn sights(plan: &crate::plan::Plan, kinds: &[EventKind]) -> Result<String, String> {
+    let mut source = select_template(
+        include_str!("list-window-intersection.js"),
+        "sights.join",
+        sights_join(plan, kinds),
+    );
+    if sights_join(plan, kinds) {
+        let routed = plan.router.is_some();
+        source.patch("/*sights.route*/", pick(routed, ",at=nav"))?;
+        source.patch("/*sights.moved*/", pick(routed, "||nav!==at"))?;
+    }
+    Ok(source)
+}
+
 /// The names of the media events that the document sends to `node`. The events of a native view
 /// and of a canvas come from their modules.
 pub(crate) fn media(plan: &Plan, node: &NodesRow) -> Vec<&'static str> {
@@ -1063,4 +1103,131 @@ pub(crate) fn row_wire(
         click = attachment(multi, &click, rows.retain_events, rows.native_views);
     }
     Ok((helper, rows.runtime("", &click, inert)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select_template;
+    use crate::admission::clock::{join_turns, turn_on_each_result};
+    use crate::viewport_list::tests::check_edits;
+
+    #[test]
+    fn elements_that_come_into_view_together_share_a_turn() {
+        const PAGE: &str = r#"
+const observers=[],inside=new Set(),r={contains:n=>inside.has(n)},queueMicrotask=run=>run();
+globalThis.IntersectionObserver=class{
+  constructor(see,options){Object.assign(this,options,{see,nodes:new Set()});observers.push(this);}
+  observe(n){this.nodes.add(n);}
+  unobserve(n){this.nodes.delete(n);}
+};
+globalThis.document={};
+let slots,edits,nav,waiting,turns,draws,leaving;
+const write=(i,v)=>edits.push([i,v]),view=()=>{if(slots[0].includes('!'))throw Error('refused');inside.delete(leaving);};
+"#;
+        const TURN: &str = "function turn(body){turns++;if(waiting===true){waiting=body;return 'Deferred';}const saved=[slots.slice(),nav];edits=[];try{/*clock.begin*/body();for(const [i,v]of edits)slots[i]=v;/*clock.prepare*/view();draws++;return 'Accepted';}catch{[slots,nav]=saved;return 'CommitRefused';}}";
+        let check = |source: &str| {
+            format!(
+                r#"{PAGE}{source}
+function node(word,margin,act){{
+  const n={{parentElement:r,dataset:{{exactIntersectMargin:margin}}}};
+  inside.add(n);
+  windowObserveIntersection(n,e=>{{e.stopPropagation();turn(()=>{{write(0,slots[0]+word+(e.isIntersecting?'+':'-'));act?.();}});}});
+  return n;
+}}
+function report(what,want,seen,observer=observers[0]){{
+  slots=[''];nav='here';draws=0;
+  observer.see(seen.map(([target,isIntersecting=true])=>({{target,isIntersecting,intersectionRatio:+isIntersecting}})),observer);
+  if(waiting)turn(waiting);
+  const got=slots[0]+' '+draws;if(got!==want)throw Error(what+': '+got);
+}}
+const a=node('a','9px'),b=node('b','9px'),c=node('c','9px'),far=node('far');
+if(observers.length!==2||observers[0].nodes.size!==3)throw Error('observers '+observers.length);
+if(observers[0].rootMargin!=='9px'||observers[1].rootMargin!=='0px')throw Error('margins');
+report('together','a+b+c- 1',[[a],[b],[c,false]]);
+report('one','a- 1',[[a,false]]);
+report('away','a+away+c+ 2',[[a],[node('away','9px',()=>{{nav='there';}})],[c]]);
+report('refused','a+c+ 2',[[a],[node('!','9px')],[c]]);
+waiting=true;report('waits','b+c+a+ 3',[[a],[b],[c]]);waiting=false;
+inside.delete(b);report('gone','a+c+ 1',[[a],[b],[c]]);
+if(observers[0].nodes.has(b))throw Error('gone: still observed');
+inside.add(b);report('hidden','hides+b+ 1',[[node('hides','9px',()=>{{leaving=b;}})],[b]]);
+inside.add(b);report('taken','leaves+c+ 2',[[node('leaves','9px',()=>{{leaving=b;nav='there';}})],[b],[c]]);
+a.dataset.exactIntersectMargin='1px';windowObserveIntersection(a,()=>turn(()=>write(0,'anew')));
+if(observers[0].nodes.has(a))throw Error('moved: still observed');
+report('moved','c+ 1',[[a],[c]]);report('moved','anew 1',[[a]],observers[2]);
+turns=0;report('none',' 0',[]);if(turns)throw Error('none: '+turns);
+"#
+            )
+        };
+        let mut turn = TURN.to_owned();
+        turn_on_each_result(&mut turn, false).unwrap();
+        join_turns(&mut turn).unwrap();
+        let mut sights = select_template(
+            include_str!("list-window-intersection.js"),
+            "sights.join",
+            true,
+        );
+        sights = sights
+            .replace("/*sights.route*/", ",at=nav")
+            .replace("/*sights.moved*/", "||nav!==at");
+        check_edits(
+            &(turn + &sights),
+            check,
+            &[
+                ("observers ", "if(!observers.has(rootMargin))", ""),
+                (
+                    "together: ",
+                    "if(joined)return joined.push(body),'Deferred';",
+                    "",
+                ),
+                ("together: ", "for(const [i,v]of edits)slots[i]=v;", ""),
+                ("away: ", "||nav!==at", ""),
+                ("away: ", "alone?1:ran", "alone?1:bodies.length"),
+                ("refused: ", "result==='CommitRefused'?0:", ""),
+                ("waits: ", "alone||", ""),
+                (
+                    "taken: ",
+                    "told.slice(result==='CommitRefused'?0:alone?1:ran).forEach(tell)",
+                    "bodies.slice(result==='CommitRefused'?0:alone?1:ran).forEach(body=>turn(body))",
+                ),
+                ("gone: ", "!r.contains(target)||", ""),
+                ("moved: ", "node._windowIntersection?.disconnect();", ""),
+                ("moved: ", "sight.observer!==observer", "false"),
+                ("none: ", "if(!told.length)return;", ""),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_page_joins_the_turns_of_sightings_alone() {
+        const JOIN: &str = "function turn(body){if(joined)return joined.push(body),'Deferred';";
+        const FLIP: &str = "shown = 0";
+        const MODE: &str = "setMode(axis, \"roomy\")";
+        const COUNTS: &str = "shown + 1";
+        const MEASURES: &str = "round(frame(\"row\").width)";
+        for (action, seen, row, joins) in [
+            (FLIP, COUNTS, " intersect=see", true),
+            (FLIP, COUNTS, "", false),
+            (MODE, COUNTS, " intersect=see", false),
+            (FLIP, MEASURES, " intersect=see", false),
+        ] {
+            let source = format!(
+                "component App\n  state shown = 0\n  state axis = \"density\"\n  action see(e: IntersectionObserverEntry)\n    shown = {seen}\n  action flip\n    {action}\n  view\n    column\n      view id=\"row\"{row}\n      button press=flip\n        text `${{shown}}`\n"
+            );
+            let plan = contract::compile(&source).unwrap();
+            let plan = crate::plan::Plan::new(&plan);
+            let kinds = super::kinds(&plan);
+            assert_eq!(super::sights_join(&plan, &kinds), joins, "{source}");
+            let sights = super::sights(&plan, &kinds).unwrap();
+            assert_eq!(sights.contains("joined"), joins, "{source}");
+            assert!(!sights.contains("sights."), "{sights}");
+            for turn in [include_str!("mutation.js"), include_str!("region-turn.js")] {
+                let turn = turn.replace("/*mode.body*/", "body();");
+                let wired =
+                    crate::admission::clock::wire(&plan, turn, false, false, false, joins).unwrap();
+                assert_eq!(wired.contains(JOIN), joins, "{source}");
+                assert_eq!(wired.contains("more=next();"), joins, "{source}");
+            }
+        }
+    }
 }

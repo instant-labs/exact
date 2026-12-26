@@ -10,7 +10,7 @@ fn release(routed: bool, selection: Selection) -> String {
         selection,
         Default::default(),
         false,
-        false,
+        None,
         (false, false, false),
     )
     .unwrap()

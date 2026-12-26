@@ -640,7 +640,8 @@ component App:
         let runtime = crate::bindings::rollback(&runtime, false).unwrap();
         let runtime = crate::app_data::esm::wire(&plan, runtime, true).unwrap();
         let app = crate::app_data::esm::runtime(&plan);
-        let runtime = crate::admission::clock::wire(&plan, runtime, true, false, false).unwrap();
+        let runtime =
+            crate::admission::clock::wire(&plan, runtime, true, false, false, false).unwrap();
         let clock = "globalThis.exactClock={now:()=>0,set(){},clear(){}};";
         let journal = include_str!("binding-journal.js");
         let transaction = &runtime[..runtime.find("addEventListener('pagehide'").unwrap()];

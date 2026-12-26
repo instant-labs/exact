@@ -790,6 +790,7 @@ pub(crate) fn script(
         writes,
         census.split_regions && !cold,
         transport.after_history,
+        events::sights_join(plan, &kinds),
     )?;
     if (f.binding_graph.get() || f.replies.atoms) && (!delivery || plan.resource_pages.is_empty()) {
         if flat && f.binding_graph.get() {
@@ -833,8 +834,10 @@ pub(crate) fn script(
         runtime = gates::order_page_gates(plan, routed.then_some(&mut head), runtime)?;
     }
     let mut calls = crate::app_data::esm::runtime(plan);
-    let holds =
-        cooperative && !calls.is_empty() && crate::start_answers::wire(&mut runtime, &mut calls)?;
+    let holds = cooperative
+        && !calls.is_empty()
+        && crate::admission::clock::enabled(plan)
+        && crate::start_answers::wire(&mut runtime, &mut calls)?;
     js.push_str(&calls);
     js.push_str(&crate::world::runtime(plan, development));
     js.push_str(&crate::modules::runtime(plan, census));
@@ -1164,7 +1167,10 @@ pub(crate) fn script(
                 artwork: (cold || continued) && page.boot.rows.has_artwork(),
             },
             viewport_lists,
-            kinds.contains(&E::Intersect),
+            kinds
+                .contains(&E::Intersect)
+                .then(|| events::sights(plan, &kinds))
+                .transpose()?,
             (
                 crate::bindings::scoped(plan),
                 crate::resource::repeat_keys_qualified(plan, instances, census.session_selection),
@@ -1174,7 +1180,7 @@ pub(crate) fn script(
         crate::list_window::recycle_styles(&mut windows, plan, census)?;
         js.push_str(&windows);
     } else if kinds.contains(&E::Intersect) {
-        js.push_str(include_str!("list-window-intersection.js"));
+        js.push_str(&events::sights(plan, &kinds)?);
     }
     js = crate::leaf_updates::wire(plan, js)?;
     if census.mode_children {

@@ -99,8 +99,18 @@ pub(crate) fn wire(
     writes: bool,
     handoff: bool,
     after_history: bool,
+    sights: bool,
 ) -> Result<String, String> {
-    let runtime = elapsed_runtime(plan, runtime)?;
+    let mut runtime = elapsed_runtime(plan, runtime)?;
+    let together = together(plan);
+    if sights {
+        join_turns(&mut runtime)?;
+    }
+    if sights || together {
+        // A pass over the gates starts the queue of module calls again.
+        let calls = crate::app_data::esm::enabled(plan) && runtime.contains("function release(");
+        turn_on_each_result(&mut runtime, calls)?;
+    }
     if !enabled(plan) {
         return Ok(runtime
             .replace("/*clock.sample*/", "")
@@ -130,7 +140,6 @@ pub(crate) fn wire(
         .any(|t| reads(plan, plan.action(t.action).body));
     let frames = plan.timers.iter().any(|t| t.frame);
     let paints = plan.timers.iter().any(|t| t.wait == PAINT);
-    let together = together(plan);
     for t in plan.timers.iter().take(root) {
         let body = plan.action(t.action).body;
         let timer_clock = reads(plan, body);
@@ -211,12 +220,6 @@ pub(crate) fn wire(
     if after_history {
         prepare.insert_str(0, "const beforeRoute=routeRevision;");
         release = format!("try{{{release}}}catch(error){{if(beforeRoute===routeRevision)throw error;console.error(error);}}");
-    }
-    let mut runtime = runtime;
-    if together {
-        // A pass over the gates starts the queue of module calls again.
-        let calls = crate::app_data::esm::enabled(plan) && runtime.contains("function release(");
-        turn_on_each_result(&mut runtime, calls)?;
     }
     let runtime = runtime
         .replace(BEGIN, "")
@@ -364,24 +367,27 @@ fn due_before_a_press(helper: &mut String, paints: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether a task keeps a turn of its own: a repeating task keeps its place in time, and a task that measures the page
-/// needs it drawn with the results before it.
+/// Whether a task keeps a turn of its own: a repeating task keeps its place in time.
 fn alone(plan: &Plan, t: &exact_plan::TimersRow) -> bool {
-    !t.once && !t.change
-        || plan.any_instruction(vec![plan.action(t.action).body], |op| {
-            op.op == Opcode::Call
-                && matches!(
-                    Stdlib::from_wire(op.args[0] as u8),
-                    Some(
-                        Stdlib::Frame
-                            | Stdlib::RangeFrame
-                            | Stdlib::Measure
-                            | Stdlib::ElementFromPoint
-                            | Stdlib::ElementsFromPoint
-                            | Stdlib::QuerySelectorAll
-                    )
+    !t.once && !t.change || reads_drawn_page(plan, vec![plan.action(t.action).body])
+}
+
+/// Whether `codes` measure the page or look for its elements, which needs it drawn with the results of the turns before.
+pub(crate) fn reads_drawn_page(plan: &Plan, codes: Vec<exact_plan::Code>) -> bool {
+    plan.any_instruction(codes, |op| {
+        op.op == Opcode::Call
+            && matches!(
+                Stdlib::from_wire(op.args[0] as u8),
+                Some(
+                    Stdlib::Frame
+                        | Stdlib::RangeFrame
+                        | Stdlib::Measure
+                        | Stdlib::ElementFromPoint
+                        | Stdlib::ElementsFromPoint
+                        | Stdlib::QuerySelectorAll
                 )
-        })
+            )
+    })
 }
 
 /// Whether two tasks can be due at once and share a turn. The tasks of a component come and go with its view, and a turn
@@ -407,9 +413,19 @@ fn due_together(helper: &mut String, paints: bool, routed: bool) -> Result<(), S
     Ok(())
 }
 
+/// Lets `joined` take the bodies of the turns that start while it is a list.
+pub(crate) fn join_turns(turn: &mut String) -> Result<(), String> {
+    turn.after(
+        "function turn(body){",
+        "if(joined)return joined.push(body),'Deferred';",
+    )?;
+    turn.insert_str(0, "let joined=null;");
+    Ok(())
+}
+
 /// Lets a turn's body return another body, which runs in the same turn on the settled result of the first. With
 /// `calls` the turn sends the module calls that every pass over the gates asked for.
-fn turn_on_each_result(turn: &mut String, calls: bool) -> Result<(), String> {
+pub(crate) fn turn_on_each_result(turn: &mut String, calls: bool) -> Result<(), String> {
     turn.patch("body();", "more=next();")?;
     turn.patch(
         BEGIN,
@@ -468,7 +484,7 @@ mod tests {
         .unwrap();
         let plan = crate::plan::Plan::new(&plan);
         let runtime = include_str!("mutation.js");
-        assert!(wire(&plan, runtime.into(), true, false, false).is_ok());
+        assert!(wire(&plan, runtime.into(), true, false, false, false).is_ok());
         for &anchor in if plan.facts.cold_region.is_some() {
             &HOOKS[1..]
         } else {
@@ -478,7 +494,7 @@ mod tests {
                 runtime.replace(anchor, ""),
                 runtime.replace(anchor, &anchor.repeat(2)),
             ] {
-                let error = wire(&plan, changed, true, false, false).unwrap_err();
+                let error = wire(&plan, changed, true, false, false, false).unwrap_err();
                 assert!(error.contains(anchor), "{error}");
                 assert!(error.contains("exactly one"), "{error}");
             }
@@ -518,7 +534,7 @@ function is(got,want){if(JSON.stringify(got)!==JSON.stringify(want))throw Error(
         let plan = crate::plan::Plan::new(&plan);
         assert_eq!(requirement(&plan, false), None);
         let runtime = include_str!("mutation.js").replace("/*mode.body*/", "body();");
-        let wired = wire(&plan, runtime.clone(), true, false, false).unwrap();
+        let wired = wire(&plan, runtime.clone(), true, false, false, false).unwrap();
         let clock = wired.find("const c=globalThis.exactClock").unwrap();
         let clock = &wired[clock..wired.find(&runtime[..60]).unwrap()];
         let clock = clock.split("const clockKeys=").next().unwrap();
@@ -541,6 +557,7 @@ function is(got,want){if(JSON.stringify(got)!==JSON.stringify(want))throw Error(
             &plan,
             include_str!("mutation.js").into(),
             true,
+            false,
             false,
             false,
         )
@@ -599,7 +616,7 @@ type('b');r.isConnected=false;r.press();is(ran.length,2);r.isConnected=true;r.pr
         ];
         for (turn, writes) in turns {
             let turn = turn.replace("/*mode.body*/", "body();");
-            let wired = wire(&plan, turn, writes, false, false).unwrap();
+            let wired = wire(&plan, turn, writes, false, false, false).unwrap();
             assert_eq!(wired.matches(BODIES).count(), 1);
         }
     }
@@ -723,7 +740,7 @@ if(JSON.stringify(sent)!=='[["0:1","1:2"]]')throw Error('sent '+JSON.stringify(s
             let plan = contract::compile_at_tier(&source, contract::ComponentTier::Frames).unwrap();
             let plan = crate::plan::Plan::new(&plan);
             let runtime = include_str!("mutation.js").replace("/*mode.body*/", "body();");
-            let wired = wire(&plan, runtime, true, false, false).unwrap();
+            let wired = wire(&plan, runtime, true, false, false, false).unwrap();
             assert_eq!(wired.contains("function runDue()"), shares, "{source}");
             assert_eq!(wired.contains("more=next();"), shares, "{source}");
             assert_eq!(wired.matches("own:true,").count(), own, "{source}");
